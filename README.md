@@ -6,13 +6,13 @@ This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyrocl
 
 Tested on Ubuntu 26.04.1 LTS, Ryzen 7 5700X (8 physical cores), RX 7900 XTX (24 GiB VRAM), 92 GiB usable RAM, HIP 7.1 and LLVM 21.1.8. Context 131,072 tokens, 8 CPU workers, 4 GiB VRAM reserve. Medians of three one-round runs of `tools/bench.py` after API validation warmed the expert cache.
 
-| Prompt | Prompt tokens/s | Generated tokens/s |
-| --- | ---: | ---: |
-| Short | 91.4 | 59.5 |
-| 4K | 948.9 | 71.4 |
-| 16K | 1,436.7 | 70.5 |
+| Prompt | Before read tok/s | Merged read tok/s | Before generation tok/s | Merged generation tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| short | 91.4 | 120.4 | 59.5 | 77.8 |
+| prompt-4k | 948.9 | 900.0 | 71.4 | 81.5 |
+| prompt-16k | 1436.7 | 1500.8 | 70.5 | 78.0 |
 
-32 unit tests, 38 API checks, decoding consistency, and 12/12 sanity checks in each of three benchmark runs passed. The Linux port includes HIP event-lifetime fixes for an intermittent prefill stall. See [Linux installation and validation](LINUX.md) and [benchmark evidence](docs/bench-results/linux-port/summary.json).
+Merged upstream `079e376`, including the exact-zero column optimization (ported to AVX2), adaptive staging ring, page-lock fallback, additional Radeon targets and KV-growth deadlock fix. All ten GPU targets compile. On the RX 7900 XTX, 34 unit tests (including the vocabulary test), 38 API checks, decoding consistency, and 12/12 sanity checks in each of three benchmark runs passed. The Linux event-lifetime fixes are retained. Other GPU targets have not been tested on hardware in this fork. See [Linux installation and validation](LINUX.md) and [merged benchmark evidence](docs/bench-results/linux-merge/summary.json).
 
 ## Linux quick start
 
@@ -35,18 +35,19 @@ The original project and license are credited below. The following original READ
 ---
 
 <p align="center">
-  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: a 95-billion-parameter AI model on one gaming graphics card. Writes 167.5 tokens per second, reads up to 3,768 tokens per second, 0.23 seconds to the first token, 524,288 tokens of context.">
+  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: a 95-billion-parameter AI model on one Radeon graphics card. Measured on an RX 7900 XTX: writes 189.0 tokens per second, reads up to 3,912 tokens per second, 0.18 seconds to the first token, 524,288 tokens of context.">
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>
-  <img src="https://img.shields.io/badge/GPU-RX%207900%20XTX-ED1C24?logo=amd" alt="GPU: Radeon RX 7900 XTX">
+  <img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3, RDNA 4 experimental">
   <img src="https://img.shields.io/badge/OS-Windows%2011-0078D4" alt="Windows 11">
   <img src="https://img.shields.io/badge/Rust-no%20crates-orange?logo=rust" alt="Written in Rust without crates">
   <img src="https://img.shields.io/badge/API-OpenAI--compatible-412991" alt="OpenAI-compatible API">
 </p>
 
 <p align="center">
+  <a href="#supported-graphics-cards">Graphics cards</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#what-it-can-do">Features</a> ·
   <a href="#the-model">Model</a> ·
@@ -56,11 +57,39 @@ The original project and license are credited below. The following original READ
   <a href="#limits">Limits</a>
 </p>
 
-Pyroclast runs **NemoChonk Nano 95B**, a large AI model, entirely on your own PC. The model is 53 GB, more than twice what
-the graphics card can hold, so Pyroclast splits the work between the graphics card and the processor and keeps both busy.
+Pyroclast runs **NemoChonk Nano 95B**, a large AI model, entirely on your own PC with one Radeon graphics card.
+
+## Supported graphics cards
+
+| | Graphics card | Memory | Chip |
+| --- | --- | --- | --- |
+| ✅ | **RX 7900 XTX** | 24 GB | RDNA 3, `gfx1100` |
+| 🟡 | RX 7900 XT, RX 7900 GRE | 20, 16 GB | RDNA 3, `gfx1100` |
+| 🟡 | Radeon PRO W7900, W7800 | 48, 32 GB | RDNA 3, `gfx1100` |
+| 🟡 | RX 7800 XT, RX 7700 XT, RX 7700, Radeon PRO W7700 | 16, 12, 16, 16 GB | RDNA 3, `gfx1101` |
+| 🟡 | RX 7600 XT, RX 7600 | 16, 8 GB ⚠️ | RDNA 3, `gfx1102` |
+| 🧪 | RX 9070 XT, RX 9070, RX 9070 GRE | 16 GB | RDNA 4, `gfx1201` |
+| 🧪 | Radeon AI PRO R9700, R9600 | 32 GB | RDNA 4, `gfx1201` |
+| 🧪 | RX 9060 XT, RX 9060, RX 9050 | 16, 8 ⚠️, 8 GB ⚠️ | RDNA 4, `gfx1200` |
+| 🧪 | Graphics inside Ryzen processors, such as Radeon 780M, 890M, 8060S | shared with the PC | RDNA 3 and 3.5, `gfx1103`, `gfx1150` to `gfx1153` |
+| ❌ | RX 9050 with 4 GB, RX 6000 and older, NVIDIA, Intel | | |
+
+- ✅ **Tested.** Every speed on this page was measured on this card.
+- 🟡 **Should work, but nobody has tried it on such a card yet.** The GPU code for these chips gives bit-identical results on an RX 7900 XTX.
+- 🧪 **Experimental: never run on this hardware.** RDNA 4 has its own code for its matrix units, tested only by imitating them on an RX 7900 XTX.
+  For the graphics inside processors, the RDNA 3 code (`gfx1103`) gave the right results on that card too; the RDNA 3.5 code has only been compiled.
+- ⚠️ **8 GB is very tight.** It starts only if other programs use hardly any graphics memory, and may need `--reserve 2`.
+
+Pyroclast finds the card by itself. **Have one that is not tested?** Please run `pyroclast.exe probe` and open an issue with what it prints.
+It needs no model.
+
+## What it is
+
+The model is 53 GB, more than any of these cards can hold, so Pyroclast splits the work between the graphics card and the
+processor and keeps both busy.
 
 It is an *inference engine*: the program that loads a model and makes it answer. It was written from scratch for exactly one
-model and one kind of PC, which is where the speed comes from. Chat apps and coding tools connect to it as they would to
+model and tuned on one PC, which is where the speed comes from. Chat apps and coding tools connect to it as they would to
 OpenAI, except that nothing leaves your computer.
 
 ## At a glance
@@ -68,11 +97,11 @@ OpenAI, except that nothing leaves your computer.
 <table>
 <tr><td nowrap><b>Model</b></td><td>NemoChonk Nano 95B A7B (Mistral AI), "Uncensored" community version</td></tr>
 <tr><td nowrap><b>Quantization</b></td><td>MXFP4 for the experts, 8-bit (Q8_0) for nearly everything else</td></tr>
-<tr><td nowrap><b>Writes</b></td><td>137 to 187 tokens per second, depending on the task (about 100 to 140 English words per second)</td></tr>
-<tr><td nowrap><b>Reads</b></td><td>2,745 to 3,768 tokens per second</td></tr>
-<tr><td nowrap><b>Remembers</b></td><td>up to 524,288 tokens in one chat</td></tr>
+<tr><td nowrap><b>Writes</b></td><td>154 to 223 tokens per second, depending on the task (about 115 to 165 English words per second), on an RX 7900 XTX</td></tr>
+<tr><td nowrap><b>Reads</b></td><td>3,585 to 3,912 tokens per second, on an RX 7900 XTX</td></tr>
+<tr><td nowrap><b>Remembers</b></td><td>up to 524,288 tokens in one chat; less on cards with little memory</td></tr>
 <tr><td nowrap><b>Understands</b></td><td>text and pictures</td></tr>
-<tr><td nowrap><b>Needs</b></td><td>Radeon RX 7900 XTX (24 GB), a CPU with AVX-512, 96 GB RAM, Windows 11</td></tr>
+<tr><td nowrap><b>Needs</b></td><td>A <a href="#supported-graphics-cards">Radeon from the list above</a>, a processor with AVX-512, 96 GB RAM (less is untested), Windows 11</td></tr>
 <tr><td nowrap><b>Connects to</b></td><td><a href="https://opencode.ai">opencode</a> and other programs that speak the OpenAI chat API</td></tr>
 </table>
 
@@ -81,67 +110,69 @@ OpenAI, except that nothing leaves your computer.
 ## Benchmarks
 
 **Side by side on the same PC:** Pyroclast against [Avalon-TP](https://github.com/chaples55/Avalon-TP), a fast llama.cpp-based engine
-that also runs NemoChonk on Radeon cards. Pyroclast wrote about 1.5 times as fast and read 2.1 to 3.4 times as fast.
+that also runs NemoChonk on Radeon cards. Pyroclast wrote about 1.7 times as fast and read 2.1 to 4.4 times as fast.
 
+<a href="docs/img/benchmarks-wide-dark.svg">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/writing-dark.svg">
-  <img src="docs/img/writing-light.svg" width="880" alt="Bar chart of writing speed for eight kinds of task. The numbers are in the table below.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmarks-dark.svg">
+  <img src="docs/img/benchmarks-light.svg" width="880" alt="Pyroclast against Avalon-TP. Writing: 189.0 tokens per second on weighted average, 1.72 times as fast. Reading: 2.15 to 4.38 times as fast. All numbers are in the tables below.">
 </picture>
-<br><br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/reading-dark.svg">
-  <img src="docs/img/reading-light.svg" width="880" alt="Bar chart of reading speed for prompts of 2K to 32K tokens. The numbers are in the table below.">
-</picture>
+</a>
+
+*Click the picture for a wide version.*
 
 > [!NOTE]
 > Same PC (RX 7900 XTX, Ryzen 9 9950X3D, 96 GB), same model file, same thinking effort, one engine after the other, using
-> [BetterBench](https://github.com/GGZ14/BetterBench) `--quick`. That is only five passes per task, so small differences mean nothing.
+> [BetterBench](https://github.com/GGZ14/BetterBench) `--quick`. That is only five passes per task (ten for Pyroclast), so small differences mean nothing.
+> Pyroclast was measured again after its latest speedup, Avalon-TP the night before. The old Pyroclast, run once more that
+> evening, came within 1% of its own weighted result from that night, so the two fit together.
 > Avalon-TP is tuned for other hardware (RX 7900 XT) and needed a small fix to finish the test here.
-> [Exact settings and caveats](docs/bench-results/2026-12-20-betterbench-same-pc/README.md).
+> [Exact settings and caveats](docs/bench-results/2026-12-20-betterbench-same-pc/README.md) ·
+> [the new runs, old against new version](docs/bench-results/2026-12-20-betterbench-faster/README.md).
 
 <details>
 <summary><b>All numbers</b></summary>
 
-**Writing** (tokens per second, median of 5 passes, temperature 0.7)
+**Writing** (tokens per second, median of 5 passes, for Pyroclast of 10, temperature 0.7)
 
 | Task | Pyroclast | Avalon-TP<br>DFlash2 drafts | Avalon-TP<br>MTP drafts | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| File edit | 187.2 | 125.1 | 113.3 | 1.50x |
-| JSON | 183.6 | 118.1 | 111.3 | 1.55x |
-| Math | 182.8 | 126.7 | 115.7 | 1.44x |
-| Code | 171.9 | 111.9 | 108.1 | 1.54x |
-| Summary | 169.4 | 116.6 | 112.4 | 1.45x |
-| Reasoning | 154.2 | 94.6 | 104.5 | 1.47x |
-| Prose | 146.2 | 104.2 | 98.9 | 1.40x |
-| Chat | 137.1 | 82.8 | 85.3 | 1.61x |
-| **Weighted average** | **167.5** | **110.0** | **107.4** | **1.52x** |
+| File edit | 222.7 | 125.1 | 113.3 | 1.78x |
+| Math | 209.3 | 126.7 | 115.7 | 1.65x |
+| JSON | 202.9 | 118.1 | 111.3 | 1.72x |
+| Code | 192.2 | 111.9 | 108.1 | 1.72x |
+| Summary | 184.6 | 116.6 | 112.4 | 1.58x |
+| Reasoning | 180.7 | 94.6 | 104.5 | 1.73x |
+| Prose | 159.9 | 104.2 | 98.9 | 1.53x |
+| Chat | 153.9 | 82.8 | 85.3 | 1.80x |
+| **Weighted average** | **189.0** | **110.0** | **107.4** | **1.72x** |
 
-**Reading** (prompt tokens per second, median of 8, nothing reused from earlier chats)
+**Reading** (prompt tokens per second, median of 8, for Pyroclast of 16, nothing reused from earlier chats)
 
 | Prompt | Pyroclast | Avalon-TP<br>blocks of 16,384 | Avalon-TP<br>blocks of 4,096 | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| 2K tokens | 2,745 | 721 | 818 | 3.36x |
-| 8K tokens | 3,593 | 1,477 | 1,176 | 2.43x |
-| 16K tokens | 3,768 | 1,814 | 1,330 | 2.08x |
-| 32K tokens | 3,689 | 1,783 | 1,311 | 2.07x |
+| 2K tokens | 3,585 | 721 | 818 | 4.38x |
+| 8K tokens | 3,911 | 1,477 | 1,176 | 2.65x |
+| 16K tokens | 3,912 | 1,814 | 1,330 | 2.16x |
+| 32K tokens | 3,825 | 1,783 | 1,311 | 2.15x |
 
-**Time to the first token:** 235 ms against 867 ms (weighted median).
+**Time to the first token:** 176 ms against 867 ms (weighted median).
 
 Avalon-TP's author measured it on one and two RX 7900 XT: [those numbers](docs/BENCHMARKS.md#betterbench---quick-same-benchmark-as-the-avalon-tp-card).
 
-**Pyroclast's own benchmark**, run on the current version with pictures, JSON and penalties (temperature 0, median of 3)
+**Pyroclast's own benchmark**, run on the current version (temperature 0, median of 3)
 
 | Prompt | Reads | Writes | First token after |
 | --- | ---: | ---: | ---: |
-| 45 tokens | 231 tok/s | 153.8 tok/s | 0.23 s |
-| 4,097 tokens | 3,442 tok/s | 146.0 tok/s | 1.22 s |
-| 16,361 tokens | 3,734 tok/s | 133.8 tok/s | 4.41 s |
+| 44 tokens | 291 tok/s | 176.0 tok/s | 0.17 s |
+| 4,096 tokens | 3,974 tok/s | 149.9 tok/s | 1.06 s |
+| 16,360 tokens | 3,839 tok/s | 145.4 tok/s | 4.28 s |
 
 It also passed all 12 sanity checks: following instructions, finding a hidden value, calling tools.
 
 </details>
 
-**Very long chats and pictures**, measured one by one:
+**Very long chats and pictures**, measured one by one, before the latest speedup:
 
 <table>
 <tr><td nowrap>Reading a 249,554-token text (about 25,000 lines)</td><td>101 s, then found all 3 hidden facts</td></tr>
@@ -152,7 +183,9 @@ It also passed all 12 sanity checks: following instructions, finding a hidden va
 
 Every number has a saved run behind it: [how they were measured](docs/BENCHMARKS.md) ·
 [side by side with Avalon-TP](docs/bench-results/2026-12-20-betterbench-same-pc/README.md) ·
-[own benchmark](docs/bench-results/2026-12-20-pyroclast-xtx-020804/README.md) ·
+[old against new version](docs/bench-results/2026-12-20-betterbench-faster/README.md) ·
+[what made it faster](docs/bench-results/2026-12-20-skip-zeros/README.md) ·
+[own benchmark](docs/bench-results/2026-12-20-pyroclast-xtx-193756/README.md) ·
 [pictures and long chat](docs/bench-results/2026-12-20-pictures-and-long-chat/README.md)
 
 ## What it can do
@@ -178,7 +211,7 @@ A built-in check (`pyroclast same`) confirms that guessing ahead leaves the text
 <tr><td nowrap><b>Made by</b></td><td><a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral AI</a>; this version is from <a href="https://huggingface.co/AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF">AtomicChat</a></td></tr>
 <tr><td nowrap><b>Size</b></td><td>95 billion parameters, 49.7 GiB (53 GB) on disk, GGUF in two files</td></tr>
 <tr><td nowrap><b>Type</b></td><td>Mixture of experts: 40 layers, 28 of them with 512 experts each, 14,336 in total. Each token uses 10 per layer, about 7 billion parameters.</td></tr>
-<tr><td nowrap><b>Context</b></td><td>1,048,576 tokens by design; Pyroclast supports 524,288</td></tr>
+<tr><td nowrap><b>Context</b></td><td>1,048,576 tokens by design; Pyroclast supports 524,288, or what fits on the card</td></tr>
 <tr><td nowrap><b>License</b></td><td>Mistral 5 Ecosystem Open-Weight License (comes with the model)</td></tr>
 </table>
 
@@ -199,15 +232,29 @@ Other models, and other quantizations of this one, do not work.
 
 ## Will it run on my PC?
 
-Pyroclast is built for one PC. The further yours is from it, the less likely it works.
+Pyroclast was built and tested on one PC. The further yours is from it, the less certain it is to work.
 
 | | Tested | Others |
 | --- | --- | --- |
-| **Graphics card** | Radeon RX 7900 XTX, 24 GB | The GPU code is compiled for `gfx1100` only. The RX 7900 XT has the same chip type but 20 GB and is untested. NVIDIA, Intel and other Radeon generations: no. |
-| **Processor** | Ryzen 9 9950X3D | AVX-512 is required. Other Ryzen 7000/9000 CPUs need a changed line in `.cargo/config.toml` and are untested. |
-| **RAM** | 96 GB | 47 GiB are locked for the experts alone, plus up to 8 GiB for parked chats. 64 GB is untested. |
+| **Graphics card** | Radeon RX 7900 XTX, 24 GB | See [the list at the top](#supported-graphics-cards). |
+| **Processor** | Ryzen 9 9950X3D (16 cores) | AVX-512 is required. Other Ryzen 9000: untested. Ryzen 7000: set `target-cpu=znver4` in `.cargo/config.toml`, untested. With fewer than 16 cores, start with `--threads` and the number of cores. |
+| **RAM** | 96 GB | The model takes 47 GiB, parked chats up to 8 GiB more (`--park`). With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. That is [tested with the limit lowered](docs/bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. |
 | **System** | Windows 11 | Linux and macOS: no. |
 | **GPU software** | ROCm 10.2 for Windows | Other versions are untested. |
+
+**How much graphics memory?** Less graphics memory means that more experts stay with the processor, which makes writing slower but not worse. To see how much
+fits, an RX 7900 XTX was limited to the memory of smaller cards (`--card`). A real smaller card is also slower in itself:
+
+| Graphics memory | Experts on the card | Writes, on a limited XTX |
+| --- | ---: | ---: |
+| 24 GB | 4,839 of 14,336 | 173 to 208 tok/s |
+| 16 GB | 2,274 | 131 to 174 tok/s |
+| 12 GB | 1,230 | 112 to 140 tok/s |
+| 8 GB, with `--reserve 2` | 346 | 97 to 121 tok/s |
+
+These are three short rounds each, not the benchmark above. With 8 GB it only starts if other programs use very little graphics memory.
+[These runs](docs/bench-results/2026-12-20-betterbench-faster/README.md#cards-with-less-memory) ·
+[how the other cards were checked](docs/bench-results/2026-12-20-more-radeons/README.md).
 
 **Programs that can use it**
 
@@ -239,14 +286,17 @@ hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF mtp-NemoChonk-Nano-95B-A
 hf download AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf --local-dir models\NemoChonk-llama
 ```
 
-**3. Build it.** You need [Rust](https://rustup.rs). On any CPU other than a Ryzen 9000, first change `target-cpu` in `.cargo/config.toml`.
+**3. Build it.** You need [Rust](https://rustup.rs). On any processor other than a Ryzen 9000, first change `target-cpu` in
+`.cargo/config.toml`. In the `AI` folder:
 
 ```powershell
+git clone https://github.com/AlienTekOrigin/Pyroclast
 cd Pyroclast
 cargo build --release
+target\release\pyroclast.exe probe      # is the card recognized, and does it behave as expected?
 ```
 
-**4. Start it.** It is ready after about 17 seconds. Close other programs that use a lot of graphics memory first.
+**4. Start it.** On the test PC it is ready after about 17 seconds. Close other programs that use a lot of graphics memory first.
 
 ```powershell
 target\release\pyroclast.exe serve
@@ -296,7 +346,10 @@ Add this to `opencode.json` (tested with opencode 2.5.1), then pick NemoChonk un
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--ctx` | 524288 | longest chat, in tokens |
-| `--reserve` | 4 or more | GiB of graphics memory left for Windows and other programs |
+| `--reserve` | 4 or more; less on cards under 20 GB | GiB of graphics memory left for Windows and other programs |
+| `--gpu` | the largest supported card | which graphics card to use, by number |
+| `--threads` | 16 | processor threads for the experts; no more than the processor has cores |
+| `--card` | all there is | use no more graphics memory than a card with this many GiB has |
 | `--park` | 8 | GiB of RAM for keeping other chats ready (0 = off) |
 | `--port` | 8083,8082 | ports to listen on |
 | `--model` | found by itself | model folder |
@@ -333,7 +386,8 @@ Answers carry OpenAI's `usage` and llama.cpp's `timings`.
 ## How it works
 
 NemoChonk is a *mixture of experts*: 14,336 small networks, of which each token needs only a few. Pyroclast uses that. All
-experts lie in RAM, and the most useful third or so is also on the graphics card, changing as the topic changes.
+experts lie in RAM, and the most useful ones are also on the graphics card, changing as the topic changes. With 24 GB of
+graphics memory that is about a third of them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/flow-dark.svg">
@@ -350,7 +404,7 @@ experts lie in RAM, and the most useful third or so is also on the graphics card
 ## Limits
 
 - **One answer at a time.** Further requests wait their turn.
-- **One model, one quantization, one type of graphics card,** as described above.
+- **One model, one quantization, one graphics card at a time,** as described above.
 - **The answers are the model's.** It can be wrong, above all when asked for one line among thousands of nearly identical ones.
 - Not offered: several answers per request (`n` > 1), video and sound, links to pictures, access from other PCs.
 
@@ -376,8 +430,11 @@ python tools\bench.py                     # the standard benchmark, with a runni
 tools\run.ps1 "same --at 5000" 150        # guessing on and off give the same text
 tools\run.ps1 "same --json any" 150       # the same for JSON answers
 tools\run.ps1 "check --at 9000" 150       # writing one by one and reading in blocks agree
+cargo build --release --features as-rdna4 --target-dir target\as-rdna4   # RDNA 4 code on an RDNA 3 card, slow, for tests
 python tools\readme_art.py                # redraws the charts from the saved results
 ```
+
+The build contains GPU code for ten chips. `PYROCLAST_CHIPS=gfx1201` (a list with commas) builds only what you need.
 
 Stop the server before `same` and `check`: only one engine fits on the graphics card. Both use the engine's own source as
 text unless you pass `--text FILE`; compare two versions with the same file. The rules for changes are in [AGENTS.md](AGENTS.md).

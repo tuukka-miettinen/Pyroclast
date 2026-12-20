@@ -3,7 +3,8 @@ import json, random, statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNS = ROOT / "docs/bench-results/2026-12-20-betterbench-same-pc"  # both engines, one after another on the same PC
+RUNS = ROOT / "docs/bench-results/2026-12-20-betterbench-same-pc"  # Avalon-TP, on the same PC
+FASTER = ROOT / "docs/bench-results/2026-12-20-betterbench-faster"  # Pyroclast: two runs, taken together
 OUT = ROOT / "docs/img"
 FONT = "font-family=\"'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif\""
 TASKS = {"json": "JSON", "file_edit": "File edit", "math": "Math", "code": "Code", "summarization": "Summary", "prose": "Prose", "reasoning": "Reasoning", "chat": "Chat"}
@@ -11,36 +12,99 @@ MODES = {"light": dict(bg="#ffffff", ink="#191919", soft="#666666", line="#e3e3e
          "dark": dict(bg="#191919", ink="#efefef", soft="#9c9c9c", line="#383838", c=("#e76624", "#338ced", "#00a888"))}
 
 
-def bars(name, title, note, series, rows, top, step, unit):
-    """Grouped horizontal bars; the first series carries its values."""
-    W, X0, X1, B, GAP, HEAD = 880, 118, 800, 13, 2, 112
-    band = len(series) * (B + GAP) + 16
-    H = HEAD + band * len(rows) + 34
-    for mode, m in MODES.items():
-        t = lambda x, y, s, size=14, fill=m["ink"], more="": f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}" {more}>{s}</text>'
-        o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" {FONT} role="img" aria-label="{title}. {note}">', f'<rect width="{W}" height="{H}" rx="10" fill="{m["bg"]}"/>',
-             t(24, 34, title, 20, more='font-weight="600"'), t(24, 57, note, 14, m["soft"])]
-        x = 24
-        for i, s in enumerate(series):
-            o += [f'<rect x="{x}" y="75" width="12" height="12" rx="3" fill="{m["c"][i]}"/>', t(x + 18, 86, s)]
-            x += 46 + len(s) * 7.3
-        px = lambda v: X0 + (X1 - X0) * v / top
+BOARD = {"light": dict(page="#f3f3f3", card="#ffffff", ink="#191919", soft="#666666", line="#dedede", c=("#257de0", "#f47230", "#00a583")),
+         "dark": dict(page="#0a0a0a", card="#191919", ink="#f2f2f2", soft="#9c9c9c", line="#2e2e2e", c=("#338ced", "#e76624", "#00a888"))}
+
+
+class Board:
+    """Cards and grouped bars; the first series is the one that counts."""
+    def __init__(s, w, mode): s.w, s.m, s.o = w, BOARD[mode], []
+
+    def text(s, x, y, text, size=13, soft=False, weight=400, end=False, halo=False):
+        s.o.append(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" font-weight="{weight}" fill="{s.m["soft" if soft else "ink"]}"' + (' text-anchor="end"' if end else "")
+                   + (f' stroke="{s.m["card"]}" stroke-width="4" stroke-linejoin="round" paint-order="stroke"' if halo else "") + f'>{text}</text>')
+
+    def box(s, x, y, w, h): s.o.append(f'<rect x="{x + .5}" y="{y + .5}" width="{w - 1}" height="{h - 1}" rx="12" fill="{s.m["card"]}" stroke="{s.m["line"]}"/>')
+
+    def head(s, x):
+        s.text(x, 52, "Pyroclast vs Avalon-TP", 30, weight=600)
+        s.text(x, 78, "NemoChonk Nano 95B (MXFP4) · one RX 7900 XTX · results from BetterBench", 14, True)
+
+    def stat(s, x, y, w, h, label, value, note, beside):
+        s.box(x, y, w, h)
+        s.text(x + 20, y + 29, label, 13, True, 500)
+        s.text(x + 20, y + 62, value, 27, weight=600)
+        s.text(*((x + w - 20, y + 61) if beside else (x + 20, y + 86)), note, 12.5, True, end=beside)
+
+    def panel(s, x, y, w, title, note, series, rows, top, step, names, room, last=False):
+        """Bars with their values and the speedup over the faster rival; `last`: the last row is a summary. Returns the height."""
+        bar, gap, row, x0, right = 14, 2, 62, x + 24 + names, x + w - 24
+        scale = (right - 58 - room - x0) / top
+        y0 = y + 128
+        ys = [y0 + i * row + (16 if last and i == len(rows) - 1 else 0) for i in range(len(rows))]
+        bottom = ys[-1] + row - 6
+        s.box(x, y, w, bottom + 38 - y)
+        s.text(x + 24, y + 40, title, 21, weight=600)
+        s.text(x + 24, y + 64, note, 13, True)
+        lx = x + 24
+        for i, n in enumerate(series):
+            s.o.append(f'<rect x="{lx}" y="{y + 88}" width="12" height="12" rx="3" fill="{s.m["c"][i]}"/>')
+            s.text(lx + 18, y + 98.5, n, 13, True)
+            lx += 42 + len(n) * 6.4
+        s.text(right, y + 98.5, "Speedup", 12.5, True, 500, True)
         for v in range(0, top + 1, step):
-            o += [f'<line x1="{px(v):.1f}" x2="{px(v):.1f}" y1="{HEAD - 8}" y2="{H - 30}" stroke="{m["line"]}"/>', t(px(v), H - 12, f"{v:,}" + (unit if v == top else ""), 13, m["soft"], 'text-anchor="middle"')]
-        for r, (label, *vals) in enumerate(rows):
-            y = HEAD + r * band
-            o.append(t(X0 - 12, y + len(vals) * (B + GAP) / 2 + 4, label, 14, more='text-anchor="end"'))
+            s.o.append(f'<path d="M{x0 + v * scale:.1f} {y0 - 8}V{bottom}" stroke="{s.m["line"]}"/>')
+            s.o.append(f'<text x="{x0 + v * scale:.1f}" y="{bottom + 19}" font-size="12" fill="{s.m["soft"]}" text-anchor="middle">{v:,}</text>')
+        for r, (name, *vals) in enumerate(rows):
+            summary = last and r == len(rows) - 1
+            if summary: s.o.append(f'<path d="M{x + 24} {ys[r] - 15.5}H{right}" stroke="{s.m["soft"]}" stroke-opacity=".5"/>')
+            mid = ys[r] + 1.5 * bar + gap + 4.5
+            s.text(x + 24, mid, name, 14, weight=600 if summary else 400)
+            s.text(right, mid + 1, f"{vals[0] / max(vals[1:]):.2f}x", 17, weight=600, end=True)
             for i, v in enumerate(vals):
-                y1, w = y + i * (B + GAP), px(v) - X0
-                o.append(f'<path d="M{X0} {y1}h{w - 4:.1f}a4 4 0 0 1 4 4v{B - 8}a4 4 0 0 1 -4 4h-{w - 4:.1f}z" fill="{m["c"][i]}"/>')
-                if i == 0: o.append(t(X0 + w + 7, y1 + 11, (f"{v:,.1f}" if top < 1000 else f"{v:,}"), 13, more='font-weight="600"'))
-        (OUT / f"{name}-{mode}.svg").write_text("\n".join(o + ["</svg>\n"]), encoding="utf8", newline="\n")
+                yb, l, shown = ys[r] + i * (bar + gap), v * scale, f"{v:,.1f}" if top < 1000 else f"{v:,}"
+                s.o.append(f'<path d="M{x0:.1f} {yb}h{l - 4:.1f}a4 4 0 0 1 4 4v{bar - 8}a4 4 0 0 1 -4 4h-{l - 4:.1f}z" fill="{s.m["c"][i]}"/>')
+                s.text(x0 + l + 8, yb + 11.5, shown, 13, i > 0, 400 if i else 600, halo=True)
+                if r == 0: s.text(x0 + l + 16 + len(shown) * 7.2, yb + 11.5, series[i], 12, True, halo=True)
+        return bottom + 38 - y
+
+    def foot(s, x, y, right, split):
+        s.text(x, y, "Speedup = Pyroclast divided by the faster of the two Avalon-TP setups in that row.", 12.5, True)
+        s.text(right if not split else x, y if not split else y + 19, "github.com/AlienTekOrigin/Pyroclast", 12.5, True, end=not split)
+
+    def save(s, name, h, label):
+        o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {s.w} {h}" {FONT} role="img" aria-label="{label}">', f'<rect width="{s.w}" height="{h}" rx="14" fill="{s.m["page"]}"/>']
+        (OUT / f"{name}.svg").write_text("\n".join(o + s.o + ["</svg>\n"]), encoding="utf8", newline="\n")
+
+
+def board(stats, write, read, label):
+    """The comparison: stacked for the page (as wide as GitHub shows it), and side by side to open or share."""
+    for mode in BOARD:
+        b, x, w = Board(880, mode), 20, 840
+        b.head(x + 4)
+        cw = (w - 28) / 3
+        for i, (a, v, n) in enumerate(stats): b.stat(x + i * (cw + 14), 100, cw, 102, a, v, n, False)
+        y = 218 + b.panel(x, 218, w, *write, names=134, room=84, last=True)
+        y += 16 + b.panel(x, y + 16, w, *read, names=134, room=84)
+        b.foot(x + 4, y + 26, 0, True)
+        b.save(f"benchmarks-{mode}", y + 62, label)
+
+        b, x, lw, rw = Board(1680, mode), 40, 900, 684
+        b.head(x)
+        left = b.panel(x, 104, lw, *write, names=150, room=96, last=True)
+        rx = x + lw + 16
+        step = (left - Board(1680, mode).panel(rx, 0, rw, *read, names=100, room=84)) // 3  # so that both columns end together
+        for i, (a, v, n) in enumerate(stats): b.stat(rx, 104 + i * step, rw, step - 14, a, v, n, True)
+        end = 104 + left
+        b.panel(rx, 104 + 3 * step, rw, *read, names=100, room=84)
+        b.foot(x, end + 34, x + lw + 16 + rw, False)
+        b.save(f"benchmarks-wide-{mode}", end + 56, label)
 
 
 def hero(stats):
     """Name, numbers and the idea: a field of experts, some of them glowing on the graphics card (an illustration, not data)."""
     W, H, rnd = 880, 330, random.Random(7)
-    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" {FONT} role="img" aria-label="Pyroclast: a 95-billion-parameter AI model on one gaming graphics card. ' + ", ".join(f"{a} {b}" for a, b in stats) + '">',
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" {FONT} role="img" aria-label="Pyroclast: a 95-billion-parameter AI model on one Radeon graphics card. Measured on an RX 7900 XTX: ' + ", ".join(f"{a} {b}" for a, b in stats) + '">',
          f'<rect width="{W}" height="{H}" rx="14" fill="#17110e"/>']
     paths = {c: [] for c in ("#2e231d", "#8a3b16", "#d9581c", "#ffa04d")}
     for c in range(64):
@@ -50,10 +114,11 @@ def hero(stats):
             paths[k].append(f"M{370 + c * 7.6:.1f} {28 + r * 11.5:.1f}h4v4h-4z")
     o += [f'<path fill="{k}" d="{"".join(v)}"/>' for k, v in paths.items()]
     o += ['<text x="36" y="92" font-size="62" font-weight="700" fill="#fff4ec" letter-spacing="-1.5">Pyroclast</text>',
-          '<text x="39" y="130" font-size="20" fill="#e2cdbf">A 95-billion-parameter AI model</text>', '<text x="39" y="157" font-size="20" fill="#e2cdbf">on one gaming graphics card</text>',
+          '<text x="39" y="130" font-size="20" fill="#e2cdbf">A 95-billion-parameter AI model</text>', '<text x="39" y="157" font-size="20" fill="#e2cdbf">on one Radeon graphics card</text>',
           f'<line x1="36" x2="{W - 36}" y1="216" y2="216" stroke="#4a382e"/>']
     for i, (a, b) in enumerate(stats):
         o += [f'<text x="{36 + i * 207}" y="262" font-size="32" font-weight="600" fill="#ffffff">{a}</text>', f'<text x="{37 + i * 207}" y="290" font-size="15" fill="#c9b3a5">{b}</text>']
+    o.append('<text x="37" y="315" font-size="12" fill="#a08c80">Measured on a Radeon RX 7900 XTX with a Ryzen 9 9950X3D</text>')
     (OUT / "hero.svg").write_text("\n".join(o + ["</svg>\n"]), encoding="utf8", newline="\n")
 
 
@@ -87,21 +152,27 @@ def flow():
 
 OUT.mkdir(exist_ok=True)
 flow()
-load = lambda name: json.load(open(RUNS / f"{name}.json", encoding="utf8"))
 median = statistics.median
+
+
+def load(name, kind):
+    """The saved runs of one engine."""
+    files = [FASTER / f"new-{i}-{kind}.json" for i in (1, 2)] if name == "pyroclast" else [RUNS / f"{name}-{kind}.json"]
+    return [json.load(open(f, encoding="utf8")) for f in files]
 
 
 def writing(name):
     """Median speed per task, the weighted average and the weighted time to the first token."""
-    d = load(name + "-writing")
-    med = lambda key: {k: median(r[key] for r in v if r["ok"]) for k, v in d["single_stream"].items()}
-    mean = lambda m: sum(m[k] * w for k, w in d["config"]["weights"].items()) / sum(d["config"]["weights"].values())
+    ds = load(name, "writing")
+    med = lambda key: {k: median(r[key] for d in ds for r in d["single_stream"][k] if r["ok"]) for k in TASKS}
+    mean = lambda m: sum(m[k] * w for k, w in ds[0]["config"]["weights"].items()) / sum(ds[0]["config"]["weights"].values())
     speed = med("decode_tps")
     return speed, mean(speed), mean(med("ttft_ms"))
 
 
 def reading(name):
-    return {p["target_depth"]: median(p["pp_tps"]) for p in load(name + "-reading")["prefill"]}
+    ds = load(name, "reading")
+    return {p["target_depth"]: median(x for d in ds for q in d["prefill"] if q["target_depth"] == p["target_depth"] for x in q["pp_tps"]) for p in ds[0]["prefill"]}
 
 
 W = [writing(n) for n in ("pyroclast", "avalon-tp-dflash2", "avalon-tp-mtp")]
@@ -111,7 +182,13 @@ depths = [(f"{d // 1000}K tokens", *(round(r[d]) for r in R)) for d in sorted(R[
 for r in rows: print(f"| {r[0]} | " + " | ".join(f"{v:.1f}" for v in r[1:]) + f" | {r[1] / max(r[2:]):.2f}x |")
 print("| **Weighted average** | " + " | ".join(f"**{w[1]:.1f}**" for w in W) + f" | **{W[0][1] / max(w[1] for w in W[1:]):.2f}x** |\nfirst token (ms): " + ", ".join(f"{w[2]:.0f}" for w in W))
 for r in depths: print(f"| {r[0]} | " + " | ".join(f"{v:,}" for v in r[1:]) + f" | {r[1] / max(r[2:]):.2f}x |")
-bars("writing", "Writing speed by kind of task", "Tokens per second, higher is better. Same PC, same model file, same test.", ["Pyroclast", "Avalon-TP with DFlash2 drafts", "Avalon-TP with MTP drafts"], rows, 200, 50, "")
-bars("reading", "Reading speed by prompt length", "Prompt tokens per second, higher is better. Same PC, same model file, same test.", ["Pyroclast", "Avalon-TP, blocks of 16,384", "Avalon-TP, blocks of 4,096"], depths, 4000, 1000, "")
+rate = lambda r: r[1] / max(r[2:])
+total = ("Weighted average", *(w[1] for w in W))
 best = max(R[0], key=R[0].get)
+stats = [("Writing speed, weighted average", f"{total[1]:.1f} tok/s", f"Avalon-TP: {total[2]:.1f} and {total[3]:.1f} tok/s"),
+         ("Writing speedup", f"{rate(total):.2f}x", f"{min(map(rate, rows)):.2f}x to {max(map(rate, rows)):.2f}x across the 8 tasks"),
+         ("Reading speedup", f"{min(map(rate, depths)):.2f}x to {max(map(rate, depths)):.2f}x", f"Peak {R[0][best]:,.0f} tok/s at {best // 1000}K tokens")]
+board(stats, ("Writing", "Tokens per second · median of 10 passes (Avalon-TP: 5) · temperature 0.7 · higher is better", ["Pyroclast", "Avalon-TP · DFlash2 drafts", "Avalon-TP · MTP drafts"], rows + [total], 250, 50),
+      ("Reading", "Prompt tokens per second · median of 16 prompts (Avalon-TP: 8) · nothing reused · higher is better", ["Pyroclast", "Avalon-TP · 16,384-token blocks", "Avalon-TP · 4,096-token blocks"], depths, 4000, 1000),
+      f"Pyroclast against Avalon-TP: {stats[0][1]} writing, {stats[1][1]} as fast; reading {stats[2][1]} as fast. All numbers are in the tables of the README.")
 hero([(f"{W[0][1]:.1f} tok/s", "writing speed"), (f"{R[0][best]:,.0f} tok/s", f"reading speed, {best // 1000}K prompt"), (f"{W[0][2] / 1000:.2f} s", "to the first token"), ("524,288", "tokens of context")])

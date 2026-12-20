@@ -84,7 +84,7 @@ impl Server {
             if job.cancel.load(SeqCst) { continue; }
             e.cancel = job.cancel.clone();
             let t = Instant::now();
-            if !job.pictures.is_empty() { if let Err(x) = e.open_eyes(eyes.as_deref()) { println!("{} {x}", clock()); let _ = job.to.send(Event::Failed(x)); continue; } }
+            if !job.pictures.is_empty() { if let Err(x) = e.open_eyes(eyes.as_deref(), &job.pictures) { println!("{} {x}", clock()); let _ = job.to.send(Event::Failed(x)); continue; } }
             let seen = job.pictures.len();
             e.pictures = std::mem::take(&mut job.pictures);
             e.split_at(job.base);

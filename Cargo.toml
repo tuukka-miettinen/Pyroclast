@@ -2,11 +2,15 @@
 name = "pyroclast"
 version = "0.1.0"
 edition = "2021"
-description = "A from-scratch NemoChonk inference engine for RX 7900 XTX with AVX2/AVX-512 CPU kernels"
+description = "NemoChonk inference engine for Radeon RDNA 3/4 with AVX2/AVX-512 CPU kernels"
 build = "build.rs"
 
 # No dependencies, on purpose: the HIP runtime is loaded from its DLL at run time, everything else is in src/.
 [dependencies]
+
+[features]
+# For tests without an RDNA 4 card: an RDNA 3 card runs the RDNA 4 code, its matrix units acting the part. Slow.
+as-rdna4 = []
 
 [profile.release]
 opt-level = 3

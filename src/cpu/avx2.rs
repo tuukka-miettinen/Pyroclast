@@ -1,5 +1,5 @@
 // Two AVX2 vectors preserve the upstream 16-lane arithmetic and reduction order.
-use super::{I, L, LUT, W_NIB, W_SCL};
+use super::{I, LUT, W_NIB, W_SCL, ROWS, PIECES};
 use std::arch::x86_64::*;
 use super::simd16::*;
 
@@ -58,9 +58,37 @@ pub unsafe fn layer1(e: *const u8, lat: *const f32, r0: usize, r1: usize, inter:
     gemv::<24>(e, e.add(W_NIB), lat, r0, r1, inter);
     act(inter.add(r0), r1 - r0);
 }
-pub unsafe fn layer2(e: *const u8, inter: *const f32, r0: usize, r1: usize, out: *mut f32) {
-    let w = e.add(W_NIB + W_SCL);
-    gemv::<128>(w, w.add(W_NIB), inter, r0, r1, out);
+pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
+    let w = e.add(W_NIB + W_SCL + q * I * 64);
+    let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
+    let mut list = [0usize; I];
+    let mut n = 0;
+    for c in 0..I { if *inter.add(c) != 0.0 { list[n] = c; n += 1; } }
+    let lut = v_loadu_ps(LUT.as_ptr());
+    let mut acc = [[v_setzero_ps(); 8]; 4];
+    let mut i = 0;
+    while i < n {
+        let b = list[i] / 32;
+        let mut a = [v_setzero_ps(); 8];
+        while i < n && list[i] / 32 == b {
+            let c = list[i];
+            if i + 32 < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[i + 32] * 64) as _); }
+            let x = v_set1_ps(*inter.add(c));
+            for j in 0..4 {
+                let v = v_cvtepu8_epi32(_mm_loadu_si128(w.add(c * 64 + j * 16) as _));
+                a[j] = v_fmadd_ps(v_permutexvar_ps(v, lut), x, a[j]);
+                a[j+4] = v_fmadd_ps(v_permutexvar_ps(v_srli_epi32::<4>(v), lut), x, a[j+4]);
+            }
+            i += 1;
+        }
+        let mut scales = [0f32; ROWS];
+        for r in 0..ROWS {
+            let ix = (r % 64 / 2) * 4 + r % 2 + (r / 64) * 2;
+            scales[r] = f32::from_bits((*s.add(b * ROWS + ix) as u32) << 23);
+        }
+        for j in 0..8 { acc[b & 3][j] = v_fmadd_ps(a[j], v_loadu_ps(scales.as_ptr().add(j*16)), acc[b & 3][j]); }
+    }
+    for j in 0..8 { v_storeu_ps(out.add(q*ROWS+j*16), v_add_ps(v_add_ps(acc[0][j],acc[1][j]),v_add_ps(acc[2][j],acc[3][j]))); }
 }
 
 /// Y[t][r] = W[r] . X[t] for several tokens: each weight row is decoded once into L1.
@@ -108,9 +136,7 @@ pub unsafe fn expert(e: *const u8, lat: &[*const f32], out: &[*mut f32], tmp: &m
     let mid: Vec<*mut f32> = (0..lat.len()).map(|t| base.add(t * I)).collect();
     gemm::<24>(e, e.add(W_NIB), lat, I, &mid);
     for m in &mid { act(*m, I); }
-    let w = e.add(W_NIB + W_SCL);
-    let mid: Vec<*const f32> = mid.iter().map(|&m| m as *const f32).collect();
-    gemm::<128>(w, w.add(W_NIB), &mid, L, out);
+    for q in 0..PIECES { for (m, o) in mid.iter().zip(out) { layer2(e, *m, q, *o); } }
 }
 
 pub unsafe fn half_to_f32(src: *const u16, dst: *mut f32, n: usize) {

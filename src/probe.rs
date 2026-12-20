@@ -3,45 +3,52 @@ use crate::hip::*;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::time::Instant;
 
-static CODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probe.co"));
-
 /// kernel, threads, tokens per group, rows per group, columns, rows
 static GEMMS: &[(&str, u32, usize, usize, i32, i32)] = &[("p_gemm", 128, 128, 128, 3072, 18432), ("p_gemm", 128, 128, 128, 4096, 3072)];
 
-pub fn run() -> Result<(), String> {
-    init()?;
-    let m = Module::load(CODE)?;
-    let s = Stream::new();
-    let (free, total) = mem_info();
-    println!("GPU            {} | {:.1} of {:.1} GiB free by HIP's count", device_name(), gib(free), gib(total));
-    let ev = Event::new();
-
-    // --- WMMA operand layout. Claim: A lane l, component k = A[l % 16][k] (both halves hold a copy), B the same with
-    // B's columns as rows, C lane l, component i = C[2 * i + l / 16][l % 16]. Checked with one-hot inputs. ---
+/// Do the matrix units lay out their operands and results the way the kernels assume (see `mmul` in kernels/prelude.h)?
+/// Checked with inputs that have a single 1: A[r][k] * B[c][k] must land at result [r][c] and nowhere else.
+pub fn matrix_units() -> Result<(), String> {
+    let (m, s) = (Module::load(gpu().probe())?, Stream::new());
     let wm = m.get("p_wmma");
     let (ha, hb) = (host_alloc(1024, true) as *mut u16, host_alloc(1024, true) as *mut u16);
     let hc = host_alloc(1024, true) as *mut f32;
-    let mut ok = true;
+    let mut wrong = vec![];
     for (r, k, c) in [(0, 0, 0), (3, 5, 9), (15, 12, 2), (7, 15, 15), (10, 8, 7), (1, 9, 8)] {
         unsafe {
             std::ptr::write_bytes(ha, 0, 512);
             std::ptr::write_bytes(hb, 0, 512);
-            for half in 0..2 {
-                *ha.add((half * 16 + r) * 16 + k) = 0x3C00;
-                *hb.add((half * 16 + c) * 16 + k) = 0x3C00;
+            if gpu().rdna4() {
+                // a lane holds 8 of the 16 columns: lanes 0-15 the first half, lanes 16-31 the second
+                *ha.add((k / 8 * 16 + r) * 16 + k % 8) = 0x3C00;
+                *hb.add((k / 8 * 16 + c) * 16 + k % 8) = 0x3C00;
+            } else {
+                for half in 0..2 {
+                    *ha.add((half * 16 + r) * 16 + k) = 0x3C00;
+                    *hb.add((half * 16 + c) * 16 + k) = 0x3C00;
+                }
             }
         }
         s.launch(wm, (1, 1), 32, &(ha as Ptr, hb as Ptr, hc as Ptr));
         s.sync();
         let o = unsafe { std::slice::from_raw_parts(hc, 256) };
         let hit: Vec<(usize, usize, f32)> = (0..256).filter(|&i| o[i] != 0.0).map(|i| (i / 8, i % 8, o[i])).collect();
-        let want = (c + 16 * (r % 2), r / 2, 1.0);
-        if hit != vec![want] {
-            ok = false;
-            println!("WMMA           A[{r}][{k}] * B[{c}][{k}] lands at (lane, comp, value) {hit:?}, expected {want:?}");
-        }
+        let want = if gpu().rdna4() { (c + 16 * (r / 8), r % 8, 1.0) } else { (c + 16 * (r % 2), r / 2, 1.0) };
+        if hit != vec![want] { wrong.push(format!("A[{r}][{k}] * B[{c}][{k}] lands at (lane, component, value) {hit:?}, expected {want:?}")); }
     }
-    println!("WMMA layout    {}", if ok { "as assumed" } else { "NOT as assumed" });
+    for p in [ha as *mut u8, hb as _, hc as _] { host_free(p); }
+    if wrong.is_empty() { Ok(()) } else { Err(format!("the matrix units of this card ({}) order their data differently than expected:\n  {}", gpu().chip, wrong.join("\n  "))) }
+}
+
+pub fn run(card: Option<usize>) -> Result<(), String> {
+    init(card)?;
+    let m = Module::load(gpu().probe())?;
+    let s = Stream::new();
+    let (free, total) = mem_info();
+    println!("GPU            {} ({}, {}) | {:.1} of {:.1} GiB free by HIP's count", gpu().name, gpu().chip, gpu().family(), gib(free), gib(total));
+    let ev = Event::new();
+
+    println!("matrix units   {}", match matrix_units() { Ok(()) => "data order as assumed".into(), Err(e) => e });
     // --- one big allocation ---
     for g in [17usize, 16, 15, 12, 8, 4] {
         if let Ok(p) = try_malloc(g << 30) {
@@ -59,7 +66,8 @@ pub fn run() -> Result<(), String> {
     // The engine also registers OS-allocated expert memory. Check that this
     // runtime provides the unified addresses that its direct GPU reads require.
     let each = 16 << 20;
-    let (registered, addresses) = crate::model::big_host(2, each)?;
+    let registered = crate::model::big_host(2 * each)?;
+    let addresses = (0..2).map(|i| host_register(unsafe { registered.add(i*each) }, each)).collect::<Result<Vec<_>, _>>()?;
     let mut mapped_ok = true;
     for (i, &address) in addresses.iter().enumerate() {
         mapped_ok &= address == unsafe { registered.add(i * each) } as Ptr;
@@ -157,7 +165,7 @@ pub fn run() -> Result<(), String> {
     }
 
     // --- the engine's decode kernels on the same memory: (kernel, threads, columns, rows per group, bytes per 32 weights) ---
-    let em = Module::load(include_bytes!(concat!(env!("OUT_DIR"), "/engine.co")))?;
+    let em = Module::load(gpu().engine())?;
     verify_expert(&em, &s)?;
     let all = ((wb + sb) * mats) as usize;
     for (name, th, k, per, bb) in [("d_gemv_768_t1", 96, 768, 16, 34), ("d_gemv_768_t4", 96, 768, 16, 34), ("d_gemv_1536_t1", 96, 1536, 8, 34), ("d_gemv_1536_t4", 96, 1536, 8, 34),
@@ -225,6 +233,9 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
         for b in &mut weights[offset..offset + W_NIB] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; *b = rng as u8; }
         for (i, b) in weights[offset + W_NIB..offset + W_NIB + W_SCL].iter_mut().enumerate() { *b = 120 + (i % 7) as u8; }
     }
+    let mut raw = vec![0u8; W_NIB + W_SCL];
+    for b in 0..W_SCL { raw[b*17] = weights[2*W_NIB+W_SCL+b]; raw[b*17+1..b*17+17].copy_from_slice(&weights[W_NIB+W_SCL+b*16..W_NIB+W_SCL+b*16+16]); }
+    unsafe { cpu::pack2(raw.as_ptr(), weights.as_mut_ptr().add(W_NIB+W_SCL)); }
     let input: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
     let (w, x, mid, out) = (malloc(SLOT), malloc(L * 4), malloc(I * 4), malloc(L * 4));
     stream.copy_h2d(w, weights.as_ptr(), SLOT);
@@ -232,7 +243,7 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
     #[repr(C)] #[derive(Clone, Copy)] struct A(Ptr, Ptr, Ptr, Ptr, i32);
     stream.launch(module.get("x_mx1"), ((I / 64) as u32, 1), 32, &A(w, w + W_NIB as Ptr, x, mid, I as i32));
     let w2 = w + (W_NIB + W_SCL) as Ptr;
-    stream.launch(module.get("x_mx2"), ((L / 4) as u32, 1), 32, &A(w2, w2 + W_NIB as Ptr, mid, out, L as i32));
+    stream.launch(module.get("x_mx2c"), ((L / 128) as u32, 1), 128, &A(w2, w2 + W_NIB as Ptr, mid, out, L as i32));
     let (mut gpu_mid, mut gpu_out) = (vec![0.0f32; I], vec![0.0f32; L]);
     stream.copy_d2h(gpu_mid.as_mut_ptr() as *mut u8, mid, I * 4);
     stream.copy_d2h(gpu_out.as_mut_ptr() as *mut u8, out, L * 4);
@@ -241,7 +252,7 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
     let (mut cpu_mid, mut cpu_out) = (vec![0.0f32; I], vec![0.0f32; L]);
     unsafe {
         cpu::layer1(weights.as_ptr(), input.as_ptr(), 0, I, cpu_mid.as_mut_ptr());
-        cpu::layer2(weights.as_ptr(), cpu_mid.as_ptr(), 0, L, cpu_out.as_mut_ptr());
+        for q in 0..cpu::PIECES { cpu::layer2(weights.as_ptr(), cpu_mid.as_ptr(), q, cpu_out.as_mut_ptr()); }
     }
     let error = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(&a, &b)| {
         if a.is_finite() && b.is_finite() { (a - b).abs() / (1.0 + b.abs()) } else { f32::INFINITY }

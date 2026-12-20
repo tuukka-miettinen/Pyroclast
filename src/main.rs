@@ -1,4 +1,4 @@
-// Pyroclast: NemoChonk Nano 95B on one RX 7900 XTX and an AVX2/AVX-512 CPU.
+// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B on one Radeon (RDNA 3 or RDNA 4) and a Ryzen.
 mod cpu;
 mod engine;
 mod gguf;
@@ -25,7 +25,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
-const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC
+const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC, with one Radeon (RDNA 3 or RDNA 4)
 
   pyroclast serve [--port 8083,8082] [--park 8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
@@ -40,6 +40,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC
   pyroclast probe                                                    hardware checks, no model needed
 
 Common: --model DIR  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
+        --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)
 Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
 pub struct Args { pub pos: Vec<String>, opt: HashMap<String, String> }
@@ -73,6 +74,8 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
     exe.ancestors().map(|d| d.join("models").join(NAME)).find(|d| d.is_dir()).ok_or_else(|| format!("no models\\{NAME} folder found: use --model DIR"))
 }
 
+fn gpu_wanted(a: &Args) -> Result<Option<usize>, String> { a.str("gpu").map(|_| a.num("gpu", 0)).transpose() }
+
 /// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, or --eyes FILE.
 fn eyes_file(a: &Args) -> Option<PathBuf> {
     match a.str("eyes") { Some("off") => return None, Some(f) => return Some(f.into()), None => {} }
@@ -86,26 +89,31 @@ fn load(a: &Args) -> Result<(Engine, tok::Tokenizer), String> {
     let tk = tok::Tokenizer::load(&g)?;
     // Windows moves VRAM to system RAM when programs together ask for too much, and everything crawls from then on.
     // The driver takes another 1 GiB for itself (see --vram 1); 1 GiB more stays free.
-    let others = win::vram_in_use().unwrap_or(2.0);
-    let reserve = a.num("reserve", f64::max(4.0, ((others + 2.0) * 4.0).ceil() / 4.0))?;
-    hip::init()?;
-    eprintln!("Pyroclast on {} | CPU {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", hip::device_name(), cpu::backend());
+    let before = win::vram_in_use();
+    hip::init(gpu_wanted(a)?)?;
+    let gpu = hip::gpu();
+    let others = win::of_card(&before, gpu.luid).unwrap_or(2.0);
+    let card = a.num("card", 1024.0f64)?.min(hip::mem_info().1 as f64 / (1u64 << 30) as f64);
+    // (least reserve, what stays free besides the other programs' share): cards with little VRAM cannot spare as much
+    let (least, more) = if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
+    let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
+    eprintln!("Pyroclast on {} ({}, {}, {card:.0} GiB) | CPU {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::backend());
     // the draft head lies next to the model: models\NemoChonk-MTP
     let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
     let dg = dir.map(|d| gguf::Gguf::open(&d)).transpose()?;
     let m = model::Model::load(&g, dg.as_ref(), 16)?;
     let vram = m.vram;
-    let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::vram_in_use().unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
+    let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid).unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
     let opt = Options {
-        chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, threads: a.num("threads", platform::physical_cores())?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
+        chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", platform::physical_cores())?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
         swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join("nemochonk.eprof")),
     };
     let mut e = Engine::new(m, opt)?;
     e.free = tk.specials();
     show("with the engine", e.vram_bytes());
-    eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}", t0.elapsed().as_secs_f32(), e.vram_experts(), model::MOE * model::EXPERTS, e.max_ctx());
+    eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), model::MOE * model::EXPERTS, e.max_ctx(), e.opt.chunk, e.pcie());
     Ok((e, tk))
 }
 
@@ -129,8 +137,8 @@ fn chat(a: &Args) -> Result<(), String> {
     ids.push(tok::INST);
     if let Some(f) = a.str("picture") {
         let p = std::sync::Arc::new(picture::Picture::new(1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?));
-        e.open_eyes(eyes_file(a).as_deref())?;
         e.pictures = vec![(ids.len(), p.clone())];
+        e.open_eyes(eyes_file(a).as_deref(), &e.pictures.clone())?;
         ids.extend(p.ids());
         ids.push(tok::IMG_END);
     }
@@ -357,7 +365,7 @@ fn serve(a: &Args) -> Result<(), String> {
 
 fn main() {
     let r = Args::parse(std::env::args().skip(1)).and_then(|a| match a.pos.first().map(|s| s.as_str()) {
-        Some("probe") => probe::run(),
+        Some("probe") => gpu_wanted(&a).and_then(probe::run),
         Some("chat") => chat(&a),
         Some("serve") => serve(&a),
         Some("prompt") => {
@@ -369,7 +377,7 @@ fn main() {
             }
             Ok(())
         }
-        Some("see") => eyes_file(&a).ok_or("no picture reader found: use --eyes FILE".to_string()).and_then(|f| picture::see(&f, a.pos.get(1).ok_or("see needs a file")?, a.str("out"))),
+        Some("see") => eyes_file(&a).ok_or("no picture reader found: use --eyes FILE".to_string()).and_then(|f| picture::see(&f, a.pos.get(1).ok_or("see needs a file")?, a.str("out"), gpu_wanted(&a)?)),
         Some("bench") => bench(&a),
         Some("logits") => logits(&a),
         Some("check") => check(&a),

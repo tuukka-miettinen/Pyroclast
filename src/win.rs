@@ -12,23 +12,41 @@ extern "system" {
 #[derive(Clone, Copy)]
 struct Item { name: *mut u16, status: u32, value: i64 }
 
-/// GiB of dedicated GPU memory in use on the busiest adapter, or None if the counter is missing.
-pub fn vram_in_use() -> Option<f64> {
+/// GiB of dedicated GPU memory in use, for every adapter Windows knows, with the counter's name for it. Empty if there is no counter.
+pub fn vram_in_use() -> Vec<(String, f64)> {
     let w: Vec<u16> = "\\GPU Adapter Memory(*)\\Dedicated Usage\0".encode_utf16().collect();
     unsafe {
         let (mut q, mut c) = (std::ptr::null_mut(), std::ptr::null_mut());
-        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 { return None; }
-        let mut best = None;
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 { return vec![]; }
+        let mut all = vec![];
         if PdhAddEnglishCounterW(q, w.as_ptr(), 0, &mut c) == 0 && PdhCollectQueryData(q) == 0 {
             let (mut size, mut n) = (0u32, 0u32);
             PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, std::ptr::null_mut()); // 0x400 = 64-bit integers
             let mut buf = vec![0u64; size as usize / 8 + 1];
             if size > 0 && PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, buf.as_mut_ptr() as *mut Item) == 0 {
                 let it = std::slice::from_raw_parts(buf.as_ptr() as *const Item, n as usize);
-                best = it.iter().filter(|i| i.status <= 1).map(|i| i.value).max().map(|v| v as f64 / (1u64 << 30) as f64);
+                let text = |p: *const u16| { let n = (0..200).take_while(|&i| *p.add(i) != 0).count(); String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).to_lowercase() };
+                all = it.iter().filter(|i| i.status <= 1).map(|i| (text(i.name), i.value as f64 / (1u64 << 30) as f64)).collect();
             }
         }
         PdhCloseQuery(q);
-        best
+        all
+    }
+}
+/// The entry of one card. Windows names adapters like "luid_0x00000000_0x0000d2b1_phys_0". If none fits, the busiest one.
+pub fn of_card(all: &[(String, f64)], luid: u64) -> Option<f64> {
+    let name = format!("luid_0x{:08x}_0x{:08x}", luid >> 32, luid as u32);
+    let max = |v: &mut dyn Iterator<Item = f64>| v.fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+    max(&mut all.iter().filter(|x| x.0.starts_with(&name)).map(|x| x.1)).or_else(|| max(&mut all.iter().map(|x| x.1)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test] fn finds_the_card() {
+        let all = vec![("luid_0x00000000_0x0000d2b1_phys_0".to_string(), 1.5), ("luid_0x00000001_0x0000d2b1_phys_0".to_string(), 3.0)];
+        assert_eq!(super::of_card(&all, 0xd2b1), Some(1.5));
+        assert_eq!(super::of_card(&all, 0x1_0000_d2b1), Some(3.0));
+        assert_eq!(super::of_card(&all, 7), Some(3.0));
+        assert_eq!(super::of_card(&[], 7), None);
     }
 }

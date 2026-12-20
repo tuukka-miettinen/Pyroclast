@@ -34,6 +34,7 @@ fn close(a: &[f32], b: &[f32], tol: f32) {
 #[test]
 fn avx2_expert_matches_scalar_reference() {
     let e = weights();
+    let packed = packed_weights(&e);
     let lat: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
     let mut mid = vec![0.0; I];
     unsafe { avx2::layer1(e.as_ptr(), lat.as_ptr(), 0, I, mid.as_mut_ptr()); }
@@ -41,22 +42,23 @@ fn avx2_expert_matches_scalar_reference() {
     for v in &mut want { *v = if *v > 0.0 { (16.0 * (*v as f64 / 16.0).tanh()).powi(2) as f32 } else { 0.0 }; }
     close(&mid, &want, 3e-5);
     let mut got = vec![0.0; L];
-    unsafe { avx2::layer2(e.as_ptr(), mid.as_ptr(), 0, L, got.as_mut_ptr()); }
+    unsafe { for q in 0..PIECES { avx2::layer2(packed.as_ptr(), mid.as_ptr(), q, got.as_mut_ptr()); } }
     close(&got, &matrix(&e[W_NIB + W_SCL..], L, I, &mid), 2e-4);
 }
 #[test]
 fn avx2_batched_expert_matches_single_token_paths() {
     let e = weights();
+    let packed = packed_weights(&e);
     let xs: Vec<Vec<f32>> = (0..5).map(|t| (0..L).map(|i| ((i * 13 + t * 7) % 101) as f32 / 101.0 - 0.5).collect()).collect();
     let lat: Vec<_> = xs.iter().map(|x| x.as_ptr()).collect();
     let mut out = vec![vec![0.0; L]; xs.len()];
     let ptrs: Vec<_> = out.iter_mut().map(|x| x.as_mut_ptr()).collect();
-    unsafe { avx2::expert(e.as_ptr(), &lat, &ptrs, &mut vec![]); }
+    unsafe { avx2::expert(packed.as_ptr(), &lat, &ptrs, &mut vec![]); }
     for t in 0..xs.len() {
         let (mut mid, mut single) = (vec![0.0; I], vec![0.0; L]);
         unsafe {
             avx2::layer1(e.as_ptr(), xs[t].as_ptr(), 0, I, mid.as_mut_ptr());
-            avx2::layer2(e.as_ptr(), mid.as_ptr(), 0, L, single.as_mut_ptr());
+            for q in 0..PIECES { avx2::layer2(packed.as_ptr(), mid.as_ptr(), q, single.as_mut_ptr()); }
         }
         close(&out[t], &single, 2e-4);
     }
@@ -90,4 +92,30 @@ fn avx2_axpy_fused_and_reduction_order() {
     for width in [8, 4, 2, 1] { for i in 0..width { lanes[i] += lanes[i + width]; } }
     let sum = unsafe { simd16::v_reduce_add_ps(simd16::v_loadu_ps(x.as_ptr())) };
     assert_eq!(sum.to_bits(), lanes[0].to_bits());
+}
+
+    #[test] fn second_layer_by_columns() {
+        let mut x = 12345u64;
+        let mut rnd = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let src: Vec<u8> = (0..W_SCL * 17).map(|i| if i % 17 == 0 { 110 + (rnd() % 12) as u8 } else { rnd() as u8 }).collect();
+        let mut e = vec![0u8; SLOT];
+        let p = e.as_mut_ptr();
+        unsafe { pack2(src.as_ptr(), p.add(W_NIB + W_SCL)) };
+        let inter: Vec<f32> = (0..I).map(|_| if rnd() % 6 == 0 { (rnd() % 1000) as f32 / 100.0 } else { 0.0 }).collect();
+        let mut out = vec![0f32; L];
+        for q in 0..PIECES { unsafe { layer2(p, inter.as_ptr(), q, out.as_mut_ptr()) }; }
+        for r in 0..L {
+            let want: f64 = (0..I).map(|c| { let b = &src[(r * 128 + c / 32) * 17..]; let v = b[1 + c % 16] >> (c % 32 / 16 * 4) & 15; LUT[v as usize] as f64 * f32::from_bits((b[0] as u32) << 23) as f64 * inter[c] as f64 }).sum();
+            assert!((out[r] as f64 - want).abs() < 1e-4 * want.abs().max(0.1), "row {r}: {} instead of {want}", out[r]);
+        }
+    }
+
+
+fn packed_weights(e: &[u8]) -> Vec<u8> {
+    let mut p = e.to_vec();
+    let w = &e[W_NIB + W_SCL..];
+    let mut raw = vec![0u8; W_NIB + W_SCL];
+    for b in 0..W_SCL { raw[b*17] = w[W_NIB+b]; raw[b*17+1..b*17+17].copy_from_slice(&w[b*16..b*16+16]); }
+    unsafe { pack2(raw.as_ptr(),p.as_mut_ptr().add(W_NIB+W_SCL)); }
+    p
 }

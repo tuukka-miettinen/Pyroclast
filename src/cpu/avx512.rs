@@ -1,4 +1,4 @@
-use super::{I, L, LUT, W_NIB, W_SCL};
+use super::{I, LUT, W_NIB, W_SCL, ROWS, PIECES};
 use std::arch::x86_64::*;
 
 /// (16 tanh(x / 16))^2 for x > 0, else 0.
@@ -62,11 +62,53 @@ pub unsafe fn layer1(e: *const u8, lat: *const f32, r0: usize, r1: usize, inter:
     act(inter.add(r0), r1 - r0);
 }
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
-pub unsafe fn layer2(e: *const u8, inter: *const f32, r0: usize, r1: usize, out: *mut f32) {
-    let w = e.add(W_NIB + W_SCL);
-    gemv::<128>(w, w.add(W_NIB), inter, r0, r1, out);
+pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
+    let w = e.add(W_NIB + W_SCL + q * I * 64);
+    let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
+    let mut list = [0i32; I + 16];
+    let mut n = 0;
+    let mut c = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for i in (0..I).step_by(16) {
+        let k = _mm512_cmp_ps_mask::<_CMP_NEQ_UQ>(_mm512_loadu_ps(inter.add(i)), _mm512_setzero_ps());
+        _mm512_storeu_si512(list.as_mut_ptr().add(n) as _, _mm512_maskz_compress_epi32(k, c));
+        n += k.count_ones() as usize;
+        c = _mm512_add_epi32(c, _mm512_set1_epi32(16));
+    }
+    const AHEAD: usize = 40; // columns
+    for &c in &list[..n.min(AHEAD)] { _mm_prefetch::<_MM_HINT_T0>(w.add(c as usize * 64) as _); }
+    let lut = _mm512_loadu_ps(LUT.as_ptr());
+    let mut acc = [[_mm512_setzero_ps(); 8]; 4];
+    let mut i = 0;
+    while i < n {
+        let b = list[i] as usize / 32;
+        let mut a = [_mm512_setzero_ps(); 8];
+        while i < n && list[i] as usize / 32 == b {
+            let c = list[i] as usize;
+            if i + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[i + AHEAD] as usize * 64) as _); }
+            let (p, x) = (w.add(c * 64), _mm512_set1_ps(*inter.add(c)));
+            for j in 0..4 {
+                let v = _mm512_cvtepu8_epi32(_mm_loadu_si128(p.add(j * 16) as _));
+                a[j] = _mm512_fmadd_ps(_mm512_permutexvar_ps(v, lut), x, a[j]); // uses the low 4 bits
+                a[4 + j] = _mm512_fmadd_ps(_mm512_permutexvar_ps(_mm512_srli_epi32::<4>(v), lut), x, a[4 + j]);
+            }
+            i += 1;
+        }
+        let to = &mut acc[b & 3];
+        for h in 0..2 {
+            let v = _mm512_loadu_si512(s.add(b * ROWS + h * 64) as _);
+            for (k, v) in [_mm512_cvtepi32_epi16(v), _mm512_cvtepi32_epi16(_mm512_srli_epi32::<16>(v))].into_iter().enumerate() {
+                for (l, v) in [_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v)].into_iter().enumerate() {
+                    let scale = _mm512_castsi512_ps(_mm512_slli_epi32::<23>(_mm512_cvtepu8_epi32(v)));
+                    let j = k * 4 + h * 2 + l;
+                    to[j] = _mm512_fmadd_ps(a[j], scale, to[j]);
+                }
+            }
+        }
+    }
+    for j in 0..8 {
+        _mm512_storeu_ps(out.add(q * ROWS + j * 16), _mm512_add_ps(_mm512_add_ps(acc[0][j], acc[1][j]), _mm512_add_ps(acc[2][j], acc[3][j])));
+    }
 }
-
 /// Y[t][r] = W[r] . X[t] for several tokens: each weight row is decoded once into L1.
 #[inline]
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]
@@ -114,9 +156,7 @@ pub unsafe fn expert(e: *const u8, lat: &[*const f32], out: &[*mut f32], tmp: &m
     let mid: Vec<*mut f32> = (0..lat.len()).map(|t| base.add(t * I)).collect();
     gemm::<24>(e, e.add(W_NIB), lat, I, &mid);
     for m in &mid { act(*m, I); }
-    let w = e.add(W_NIB + W_SCL);
-    let mid: Vec<*const f32> = mid.iter().map(|&m| m as *const f32).collect();
-    gemm::<128>(w, w.add(W_NIB), &mid, L, out);
+    for q in 0..PIECES { for (m, o) in mid.iter().zip(out) { layer2(e, *m, q, *o); } }
 }
 
 #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl")]

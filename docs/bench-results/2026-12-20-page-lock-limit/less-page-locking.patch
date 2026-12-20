@@ -1,0 +1,26 @@
+--- a/src/hip.rs
++++ b/src/hip.rs
+@@ -144,6 +144,7 @@ pub fn init(want: Option<usize>) -> Result<(), String> {
+         try_ck((api().hipInit)(0), "hipInit")?;
+         let _ = GPU.set(choose(want, Gpu::all())?);
+         try_ck((api().hipSetDevice)(gpu().index), "hipSetDevice")?;
++        test_ballast();
+         (api().hipFree)(null_mut()); // warms up the context: the first hipMemGetInfo can fail without it
+     }
+     Ok(())
+@@ -287,3 +288,14 @@ mod tests {
+         assert!(pick(None, vec![]).unwrap_err().contains("no AMD card"));
+     }
+ }
++
++// TEST ONLY: uses up part of this process's page-lock limit, as on a PC with less RAM (one 1 GiB section, registered many times)
++#[link(name = "kernel32")]
++extern "system" { fn CreateFileMappingW(f: isize, a: H, prot: u32, hi: u32, lo: u32, name: H) -> H; fn MapViewOfFile(m: H, acc: u32, hi: u32, lo: u32, n: usize) -> H; }
++unsafe fn test_ballast() {
++    let Some(gib) = std::env::var("TEST_BALLAST").ok().and_then(|v| v.parse::<f64>().ok()) else { return };
++    let m = CreateFileMappingW(-1, null_mut(), 4, 0, 1 << 30, null_mut());
++    let (mut left, mut n) = ((gib * 16.0) as usize, 0);
++    while left > 0 { let u = left.min(16); let p = MapViewOfFile(m, 0xF001F, 0, 0, u << 26); assert!(!p.is_null()); ck((api().hipHostRegister)(p, u << 26, 2), "test ballast"); left -= u; n += u; }
++    eprintln!("  [test: {:.2} GiB of the page-lock limit used up]", n as f64 / 16.0);
++}
+\ No newline at end of file

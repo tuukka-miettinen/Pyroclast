@@ -6,33 +6,53 @@ a run behind it does not go in this file or in the README.
 ## Side by side with Avalon-TP on the same PC
 
 2026-12-20, BetterBench v26.12.2.2 `--quick`, both engines one after the other on the RX 7900 XTX / Ryzen 9 9950X3D PC, same model file,
-context 262,144, low reasoning effort. Pyroclast wrote about 1.5 times as fast and read 2.1 to 3.4 times as fast.
+context 262,144, low reasoning effort. Pyroclast wrote about 1.7 times as fast and read 2.1 to 4.4 times as fast.
+Pyroclast was measured again after its latest speedup, Avalon-TP the night before. The old Pyroclast, run once more that
+evening, came within 1% of its own weighted result from that night, so the two fit together.
+[Old against new version](bench-results/2026-12-20-betterbench-faster/README.md) ·
 [Settings, caveats and raw results](bench-results/2026-12-20-betterbench-same-pc/README.md).
 
-Writing, tokens per second (median of 5 passes):
+Writing, tokens per second (median of 5 passes, for Pyroclast of 10):
 
 | Task | Pyroclast | Avalon-TP<br>DFlash2 drafts | Avalon-TP<br>MTP drafts | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| File edit | 187.2 | 125.1 | 113.3 | 1.50x |
-| JSON | 183.6 | 118.1 | 111.3 | 1.55x |
-| Math | 182.8 | 126.7 | 115.7 | 1.44x |
-| Code | 171.9 | 111.9 | 108.1 | 1.54x |
-| Summary | 169.4 | 116.6 | 112.4 | 1.45x |
-| Reasoning | 154.2 | 94.6 | 104.5 | 1.47x |
-| Prose | 146.2 | 104.2 | 98.9 | 1.40x |
-| Chat | 137.1 | 82.8 | 85.3 | 1.61x |
-| **Weighted average** | **167.5** | **110.0** | **107.4** | **1.52x** |
+| File edit | 222.7 | 125.1 | 113.3 | 1.78x |
+| Math | 209.3 | 126.7 | 115.7 | 1.65x |
+| JSON | 202.9 | 118.1 | 111.3 | 1.72x |
+| Code | 192.2 | 111.9 | 108.1 | 1.72x |
+| Summary | 184.6 | 116.6 | 112.4 | 1.58x |
+| Reasoning | 180.7 | 94.6 | 104.5 | 1.73x |
+| Prose | 159.9 | 104.2 | 98.9 | 1.53x |
+| Chat | 153.9 | 82.8 | 85.3 | 1.80x |
+| **Weighted average** | **189.0** | **110.0** | **107.4** | **1.72x** |
 
-Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, cold cache):
+Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, for Pyroclast of 16, cold cache):
 
 | Prompt | Pyroclast | Avalon-TP<br>blocks of 16,384 | Avalon-TP<br>blocks of 4,096 | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| 2K tokens | 2,745 | 721 | 818 | 3.36x |
-| 8K tokens | 3,593 | 1,477 | 1,176 | 2.43x |
-| 16K tokens | 3,768 | 1,814 | 1,330 | 2.08x |
-| 32K tokens | 3,689 | 1,783 | 1,311 | 2.07x |
+| 2K tokens | 3,585 | 721 | 818 | 4.38x |
+| 8K tokens | 3,911 | 1,477 | 1,176 | 2.65x |
+| 16K tokens | 3,912 | 1,814 | 1,330 | 2.16x |
+| 32K tokens | 3,825 | 1,783 | 1,311 | 2.15x |
 
-## Latest run: 2026-12-20, with pictures, JSON answers and penalties
+## Latest run: 2026-12-20, after the speedup
+
+[Full run](bench-results/2026-12-20-pyroclast-xtx-193756/README.md) ·
+[results.json](bench-results/2026-12-20-pyroclast-xtx-193756/results.json) ·
+[outputs.jsonl](bench-results/2026-12-20-pyroclast-xtx-193756/outputs.jsonl) ·
+[what made it faster](bench-results/2026-12-20-skip-zeros/README.md)
+
+Same machine, model and settings as the earlier runs below; 4,839 of 14,336 experts in VRAM at start.
+
+| Case | Prompt tokens | Read tok/s (median, min-max) | Decode tok/s (median, min-max) | TTFT s (median) | Capped | n |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| short | 44 | 291.0 (282.1-357.7) | 176.0 (160.2-181.2) | 0.17 | 0/3 | 3 |
+| prompt-4k | 4,096 | 3,974.4 (3,961.7-3,990.3) | 149.9 (147.9-152.4) | 1.06 | 0/3 | 3 |
+| prompt-16k | 16,360 | 3,839.3 (3,816.3-3,906.5) | 145.4 (144.3-151.6) | 4.28 | 2/3 | 3 |
+
+Sanity checks: **12/12**.
+
+## Earlier run: 2026-12-20, with pictures, JSON answers and penalties
 
 [Full run](bench-results/2026-12-20-pyroclast-xtx-020804/README.md) ·
 [results.json](bench-results/2026-12-20-pyroclast-xtx-020804/results.json) ·
@@ -72,7 +92,7 @@ Sanity checks: **12/12** (instruction 4/4, retrieval 4/4 at 4K and 16K, tool cal
 
 The benchmark behind chaples55's
 [Avalon-TP card](https://github.com/chaples55/Avalon-TP/blob/main/media/nemochonk-betterbench-card.png),
-run unchanged against Pyroclast on 2026-12-20: [GGZ14/BetterBench](https://github.com/GGZ14/BetterBench)
+run unchanged against Pyroclast on 2026-12-20, before the speedup: [GGZ14/BetterBench](https://github.com/GGZ14/BetterBench)
 v26.12.2.2, `--quick` (1 warmup + 5 passes per category), corpus v1.0, T=0.7, top_p 0.95, top_k 20,
 cold prefix cache (unique nonce per prompt; measured `cached_tokens` = 0 on every decode run here),
 decode + prefill phases, MXFP4_MOE weights.

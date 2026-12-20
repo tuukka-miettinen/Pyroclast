@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-Upstream: AlienTekOrigin/Pyroclast, `a7445c29c3703cec928816f316411032536f0ae2`.
+Upstream: AlienTekOrigin/Pyroclast, merged through `079e376b6aac28531e8819086093f0da755f1164`.
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -67,8 +67,7 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
 - The AVX2 implementation represents each original 16-lane vector as two 8-lane
   vectors. It retains MXFP4 dequantization, FP32 accumulation, fused operations,
   activation polynomial, and reduction tree. No experts or layers are skipped.
-- HIP is loaded with `dlopen` on Linux. GPU kernels are unchanged and compiled for
-  gfx1100; this is not an RDNA4 or general model support port.
+- HIP is loaded with `dlopen` on Linux. The build compiles all ten upstream Radeon targets, and runtime selects the detected chip. Only gfx1100 has been tested on hardware in the Linux fork.
 - Linux waits for an event's previous recording before re-recording it, and for a
   streaming stage's consumer before recycling its ready event. The original shared
   submission marker could be recorded repeatedly while still pending. HIP 7.1
@@ -88,7 +87,7 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
 
 ## Validation
 
-Final build, 2026-12-20, Ryzen 7 5700X / RX 7900 XTX:
+Initial Linux build, 2026-12-20, Ryzen 7 5700X / RX 7900 XTX:
 
 - 31 default release unit tests plus the explicitly enabled model-vocabulary test
   pass (32 exercised in total). CPU tests cover scalar f64 expert references, all
@@ -137,3 +136,17 @@ ROCm 7.1 prints SharedSignalPool signal-leak notices when one-shot commands exit
 The processes' VRAM and pinned RAM were reclaimed after exit. Long-duration
 stability beyond these tests has not been characterized. Windows and the retained
 AVX-512 path have not been retested on Windows hardware in this session.
+
+## Upstream merge validation
+
+All upstream commits through `079e376` are merged. The AVX2 backend uses the same packed second-layer layout as the upstream AVX-512 and GPU implementations. It skips exactly zero activations and accumulates in FP32. The windowed staging ring preserves the Linux event synchronization fix.
+
+The full release build for ten GPU targets, 34 unit tests, GPU probe, 38 API checks, `check`, `same --at 5000`, and three benchmark runs passed on the RX 7900 XTX (12/12 sanity each). `check` matched all 24 best tokens, worst KL 0.000002; speculative generation matched 200/200 tokens at each temperature. The alternative GPU targets and a reduced pinned-RAM limit have not been tested on this Linux host.
+
+| Prompt | Before read tok/s | Merged read tok/s | Before generation tok/s | Merged generation tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| short | 91.4 | 120.4 | 59.5 | 77.8 |
+| prompt-4k | 948.9 | 900.0 | 71.4 | 81.5 |
+| prompt-16k | 1436.7 | 1500.8 | 70.5 | 78.0 |
+
+Raw runs and settings: [summary](docs/bench-results/linux-merge/summary.json).

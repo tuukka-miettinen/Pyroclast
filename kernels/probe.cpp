@@ -6,13 +6,13 @@ KERNEL void p_touch(u32* out, u32 v) {
     if (tid() == 0) out[gid()] = v;
 }
 
-// One v_wmma_f32_f16 (wave32). a/b/c are indexed [lane * per_lane + component], so a one-hot input shows the layout.
+// One matrix product (wave32). a/b are indexed [lane * 16 + component], c [lane * 8 + component], so a one-hot input shows the layout.
 KERNEL void p_wmma(const f16* a, const f16* b, f32* c) {
     const u32 l = tid();
-    f16x16 fa, fb;
-    for (int i = 0; i < 16; ++i) { fa[i] = a[l * 16 + i]; fb[i] = b[l * 16 + i]; }
+    Operand fa, fb;
+    for (int i = 0; i < (int)(sizeof(Operand) / 2); ++i) { fa[i] = a[l * 16 + i]; fb[i] = b[l * 16 + i]; }
     f32x8 z = {0, 0, 0, 0, 0, 0, 0, 0};
-    f32x8 r = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(fa, fb, z);
+    f32x8 r = mmul(fa, fb, z);
     for (int i = 0; i < 8; ++i) c[l * 8 + i] = r[i];
 }
 

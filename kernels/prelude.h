@@ -1,5 +1,13 @@
-// Pyroclast GPU prelude: the few HIP keywords and gfx1100 builtins the kernels use, without the HIP headers.
+// Pyroclast GPU prelude: the few HIP keywords and RDNA 3 / RDNA 4 builtins the kernels use, without the HIP headers.
 #pragma once
+
+// build.rs compiles every kernel once per chip. RDNA4 chooses between the two kinds of matrix units, see `mmul`.
+// AS_RDNA4 (cargo feature `as-rdna4`) is for tests: RDNA 3 chips run the RDNA 4 code, with `mmul` acted out.
+#if defined(__GFX12__) || defined(AS_RDNA4)
+#define RDNA4 1
+#else
+#define RDNA4 0
+#endif
 
 #define KERNEL extern "C" __attribute__((global))
 #define DEV static __attribute__((device)) __attribute__((always_inline)) inline
@@ -16,6 +24,7 @@ typedef long long i64;
 typedef _Float16 f16;
 typedef float f32;
 
+typedef u32 u32x2 __attribute__((ext_vector_type(2)));
 typedef u32 u32x4 __attribute__((ext_vector_type(4)));
 typedef f32 f32x4 __attribute__((ext_vector_type(4)));
 typedef f32 f32x8 __attribute__((ext_vector_type(8)));
@@ -23,6 +32,7 @@ typedef f16 f16x4 __attribute__((ext_vector_type(4)));
 typedef f16 f16x8 __attribute__((ext_vector_type(8)));
 typedef f16 f16x16 __attribute__((ext_vector_type(16)));
 typedef __bf16 bf16x16 __attribute__((ext_vector_type(16)));
+typedef __bf16 bf16x8 __attribute__((ext_vector_type(8)));
 
 extern "C" __attribute__((device)) float __ocml_tanh_f32(float);
 extern "C" __attribute__((device)) float __ocml_log1p_f32(float);
@@ -64,3 +74,60 @@ template <int N> DEV f32 lane_sum(f32 v) {
 // ---- host-visible (coherent) memory ----
 DEV u32 host_load(const volatile u32* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 DEV void host_store(volatile u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+
+// ---- matrix units: 16 x 16 results from 16 columns, FP32 sums ----
+// RDNA 3: operand lane n holds all 16 columns of row n % 16 (both halves of the wave hold the same); result lane n,
+//         component i is [token 2i + n / 16][weight row n % 16].
+// RDNA 4: operand lane n holds columns 8 * (n / 16) .. + 8 of row n % 16: half the registers and half the reads from LDS;
+//         result lane n, component i is [token 8 * (n / 16) + i][weight row n % 16].
+// `pyroclast probe` checks this on the card; on RDNA 4 the engine also does so at every start.
+#if RDNA4
+typedef f16x8 Operand;
+typedef bf16x8 OperandB;
+DEV int mm_token(int first, int n, int i) { return first + 8 * (n >> 4) + i; }
+#if defined(__GFX12__)
+DEV f32x8 mmul(f16x8 t, f16x8 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(t, w, c); }
+DEV f32x8 mmul_b(bf16x8 t, bf16x8 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(t, w, c); }
+#else
+// The same arithmetic on an RDNA 3 matrix unit: operands and sums are brought into its order and the result back.
+DEV f16x16 whole(f16x8 v) {
+    const u32x4 a = __builtin_bit_cast(u32x4, v);
+    const u32x4 b = {swap16(a.x), swap16(a.y), swap16(a.z), swap16(a.w)};
+    const bool up = (tid() & 16) != 0;
+    f16x16 r;
+    r.lo = __builtin_bit_cast(f16x8, up ? b : a);
+    r.hi = __builtin_bit_cast(f16x8, up ? a : b);
+    return r;
+}
+DEV f32x8 to3(f32x8 c) {
+    const int up = (tid() >> 4) & 1;
+    f32 t[16]; f32x8 r;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) { const f32 o = as_f32(swap16(as_u32(c[i]))); t[i] = up ? o : c[i]; t[8 + i] = up ? c[i] : o; }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) r[i] = up ? t[2 * i + 1] : t[2 * i];
+    return r;
+}
+DEV f32x8 from3(f32x8 c) {
+    const int up = (tid() >> 4) & 1;
+    f32 t[16]; f32x8 r;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) { const f32 o = as_f32(swap16(as_u32(c[i]))); t[2 * i] = up ? o : c[i]; t[2 * i + 1] = up ? c[i] : o; }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) r[i] = up ? t[8 + i] : t[i];
+    return r;
+}
+// Not inlined: 16 of them in one loop would keep the compiler busy for many minutes.
+#define APART static __attribute__((device)) __attribute__((noinline))
+APART f32x8 mmul(f16x8 t, f16x8 w, f32x8 c) { return from3(__builtin_amdgcn_wmma_f32_16x16x16_f16_w32(whole(t), whole(w), to3(c))); }
+APART f32x8 mmul_b(bf16x8 t, bf16x8 w, f32x8 c) {
+    return from3(__builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(__builtin_bit_cast(bf16x16, whole(__builtin_bit_cast(f16x8, t))), __builtin_bit_cast(bf16x16, whole(__builtin_bit_cast(f16x8, w))), to3(c)));
+}
+#endif
+#else
+typedef f16x16 Operand;
+typedef bf16x16 OperandB;
+DEV int mm_token(int first, int n, int i) { return first + 2 * i + (n >> 4); }
+DEV f32x8 mmul(f16x16 t, f16x16 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(t, w, c); }
+DEV f32x8 mmul_b(bf16x16 t, bf16x16 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(t, w, c); }
+#endif
