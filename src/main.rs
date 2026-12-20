@@ -1,4 +1,4 @@
-// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B on one RX 7900 XTX and a Ryzen 9 9950X3D.
+// Pyroclast: NemoChonk Nano 95B on one RX 7900 XTX and an AVX2/AVX-512 CPU.
 mod cpu;
 mod engine;
 mod gguf;
@@ -7,11 +7,16 @@ mod hip;
 mod json;
 mod model;
 mod picture;
+mod platform;
 mod probe;
 mod prompt;
 mod server;
 mod tok;
 mod unicode;
+#[cfg(windows)]
+mod win;
+#[cfg(target_os = "linux")]
+#[path = "linux_vram.rs"]
 mod win;
 
 use engine::{Engine, Options, Penalty, Sampling};
@@ -84,17 +89,17 @@ fn load(a: &Args) -> Result<(Engine, tok::Tokenizer), String> {
     let others = win::vram_in_use().unwrap_or(2.0);
     let reserve = a.num("reserve", f64::max(4.0, ((others + 2.0) * 4.0).ceil() / 4.0))?;
     hip::init()?;
-    eprintln!("Pyroclast on {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", hip::device_name());
+    eprintln!("Pyroclast on {} | CPU {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", hip::device_name(), cpu::backend());
     // the draft head lies next to the model: models\NemoChonk-MTP
     let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
     let dg = dir.map(|d| gguf::Gguf::open(&d)).transpose()?;
     let m = model::Model::load(&g, dg.as_ref(), 16)?;
     let vram = m.vram;
-    let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::vram_in_use().unwrap_or(0.0); eprintln!("  VRAM {what}: Windows counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
+    let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::vram_in_use().unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
     let opt = Options {
-        chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, threads: a.num("threads", 16usize)?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
+        chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, threads: a.num("threads", platform::physical_cores())?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
         swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join("nemochonk.eprof")),
     };
     let mut e = Engine::new(m, opt)?;

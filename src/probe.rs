@@ -56,6 +56,51 @@ pub fn run() -> Result<(), String> {
     // --- launch and submission cost ---
     let buf = malloc(1 << 20);
     let touch = m.get("p_touch");
+    // The engine also registers OS-allocated expert memory. Check that this
+    // runtime provides the unified addresses that its direct GPU reads require.
+    let each = 16 << 20;
+    let (registered, addresses) = crate::model::big_host(2, each)?;
+    let mut mapped_ok = true;
+    for (i, &address) in addresses.iter().enumerate() {
+        mapped_ok &= address == unsafe { registered.add(i * each) } as Ptr;
+        s.launch(touch, (1, 1), 64, &(address, 123u32 + i as u32));
+    }
+    s.sync();
+    for i in 0..2 {
+        mapped_ok &= unsafe { std::ptr::read_volatile(registered.add(i * each) as *const u32) } == 123 + i as u32;
+        host_unregister(unsafe { registered.add(i * each) });
+    }
+    unsafe { crate::platform::free(registered, 2 * each); }
+    if !mapped_ok { return Err("registered RAM is not coherent at unified CPU/GPU addresses".into()); }
+    println!("registered RAM unified CPU/GPU addresses and GPU writes verified (32 MiB)");
+    println!("CPU backend    {} | {} available physical cores", crate::cpu::backend(), crate::platform::physical_cores());
+    // Recycle a pair of DMA stages and their events across two streams. Every
+    // consumer must see its own value, including after many event re-recordings.
+    let dma = Stream::new();
+    let source = host_alloc(8192, true);
+    let stages = malloc(8192);
+    let results = malloc(256 * 4);
+    let done = [Event::new(), Event::new()];
+    let ready = [Event::new(), Event::new()];
+    for i in 0..256 {
+        let h = i % 2;
+        done[h].wait();
+        unsafe { *(source.add(h * 4096) as *mut u32) = i as u32; }
+        dma.copy_h2d(stages + (h * 4096) as Ptr, unsafe { source.add(h * 4096) }, 4);
+        dma.record(ready[h]);
+        s.wait_event(ready[h]);
+        s.copy_d2d(results + (i * 4) as Ptr, stages + (h * 4096) as Ptr, 4);
+        s.record(done[h]);
+    }
+    let mut values = [0u32; 256];
+    s.copy_d2h(values.as_mut_ptr() as *mut u8, results, 256 * 4);
+    s.sync();
+    dma.sync();
+    host_free(source);
+    free_(stages); free_(results);
+    for e in done.into_iter().chain(ready) { e.free(); }
+    if values.iter().enumerate().any(|(i, &v)| v != i as u32) { return Err("recycled event/stage handoff reordered data".into()); }
+    println!("event reuse    256 two-stream stage handoffs preserved every value");
     for _ in 0..3 { s.launch(touch, (1, 1), 64, &(buf, 1u32)); }
     s.sync();
     let t = Instant::now();
@@ -113,6 +158,7 @@ pub fn run() -> Result<(), String> {
 
     // --- the engine's decode kernels on the same memory: (kernel, threads, columns, rows per group, bytes per 32 weights) ---
     let em = Module::load(include_bytes!(concat!(env!("OUT_DIR"), "/engine.co")))?;
+    verify_expert(&em, &s)?;
     let all = ((wb + sb) * mats) as usize;
     for (name, th, k, per, bb) in [("d_gemv_768_t1", 96, 768, 16, 34), ("d_gemv_768_t4", 96, 768, 16, 34), ("d_gemv_1536_t1", 96, 1536, 8, 34), ("d_gemv_1536_t4", 96, 1536, 8, 34),
                                    ("d_gemv_3072_t1", 96, 3072, 4, 34), ("d_gemv_3072_t4", 96, 3072, 4, 34), ("d_gemv_4096_t1", 128, 4096, 4, 34), ("d_gemv_4096_t4", 128, 4096, 4, 34),
@@ -169,3 +215,39 @@ pub fn run() -> Result<(), String> {
 fn free_(p: Ptr) { crate::hip::free(p) }
 fn gib(n: usize) -> f64 { n as f64 / (1u64 << 30) as f64 }
 fn us(d: std::time::Duration) -> f64 { d.as_secs_f64() * 1e6 }
+
+/// Compare the selected CPU backend with both nonzero MXFP4 GPU expert layers.
+fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
+    use crate::cpu::{self, I, L, SLOT, W_NIB, W_SCL};
+    let mut weights = vec![0u8; SLOT];
+    let mut rng = 0x6d2b79f5u32;
+    for offset in [0, W_NIB + W_SCL] {
+        for b in &mut weights[offset..offset + W_NIB] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; *b = rng as u8; }
+        for (i, b) in weights[offset + W_NIB..offset + W_NIB + W_SCL].iter_mut().enumerate() { *b = 120 + (i % 7) as u8; }
+    }
+    let input: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
+    let (w, x, mid, out) = (malloc(SLOT), malloc(L * 4), malloc(I * 4), malloc(L * 4));
+    stream.copy_h2d(w, weights.as_ptr(), SLOT);
+    stream.copy_h2d(x, input.as_ptr() as *const u8, L * 4);
+    #[repr(C)] #[derive(Clone, Copy)] struct A(Ptr, Ptr, Ptr, Ptr, i32);
+    stream.launch(module.get("x_mx1"), ((I / 64) as u32, 1), 32, &A(w, w + W_NIB as Ptr, x, mid, I as i32));
+    let w2 = w + (W_NIB + W_SCL) as Ptr;
+    stream.launch(module.get("x_mx2"), ((L / 4) as u32, 1), 32, &A(w2, w2 + W_NIB as Ptr, mid, out, L as i32));
+    let (mut gpu_mid, mut gpu_out) = (vec![0.0f32; I], vec![0.0f32; L]);
+    stream.copy_d2h(gpu_mid.as_mut_ptr() as *mut u8, mid, I * 4);
+    stream.copy_d2h(gpu_out.as_mut_ptr() as *mut u8, out, L * 4);
+    stream.sync();
+    for p in [w, x, mid, out] { free_(p); }
+    let (mut cpu_mid, mut cpu_out) = (vec![0.0f32; I], vec![0.0f32; L]);
+    unsafe {
+        cpu::layer1(weights.as_ptr(), input.as_ptr(), 0, I, cpu_mid.as_mut_ptr());
+        cpu::layer2(weights.as_ptr(), cpu_mid.as_ptr(), 0, L, cpu_out.as_mut_ptr());
+    }
+    let error = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(&a, &b)| {
+        if a.is_finite() && b.is_finite() { (a - b).abs() / (1.0 + b.abs()) } else { f32::INFINITY }
+    }).fold(0.0f32, f32::max);
+    let (first, full) = (error(&cpu_mid, &gpu_mid), error(&cpu_out, &gpu_out));
+    println!("MXFP4 accuracy CPU/GPU max |error|/(1+|GPU|): layer1 {first:.2e}, full expert {full:.2e}");
+    if first > 3e-5 || full > 5e-4 { return Err("CPU/GPU MXFP4 expert results disagree".into()); }
+    Ok(())
+}

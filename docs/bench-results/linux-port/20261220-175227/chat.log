@@ -1,0 +1,9 @@
+Command: ['tools/run-linux.sh', 'chat', 'What is 17 times 23? Reply with the number only.', '--ctx', '131072', '--threads', '8', '--effort', 'none', '--temp', '0', '--n', '64', '--park', '0']
+Pyroclast on AMD Radeon RX 7900 XTX | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 4.00
+  page-locked 47.0 GiB of RAM in 12.3 s
+  weights loaded after 31.7 s (4.44 GiB in VRAM)
+  ready after 32.8 s: 4845 of 14336 experts in VRAM, context up to 131072
+391
+
+read 19 tokens in 0.38 s | wrote 2: 27.3 tok/s, 57.8% of experts in VRAM, 118.2 cold per token, CPU 15.46 ms per token, 1 swaps, 0.50 tokens per pass (0 of 2 guesses right)
+Warning: Resource leak detected by SharedSignalPool, 8873 Signals leaked.

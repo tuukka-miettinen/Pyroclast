@@ -1,0 +1,736 @@
+{
+  "format": "pyroclast-benchmark",
+  "schema_version": 1,
+  "protocol": {
+    "id": "pyroclast-bench-v1",
+    "corpus": "synthetic records (289 records ~4K tokens, 1165 records ~16K tokens; actual counts in each request record)"
+  },
+  "run": {
+    "id": "xtx-175753",
+    "started_at": "2026-12-20T17:57:53.594200+00:00",
+    "status": "complete",
+    "duration_s": 70.5,
+    "base_url": "loopback",
+    "timings_source": "server timings (prompt_n/prompt_ms, predicted_n/predicted_ms)"
+  },
+  "hardware": {
+    "gpu": "RX 7900 XTX",
+    "cpu": "AMD Ryzen 7 5700X (AVX2)",
+    "ram_gib": 92.0,
+    "os": "Linux 7.0.0-48-generic",
+    "background": "server already running (warm expert cache); no other inference client"
+  },
+  "software": {
+    "server": {
+      "status": "ok",
+      "engine": "pyroclast",
+      "arch": "nemochonk",
+      "shim": "nemochonk-tools",
+      "tools": true,
+      "vision": true,
+      "max_ctx": 131072,
+      "vram_experts": 4674,
+      "total_experts": 14336
+    },
+    "python": "3.14.4"
+  },
+  "model": {
+    "id": "NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE",
+    "context_tokens": 131072,
+    "files": null,
+    "files_note": "model file paths and hashes are not reported by the server; record them with the run if you publish it"
+  },
+  "configuration": {
+    "track": "local-default",
+    "concurrency": 1,
+    "performance": {
+      "temperature": 0,
+      "top_p": 0.95,
+      "min_p": 0.005,
+      "seed": 1,
+      "reasoning_effort": "low",
+      "max_tokens": 512
+    },
+    "sanity": {
+      "temperature": 0,
+      "seed": 1,
+      "reasoning_effort": "none"
+    }
+  },
+  "quality": {
+    "passed": 12,
+    "total": 12,
+    "instruction": {
+      "passed": 4,
+      "total": 4
+    },
+    "retrieval": {
+      "passed": 4,
+      "total": 4
+    },
+    "tool_call": {
+      "passed": 4,
+      "total": 4
+    }
+  },
+  "summaries": [
+    {
+      "case_id": "short",
+      "capped": 0,
+      "prompt_tokens": 45,
+      "prompt_tps": {
+        "median": 88.06262230919765,
+        "min": 88.06262230919765,
+        "max": 88.06262230919765,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 61.36076520483667,
+        "min": 61.36076520483667,
+        "max": 61.36076520483667,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 0.5450069519993122,
+        "min": 0.5450069519993122,
+        "max": 0.5450069519993122,
+        "n": 1
+      },
+      "total_s": {
+        "median": 6.6400941779993445,
+        "min": 6.6400941779993445,
+        "max": 6.6400941779993445,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-4k",
+      "capped": 0,
+      "prompt_tokens": 4097,
+      "prompt_tps": {
+        "median": 956.2152826401531,
+        "min": 956.2152826401531,
+        "max": 956.2152826401531,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 72.19117225566065,
+        "min": 72.19117225566065,
+        "max": 72.19117225566065,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 4.31923281499985,
+        "min": 4.31923281499985,
+        "max": 4.31923281499985,
+        "n": 1
+      },
+      "total_s": {
+        "median": 9.90166765199956,
+        "min": 9.90166765199956,
+        "max": 9.90166765199956,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-16k",
+      "capped": 1,
+      "prompt_tokens": 16361,
+      "prompt_tps": {
+        "median": 1471.5908579857708,
+        "min": 1471.5908579857708,
+        "max": 1471.5908579857708,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 70.47984221342566,
+        "min": 70.47984221342566,
+        "max": 70.47984221342566,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 11.179773550999926,
+        "min": 11.179773550999926,
+        "max": 11.179773550999926,
+        "n": 1
+      },
+      "total_s": {
+        "median": 18.43010563000007,
+        "min": 18.43010563000007,
+        "max": 18.43010563000007,
+        "n": 1
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "warmup",
+      "phase": "warmup",
+      "case_id": "warmup",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 128,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 15,
+        "cached_tokens": 0,
+        "read_tokens": 15,
+        "output_tokens": 2,
+        "decode_tokens": 2
+      },
+      "timings": {
+        "prompt_s": 0.2012,
+        "decode_s": 0.0171,
+        "ttft_s": 0.22137414700046065,
+        "first_answer_s": 0.22137414700046065,
+        "total_s": 0.23850093300006847
+      },
+      "metrics": {
+        "prompt_tps": 74.55268389662028,
+        "decode_tps": 58.47953216374269,
+        "ttft_s": 0.22137414700046065,
+        "total_s": 0.23850093300006847
+      },
+      "prompt_chars": 43,
+      "evaluation": null
+    },
+    {
+      "id": "performance-short-r1",
+      "phase": "performance",
+      "case_id": "short",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 45,
+        "cached_tokens": 0,
+        "read_tokens": 45,
+        "output_tokens": 375,
+        "decode_tokens": 375
+      },
+      "timings": {
+        "prompt_s": 0.511,
+        "decode_s": 6.0951,
+        "ttft_s": 0.5450069519993122,
+        "first_answer_s": 4.031007124999633,
+        "total_s": 6.6400941779993445
+      },
+      "metrics": {
+        "prompt_tps": 88.06262230919765,
+        "decode_tps": 61.36076520483667,
+        "ttft_s": 0.5450069519993122,
+        "total_s": 6.6400941779993445
+      },
+      "prompt_chars": 120,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-4k-r1",
+      "phase": "performance",
+      "case_id": "prompt-4k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 4097,
+        "cached_tokens": 0,
+        "read_tokens": 4097,
+        "output_tokens": 404,
+        "decode_tokens": 404
+      },
+      "timings": {
+        "prompt_s": 4.2846,
+        "decode_s": 5.5824,
+        "ttft_s": 4.31923281499985,
+        "first_answer_s": 7.74146718799966,
+        "total_s": 9.90166765199956
+      },
+      "metrics": {
+        "prompt_tps": 956.2152826401531,
+        "decode_tps": 72.19117225566065,
+        "ttft_s": 4.31923281499985,
+        "total_s": 9.90166765199956
+      },
+      "prompt_chars": 17758,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-16k-r1",
+      "phase": "performance",
+      "case_id": "prompt-16k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "truncated",
+      "finish_reason": "length",
+      "error": null,
+      "tokens": {
+        "input_tokens": 16361,
+        "cached_tokens": 0,
+        "read_tokens": 16361,
+        "output_tokens": 512,
+        "decode_tokens": 512
+      },
+      "timings": {
+        "prompt_s": 11.117899999999999,
+        "decode_s": 7.2503,
+        "ttft_s": 11.179773550999926,
+        "first_answer_s": 16.40876857999956,
+        "total_s": 18.43010563000007
+      },
+      "metrics": {
+        "prompt_tps": 1471.5908579857708,
+        "decode_tps": 70.47984221342566,
+        "ttft_s": 11.179773550999926,
+        "total_s": 18.43010563000007
+      },
+      "prompt_chars": 71195,
+      "evaluation": null
+    },
+    {
+      "id": "sanity-I1",
+      "phase": "sanity",
+      "case_id": "I1",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 28,
+        "cached_tokens": 0,
+        "read_tokens": 28,
+        "output_tokens": 16,
+        "decode_tokens": 16
+      },
+      "timings": {
+        "prompt_s": 0.4305,
+        "decode_s": 0.21680000000000002,
+        "ttft_s": 0.45779619999939314,
+        "first_answer_s": 0.45779619999939314,
+        "total_s": 0.6746905239997432
+      },
+      "metrics": {
+        "prompt_tps": 65.04065040650407,
+        "decode_tps": 69.18819188191881,
+        "ttft_s": 0.45779619999939314,
+        "total_s": 0.6746905239997432
+      },
+      "prompt_chars": 92,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected {'ok': True, 'count': 3}, got {'ok': True, 'count': 3}"
+      }
+    },
+    {
+      "id": "sanity-I2",
+      "phase": "sanity",
+      "case_id": "I2",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 36,
+        "cached_tokens": 0,
+        "read_tokens": 36,
+        "output_tokens": 13,
+        "decode_tokens": 13
+      },
+      "timings": {
+        "prompt_s": 0.3787,
+        "decode_s": 0.1432,
+        "ttft_s": 0.4049713009999323,
+        "first_answer_s": 0.4049713009999323,
+        "total_s": 0.5481248780006354
+      },
+      "metrics": {
+        "prompt_tps": 95.06205439662003,
+        "decode_tps": 83.79888268156425,
+        "ttft_s": 0.4049713009999323,
+        "total_s": 0.5481248780006354
+      },
+      "prompt_chars": 103,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected [-4, 1, 2, 9], got [-4, 1, 2, 9]"
+      }
+    },
+    {
+      "id": "sanity-I3",
+      "phase": "sanity",
+      "case_id": "I3",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 31,
+        "cached_tokens": 0,
+        "read_tokens": 31,
+        "output_tokens": 18,
+        "decode_tokens": 18
+      },
+      "timings": {
+        "prompt_s": 0.3553,
+        "decode_s": 0.21009999999999998,
+        "ttft_s": 0.3804954649995125,
+        "first_answer_s": 0.3804954649995125,
+        "total_s": 0.5906631620000553
+      },
+      "metrics": {
+        "prompt_tps": 87.25021108922037,
+        "decode_tps": 80.91385054735841,
+        "ttft_s": 0.3804954649995125,
+        "total_s": 0.5906631620000553
+      },
+      "prompt_chars": 101,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected {'project': 'Basalt', 'build': 42}, got {'project': 'Basalt', 'build': 42}"
+      }
+    },
+    {
+      "id": "sanity-I4",
+      "phase": "sanity",
+      "case_id": "I4",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 18,
+        "cached_tokens": 0,
+        "read_tokens": 18,
+        "output_tokens": 2,
+        "decode_tokens": 2
+      },
+      "timings": {
+        "prompt_s": 0.2083,
+        "decode_s": 0.0198,
+        "ttft_s": 0.23245009899983415,
+        "first_answer_s": 0.23245009899983415,
+        "total_s": 0.2523165880002125
+      },
+      "metrics": {
+        "prompt_tps": 86.41382621219394,
+        "decode_tps": 50.5050505050505,
+        "ttft_s": 0.23245009899983415,
+        "total_s": 0.2523165880002125
+      },
+      "prompt_chars": 64,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected 'READY', got 'READY'"
+      }
+    },
+    {
+      "id": "sanity-R1",
+      "phase": "sanity",
+      "case_id": "R1",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 4083,
+        "cached_tokens": 0,
+        "read_tokens": 4083,
+        "output_tokens": 5,
+        "decode_tokens": 5
+      },
+      "timings": {
+        "prompt_s": 4.309699999999999,
+        "decode_s": 0.07490000000000001,
+        "ttft_s": 4.3342725170005,
+        "first_answer_s": 4.3342725170005,
+        "total_s": 4.409161307000431
+      },
+      "metrics": {
+        "prompt_tps": 947.397730700513,
+        "decode_tps": 53.40453938584779,
+        "ttft_s": 4.3342725170005,
+        "total_s": 4.409161307000431
+      },
+      "prompt_chars": 17726,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected 'PYRO-731', got 'PYRO-731'"
+      }
+    },
+    {
+      "id": "sanity-R2",
+      "phase": "sanity",
+      "case_id": "R2",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 4083,
+        "cached_tokens": 0,
+        "read_tokens": 4083,
+        "output_tokens": 5,
+        "decode_tokens": 5
+      },
+      "timings": {
+        "prompt_s": 3.8515,
+        "decode_s": 0.0681,
+        "ttft_s": 3.8761954470001,
+        "first_answer_s": 3.8761954470001,
+        "total_s": 3.9442729310003415
+      },
+      "metrics": {
+        "prompt_tps": 1060.1064520316759,
+        "decode_tps": 58.73715124816447,
+        "ttft_s": 3.8761954470001,
+        "total_s": 3.9442729310003415
+      },
+      "prompt_chars": 17732,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected 'BASALT-118', got 'BASALT-118'"
+      }
+    },
+    {
+      "id": "sanity-R3",
+      "phase": "sanity",
+      "case_id": "R3",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 16347,
+        "cached_tokens": 0,
+        "read_tokens": 16347,
+        "output_tokens": 4,
+        "decode_tokens": 4
+      },
+      "timings": {
+        "prompt_s": 10.3681,
+        "decode_s": 0.0503,
+        "ttft_s": 10.401229371000227,
+        "first_answer_s": 10.401229371000227,
+        "total_s": 10.451622689000033
+      },
+      "metrics": {
+        "prompt_tps": 1576.6630337284555,
+        "decode_tps": 59.642147117296226,
+        "ttft_s": 10.401229371000227,
+        "total_s": 10.451622689000033
+      },
+      "prompt_chars": 71165,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected 'EMBER-552', got 'EMBER-552'"
+      }
+    },
+    {
+      "id": "sanity-R4",
+      "phase": "sanity",
+      "case_id": "R4",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 16355,
+        "cached_tokens": 0,
+        "read_tokens": 16355,
+        "output_tokens": 23,
+        "decode_tokens": 23
+      },
+      "timings": {
+        "prompt_s": 10.3665,
+        "decode_s": 0.3241,
+        "ttft_s": 10.400385971000105,
+        "first_answer_s": 10.400385971000105,
+        "total_s": 10.724495946000388
+      },
+      "metrics": {
+        "prompt_tps": 1577.678097718613,
+        "decode_tps": 67.88028386300525,
+        "ttft_s": 10.400385971000105,
+        "total_s": 10.724495946000388
+      },
+      "prompt_chars": 71190,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected {'north': 'N-124', 'south': 'S-875'}, got {'north': 'N-124', 'south': 'S-875'}"
+      }
+    },
+    {
+      "id": "sanity-T1",
+      "phase": "sanity",
+      "case_id": "T1",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "tool_calls",
+      "error": null,
+      "tokens": {
+        "input_tokens": 85,
+        "cached_tokens": 0,
+        "read_tokens": 85,
+        "output_tokens": 13,
+        "decode_tokens": 13
+      },
+      "timings": {
+        "prompt_s": 0.7884,
+        "decode_s": 0.1549,
+        "ttft_s": 0.9690122820002216,
+        "first_answer_s": 0.9690122820002216,
+        "total_s": 0.9691213180003615
+      },
+      "metrics": {
+        "prompt_tps": 107.8132927447996,
+        "decode_tps": 77.46933505487411,
+        "ttft_s": 0.9690122820002216,
+        "total_s": 0.9691213180003615
+      },
+      "prompt_chars": 41,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected lookup_record({'id': 'A-17'}), got lookup_record({'id': 'A-17'})"
+      }
+    },
+    {
+      "id": "sanity-T2",
+      "phase": "sanity",
+      "case_id": "T2",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "tool_calls",
+      "error": null,
+      "tokens": {
+        "input_tokens": 98,
+        "cached_tokens": 0,
+        "read_tokens": 98,
+        "output_tokens": 22,
+        "decode_tokens": 22
+      },
+      "timings": {
+        "prompt_s": 0.6925,
+        "decode_s": 0.2724,
+        "ttft_s": 1.004252854000697,
+        "first_answer_s": 1.004252854000697,
+        "total_s": 1.0043552570004977
+      },
+      "metrics": {
+        "prompt_tps": 141.5162454873646,
+        "decode_tps": 77.09251101321587,
+        "ttft_s": 1.004252854000697,
+        "total_s": 1.0043552570004977
+      },
+      "prompt_chars": 41,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected get_weather({'city': 'Reykjavik', 'unit': 'celsius'}), got get_weather({'city': 'Reykjavik', 'unit': 'celsius'})"
+      }
+    },
+    {
+      "id": "sanity-T3",
+      "phase": "sanity",
+      "case_id": "T3",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "tool_calls",
+      "error": null,
+      "tokens": {
+        "input_tokens": 113,
+        "cached_tokens": 0,
+        "read_tokens": 113,
+        "output_tokens": 25,
+        "decode_tokens": 25
+      },
+      "timings": {
+        "prompt_s": 0.7133999999999999,
+        "decode_s": 0.2715,
+        "ttft_s": 1.000878916000147,
+        "first_answer_s": 1.000878916000147,
+        "total_s": 1.0049449890002506
+      },
+      "metrics": {
+        "prompt_tps": 158.39641155032243,
+        "decode_tps": 88.3977900552486,
+        "ttft_s": 1.000878916000147,
+        "total_s": 1.0049449890002506
+      },
+      "prompt_chars": 39,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected convert_units({'value': 3, 'from_unit': 'km', 'to_unit': 'm'}), got convert_units({'value': 3, 'from_unit': 'km', 'to_unit': 'm'})"
+      }
+    },
+    {
+      "id": "sanity-T4",
+      "phase": "sanity",
+      "case_id": "T4",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 256,
+      "status": "completed",
+      "finish_reason": "tool_calls",
+      "error": null,
+      "tokens": {
+        "input_tokens": 100,
+        "cached_tokens": 0,
+        "read_tokens": 100,
+        "output_tokens": 19,
+        "decode_tokens": 19
+      },
+      "timings": {
+        "prompt_s": 0.5732999999999999,
+        "decode_s": 0.1554,
+        "ttft_s": 0.7561821179997423,
+        "first_answer_s": 0.7561821179997423,
+        "total_s": 0.756288589000178
+      },
+      "metrics": {
+        "prompt_tps": 174.42874585731732,
+        "decode_tps": 115.83011583011582,
+        "ttft_s": 0.7561821179997423,
+        "total_s": 0.756288589000178
+      },
+      "prompt_chars": 50,
+      "evaluation": {
+        "passed": true,
+        "reason": "expected get_build_status({'project': 'Basalt', 'build': 42}), got get_build_status({'project': 'Basalt', 'build': 42})"
+      }
+    }
+  ],
+  "notes": [
+    "decode_tps uses (predicted_n - 1) / (predicted_ms/1000), matching the server's own predicted_per_second",
+    "prompt_tps uses freshly read tokens only (prompt_n); cached_tokens are reported per request",
+    "warm expert cache: the server had already answered requests before this run"
+  ]
+}

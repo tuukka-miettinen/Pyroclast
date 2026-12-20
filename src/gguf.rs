@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Seek};
+#[cfg(windows)]
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -115,7 +118,14 @@ impl Gguf {
                 g.tensors.insert(t.name.clone(), t);
             }
             // 0x20000000 = FILE_FLAG_NO_BUFFERING
-            g.files.push(OpenOptions::new().read(true).custom_flags(0x2000_0000).open(p).map_err(|e| format!("{}: {e}", p.display()))?);
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            options.custom_flags(0x2000_0000);
+            // Buffered pread on Linux avoids O_DIRECT alignment restrictions at EOF.
+            // Evict each completed range with fadvise, so 50 GiB of file cache does
+            // not compete with page-locked weights for the machine's RAM.
+            g.files.push(options.open(p).map_err(|e| format!("{}: {e}", p.display()))?);
         }
         Ok(g)
     }
@@ -125,15 +135,29 @@ impl Gguf {
     /// Reads elements [first, first + n) of a tensor; the returned slice lives in `buf`.
     pub fn read<'a>(&self, t: &Tensor, first: usize, n: usize, buf: &'a mut Aligned) -> Result<&'a [u8], String> {
         let (off, len) = (t.off + t.bytes_of(first) as u64, t.bytes_of(n));
+        if len == 0 { return Ok(&[]); }
         let a = off & !4095;
         let skip = (off - a) as usize;
         let want = (skip + len).next_multiple_of(4096);
         buf.reserve(want);
         let mut got = 0;
         while got < skip + len {
-            let r = self.files[t.file].seek_read(&mut buf.slice()[got..want], a + got as u64).map_err(|e| format!("reading {}: {e}", t.name))?;
+            #[cfg(windows)]
+            let read = self.files[t.file].seek_read(&mut buf.slice()[got..want], a + got as u64);
+            #[cfg(target_os = "linux")]
+            let read = self.files[t.file].read_at(&mut buf.slice()[got..want], a + got as u64);
+            let r = match read {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => other.map_err(|e| format!("reading {}: {e}", t.name))?,
+            };
             if r == 0 { return Err(format!("reading {}: unexpected end of file", t.name)); }
             got += r;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            extern "C" { fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32; }
+            unsafe { posix_fadvise(self.files[t.file].as_raw_fd(), a as i64, want as i64, 4); } // DONTNEED
         }
         Ok(&buf.slice()[skip..skip + len])
     }
@@ -181,3 +205,50 @@ impl Aligned {
     }
 }
 impl Drop for Aligned { fn drop(&mut self) { unsafe { self.release() } } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture { fn drop(&mut self) { std::fs::remove_file(&self.0).ok(); } }
+    fn fixture() -> Fixture {
+        static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("pyroclast-gguf-{}-{id}.gguf", std::process::id()));
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(1u64.to_le_bytes()); // tensor count
+        b.extend(0u64.to_le_bytes()); // metadata count
+        b.extend(1u64.to_le_bytes()); b.push(b'x'); // tensor name
+        b.extend(1u32.to_le_bytes()); b.extend(19u64.to_le_bytes());
+        b.extend(F32.to_le_bytes()); b.extend(0u64.to_le_bytes());
+        b.resize(b.len().next_multiple_of(32), 0);
+        for i in 0..19 { b.extend((i as f32 * 0.25).to_le_bytes()); }
+        std::fs::write(&path, b).unwrap();
+        Fixture(path)
+    }
+    #[test]
+    fn positioned_reads_at_unaligned_eof_are_thread_safe() {
+        let file = fixture();
+        let g = Gguf::open(&file.0).unwrap();
+        std::thread::scope(|scope| {
+            for first in 0..19 {
+                let g = &g;
+                scope.spawn(move || {
+                    let mut buf = Aligned::new();
+                    let data = g.read(g.tensor("x").unwrap(), first, 19 - first, &mut buf).unwrap();
+                    let got: Vec<_> = data.chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap())).collect();
+                    assert_eq!(got, (first..19).map(|i| i as f32 * 0.25).collect::<Vec<_>>());
+                    assert!(g.read(g.tensor("x").unwrap(), 0, 0, &mut buf).unwrap().is_empty());
+                });
+            }
+        });
+    }
+    #[test]
+    fn incomplete_model_is_rejected() {
+        let file = fixture();
+        let f = OpenOptions::new().write(true).open(&file.0).unwrap();
+        f.set_len(f.metadata().unwrap().len() - 1).unwrap();
+        assert!(matches!(Gguf::open(&file.0), Err(e) if e.contains("cut off")));
+    }
+}

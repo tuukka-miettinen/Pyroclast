@@ -1,18 +1,29 @@
 #![allow(dead_code)]
 // The slice of the HIP runtime Pyroclast uses, loaded from amdhip64_7.dll at run time (nothing is linked).
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
 pub type Ptr = u64; // a device address (HIP on one GPU: plain 64-bit pointers, host-pinned memory included)
 type H = *mut c_void;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: H, flags: u32) -> H;
     fn GetProcAddress(m: H, name: *const c_char) -> H;
     fn GetLastError() -> u32;
+}
+
+#[cfg(target_os = "linux")]
+#[link(name = "dl")]
+extern "C" {
+    fn dlopen(name: *const c_char, flags: i32) -> H;
+    fn dlsym(m: H, name: *const c_char) -> H;
+    fn dlerror() -> *const c_char;
 }
 
 macro_rules! hip_api {
@@ -59,8 +70,11 @@ hip_api! {
 
 unsafe fn sym(m: H, name: &str) -> Result<H, String> {
     let c = CString::new(name).unwrap();
+    #[cfg(windows)]
     let p = GetProcAddress(m, c.as_ptr());
-    if p.is_null() { Err(format!("amdhip64_7.dll has no {name}")) } else { Ok(p) }
+    #[cfg(target_os = "linux")]
+    let p = dlsym(m, c.as_ptr());
+    if p.is_null() { Err(format!("HIP runtime has no {name}")) } else { Ok(p) }
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -82,24 +96,62 @@ fn try_ck(r: i32, what: &str) -> Result<(), String> {
 /// Finds the ROCm folder: PYROCLAST_ROCM, or `rocm-10.2` beside any parent folder of the program.
 pub fn rocm_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PYROCLAST_ROCM") { return Some(p.into()); }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists())
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists())
+    }
+    #[cfg(target_os = "linux")]
+    { Some(PathBuf::from("/opt/rocm")) }
 }
 
-pub fn init() -> Result<(), String> {
+#[cfg(windows)]
+fn load_runtime() -> Result<H, String> {
     use std::os::windows::ffi::OsStrExt;
-    if API.get().is_some() { return Ok(()); }
     let dll = match rocm_dir() { Some(d) => d.join("bin").join("amdhip64_7.dll"), None => Path::new("amdhip64_7.dll").to_path_buf() };
     let w: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         // 0x1100 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: its own folder first.
         let m = LoadLibraryExW(w.as_ptr(), null_mut(), if dll.is_absolute() { 0x1100 } else { 0 });
         if m.is_null() { return Err(format!("cannot load {} (Windows error {})", dll.display(), GetLastError())); }
+        Ok(m)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn load_runtime() -> Result<H, String> {
+    let mut candidates = vec![];
+    if let Some(p) = std::env::var_os("PYROCLAST_HIP_LIBRARY") { candidates.push(PathBuf::from(p)); }
+    if let Some(rocm) = rocm_dir() {
+        for dir in ["lib", "lib64"] {
+            for name in ["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"] { candidates.push(rocm.join(dir).join(name)); }
+        }
+    }
+    candidates.extend(["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"].map(PathBuf::from));
+    let mut errors = vec![];
+    for path in candidates {
+        use std::os::unix::ffi::OsStrExt;
+        let name = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        unsafe {
+            let m = dlopen(name.as_ptr(), 2); // RTLD_NOW | RTLD_LOCAL
+            if !m.is_null() { return Ok(m); }
+            let error = dlerror();
+            let error = if error.is_null() { "unknown loader error".into() } else { CStr::from_ptr(error).to_string_lossy() };
+            errors.push(format!("{}: {error}", path.display()));
+        }
+    }
+    Err(format!("cannot load HIP runtime (set PYROCLAST_HIP_LIBRARY and LD_LIBRARY_PATH):\n{}", errors.join("\n")))
+}
+
+pub fn init() -> Result<(), String> {
+    if API.get().is_some() { return Ok(()); }
+    unsafe {
+        let m = load_runtime()?;
         let a = Api::load(m)?;
         let _ = API.set(a);
         try_ck((api().hipInit)(0), "hipInit")?;
         try_ck((api().hipSetDevice)(0), "hipSetDevice")?;
-        (api().hipFree)(null_mut()); // warms up the context: the first hipMemGetInfo can fail without it
+        (api().hipFree)(null_mut());
     }
     Ok(())
 }
@@ -136,9 +188,13 @@ pub fn host_free(p: *mut u8) { ck(unsafe { (api().hipHostFree)(p as H) }, "hipHo
 pub fn host_register(p: *mut u8, n: usize) -> Result<Ptr, String> {
     try_ck(unsafe { (api().hipHostRegister)(p as H, n, 2) }, "hipHostRegister")?; // 2 = mapped
     let mut d = null_mut();
-    try_ck(unsafe { (api().hipHostGetDevicePointer)(&mut d, p as H, 0) }, "hipHostGetDevicePointer")?;
+    if let Err(e) = try_ck(unsafe { (api().hipHostGetDevicePointer)(&mut d, p as H, 0) }, "hipHostGetDevicePointer") {
+        host_unregister(p);
+        return Err(e);
+    }
     Ok(d as Ptr)
 }
+pub fn host_unregister(p: *mut u8) { ck(unsafe { (api().hipHostUnregister)(p as H) }, "hipHostUnregister"); }
 
 #[derive(Clone, Copy)]
 pub struct Stream(H);
@@ -172,7 +228,13 @@ impl Stream {
     }
     pub fn sync(&self) { ck(unsafe { (api().hipStreamSynchronize)(self.0) }, "hipStreamSynchronize"); }
     /// Records `e`; on Windows this is also what hands the queued work to the GPU.
-    pub fn record(&self, e: Event) { ck(unsafe { (api().hipEventRecord)(e.0, self.0) }, "hipEventRecord"); }
+    pub fn record(&self, e: Event) {
+        // HIP 7.1 defines re-recording a still-recording event as undefined.
+        // In particular, the submission marker is shared by many prefill flushes.
+        #[cfg(target_os = "linux")]
+        e.wait();
+        ck(unsafe { (api().hipEventRecord)(e.0, self.0) }, "hipEventRecord");
+    }
     pub fn wait_event(&self, e: Event) { ck(unsafe { (api().hipStreamWaitEvent)(self.0, e.0, 0) }, "hipStreamWaitEvent"); }
     pub fn copy_h2d(&self, dst: Ptr, src: *const u8, n: usize) { ck(unsafe { (api().hipMemcpyAsync)(dst as H, src as H, n, 1, self.0) }, "copy to GPU"); }
     pub fn copy_d2h(&self, dst: *mut u8, src: Ptr, n: usize) { ck(unsafe { (api().hipMemcpyAsync)(dst as H, src as H, n, 2, self.0) }, "copy from GPU"); }

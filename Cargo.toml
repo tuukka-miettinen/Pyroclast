@@ -2,7 +2,7 @@
 name = "pyroclast"
 version = "0.1.0"
 edition = "2021"
-description = "A from-scratch NemoChonk inference engine for one RX 7900 XTX and one Ryzen 9 9950X3D"
+description = "A from-scratch NemoChonk inference engine for RX 7900 XTX with AVX2/AVX-512 CPU kernels"
 build = "build.rs"
 
 # No dependencies, on purpose: the HIP runtime is loaded from its DLL at run time, everything else is in src/.

@@ -1,3 +1,39 @@
+# Pyroclast — Linux / AVX2 fork
+
+This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) adds Linux support and an AVX2 CPU backend for Ryzen 5000 and newer x86-64-v3 CPUs. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
+
+## Linux results
+
+Tested on Ubuntu 26.04.1 LTS, Ryzen 7 5700X (8 physical cores), RX 7900 XTX (24 GiB VRAM), 92 GiB usable RAM, HIP 7.1 and LLVM 21.1.8. Context 131,072 tokens, 8 CPU workers, 4 GiB VRAM reserve. Medians of three one-round runs of `tools/bench.py` after API validation warmed the expert cache.
+
+| Prompt | Prompt tokens/s | Generated tokens/s |
+| --- | ---: | ---: |
+| Short | 91.4 | 59.5 |
+| 4K | 948.9 | 71.4 |
+| 16K | 1,436.7 | 70.5 |
+
+32 unit tests, 38 API checks, decoding consistency, and 12/12 sanity checks in each of three benchmark runs passed. The Linux port includes HIP event-lifetime fixes for an intermittent prefill stall. See [Linux installation and validation](LINUX.md) and [benchmark evidence](docs/bench-results/linux-port/summary.json).
+
+## Linux quick start
+
+Install Rust 1.99.1, the Linux ROCm/HIP runtime and LLVM device libraries, and GdkPixbuf with its image codecs. The Ubuntu 26.04 user-local dependency helper is available if needed.
+
+```bash
+python3 tools/bootstrap-linux.py  # optional, Ubuntu 26.04
+source tools/env-mainframe.sh
+python3 tools/download_models.py
+cargo build --release
+cargo test --release
+tools/run-linux.sh probe
+tools/run-linux.sh serve --ctx 131072 --threads 8
+```
+
+The API listens on `http://127.0.0.1:8083/v1`. See [LINUX.md](LINUX.md) for toolchain overrides, exact model revisions, service installation, and limitations. AVX-512 remains available through runtime dispatch. The Windows path has not been retested in this fork.
+
+The original project and license are credited below. The following original README documents the upstream Windows setup and its separately measured benchmarks.
+
+---
+
 <p align="center">
   <img src="docs/img/hero.svg" width="880" alt="Pyroclast: a 95-billion-parameter AI model on one gaming graphics card. Writes 167.5 tokens per second, reads up to 3,768 tokens per second, 0.23 seconds to the first token, 524,288 tokens of context.">
 </p>

@@ -1,0 +1,139 @@
+# Linux / AVX2 port
+
+Upstream: AlienTekOrigin/Pyroclast, `a7445c29c3703cec928816f316411032536f0ae2`.
+Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
+Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
+
+## Build and run on Linux
+
+For the example layout, clone the source into `~/opt/pyroclast`. LLVM 21.1.8 and ROCm/HIP 7.1 packages
+are extracted into `~/opt/pyroclast-deps/root`; no system packages or drivers are replaced.
+Install Rust 1.99.1 using rustup, or set `PYROCLAST_RUST_BIN` to a directory containing `cargo` and `rustc`.
+
+```bash
+cd ~/opt/pyroclast
+systemctl --user stop pyroclast  # if the service is installed/running
+source tools/env-mainframe.sh
+cargo build --release
+cargo test --release
+tools/run-linux.sh probe
+tools/run-linux.sh serve --ctx 131072 --threads 8
+```
+
+For the example layout, install the optional user service and launcher as follows.
+
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+ln -s ~/opt/pyroclast/tools/run-linux.sh ~/.local/bin/pyroclast
+cp packaging/pyroclast.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now pyroclast
+```
+
+Enable user lingering with `loginctl enable-linger "$USER"` if the server should survive logout.
+
+```bash
+systemctl --user start pyroclast
+systemctl --user stop pyroclast
+journalctl --user -u pyroclast -f
+```
+
+Use the API while the service is running. Stop it before running a CLI command that
+loads a model or the hardware probe; there is enough VRAM for one engine at a time.
+
+The server binds to loopback on ports 8083 and 8082. Its OpenAI-compatible base URL
+is `http://127.0.0.1:8083/v1`. Access remotely with an SSH tunnel, for example:
+
+```bash
+ssh -N -L 8083:127.0.0.1:8083 user@inference-host
+```
+
+The existing model location convention is retained: `../models/` beside this repo.
+`python3 tools/download_models.py` downloads the supported MXFP4_MOE model, MTP head,
+and vision projector from pinned Hugging Face revisions, checks sizes and SHA-256,
+and writes `../models/pyroclast-manifest.json`. Downloads are resumable; aria2 is used
+when installed, otherwise curl. Model and engine licenses remain the upstream ones.
+
+`python3 tools/bootstrap-linux.py` reproduces the user-local Ubuntu dependency
+extraction using the current apt indexes. Other Linux distributions can install
+their equivalent ROCm/LLVM and GdkPixbuf packages normally. Build overrides are
+`PYROCLAST_CLANG`, `PYROCLAST_DEVICE_LIBS`, and `PYROCLAST_ROCM`. Runtime overrides
+are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
+
+## Implementation
+
+- Binary baseline: x86-64-v3 (AVX2, FMA, F16C). CPU dispatch chooses the original
+  AVX-512 kernels only if the CPU supports them; `PYROCLAST_CPU=avx2` forces AVX2.
+- The AVX2 implementation represents each original 16-lane vector as two 8-lane
+  vectors. It retains MXFP4 dequantization, FP32 accumulation, fused operations,
+  activation polynomial, and reduction tree. No experts or layers are skipped.
+- HIP is loaded with `dlopen` on Linux. GPU kernels are unchanged and compiled for
+  gfx1100; this is not an RDNA4 or general model support port.
+- Linux waits for an event's previous recording before re-recording it, and for a
+  streaming stage's consumer before recycling its ready event. The original shared
+  submission marker could be recorded repeatedly while still pending. HIP 7.1
+  documents this as undefined behavior; an intermittent prefill stall was observed
+  during the initial validation. See [AMD's event API contract](https://rocm.docs.amd.com/projects/HIP/en/docs-7.1.1/reference/hip_runtime_api/modules/event_management.html).
+- Linux uses `pread` for thread-safe tensor reads and `posix_fadvise(DONTNEED)` to
+  avoid retaining the full model in page cache alongside the pinned weights.
+- Anonymous `mmap` memory is registered with HIP; failed registrations clean up.
+  The hardware probe checks unified addressing and GPU writes to registered RAM.
+- CPU affinity honors Linux SMT topology and the process cpuset. The default worker
+  count uses available physical cores, capped at the engine's existing limit of 16.
+- GdkPixbuf decodes images, applies EXIF orientation, and composites transparency
+  onto white before the unchanged patch preparation. Formats depend on installed
+  GdkPixbuf codecs. The decoder rejects oversized dimensions.
+- Windows implementations remain behind platform conditionals. Windows and the
+  retained AVX-512 path have not been retested on Windows hardware in this session.
+
+## Validation
+
+Final build, 2026-12-20, Ryzen 7 5700X / RX 7900 XTX:
+
+- 31 default release unit tests plus the explicitly enabled model-vocabulary test
+  pass (32 exercised in total). CPU tests cover scalar f64 expert references, all
+  FP16 bit patterns, fused AXPY, activation extremes, batching, and reduction order.
+  Linux tests cover concurrent reads at unaligned EOF, truncated files, and image transparency.
+- Hardware probe passes WMMA layout, 500 CPU/GPU mailbox trips, registered RAM
+  addressing and writes, and 256 recycled two-stream stage/event handoffs.
+- Nonzero synthetic CPU/GPU expert comparison passes. Maximum scaled absolute
+  differences were 1.97e-6 for layer 1 and 9.89e-5 for a full expert, using
+  `abs(CPU-GPU)/(1+abs(GPU))`; no inference-speed claim is based on this check.
+- `check --at 60,3000 --n 12`: prefill/decode best tokens match 24/24; mean KL
+  0.000001, worst 0.000006. Decode batch sizes 2 through 8 are bit-identical.
+  The 2048-position indexer agrees exactly with a plain sort.
+- `same --at 5000`: all 200 tokens are identical with speculation on/off, at
+  temperatures 0, 0.7, and 1, including the repeat control.
+- All 38 API checks pass, including streaming, tools, JSON schemas, images,
+  penalties, errors, cancellation, cached conversations, and concurrent requests.
+- Three consecutive standard benchmark runs each pass all 12 sanity checks.
+  No stalls occurred in the final suite after the event-lifetime changes.
+
+[Summary](docs/bench-results/linux-port/summary.json),
+[validation record](docs/bench-results/linux-port/20261220-175227/validation.json),
+[model revisions and hashes](docs/bench-results/linux-port/model-manifest.json).
+Full measured outputs are retained under `docs/bench-results/`.
+
+Generation and prompt processing below are medians of three one-round runs of
+`tools/bench.py`, after the API suite warmed the expert cache. Settings: context
+131072, 8 CPU workers, 4 GiB VRAM reserve, default speculation, temperature 0,
+512-token output cap, fresh prompt markers, one inference request at a time.
+
+| Case | Prompt tok/s | Generated tok/s | Outputs capped at 512 |
+| --- | ---: | ---: | ---: |
+| Short | 91.4 | 59.5 | 1/3 |
+| 4K prompt | 948.9 | 71.4 | 0/3 |
+| 16K prompt | 1436.7 | 70.5 | 3/3 |
+
+These are measurements of this Ryzen 5700X / RX 7900 XTX Linux port. The upstream
+Windows benchmark numbers describe different hardware and settings.
+
+The serial validation runner is `python3 tools/validate-linux.py`; add
+`--benchmark-repeats 3` for the final stress sequence, or `--wait-model` to queue it
+behind checked downloads. It starts and stops its own API server. Stop the
+installed Pyroclast service before invoking it.
+
+ROCm 7.1 prints SharedSignalPool signal-leak notices when one-shot commands exit.
+The processes' VRAM and pinned RAM were reclaimed after exit. Long-duration
+stability beyond these tests has not been characterized. Windows and the retained
+AVX-512 path have not been retested on Windows hardware in this session.

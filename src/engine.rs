@@ -850,7 +850,7 @@ let ms = (t0.elapsed().as_secs_f32() * 1000.0).min(40.0);
             if let Some(r) = &mut rules { r.take(input); }
             if let Some(r) = &mut repeats { r.push(input); }
             { let mut g = self.svc.cache.lock().unwrap(); g.1.passes += 1; }
-            if most > 0 { self.look.push(input); 
+            if most > 0 { self.look.push(input);
                 let now = last.elapsed().as_secs_f32() * 1000.0;
                 last = Instant::now();
 if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
@@ -1143,7 +1143,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             let mut inter = vec![0f32; VT * KX * I];
             let mut part = vec![0f32; VT * KX * L];
             let mut lat = vec![[0f32; L]; VT];
-            
+
             let mut used: Vec<u32> = Vec::with_capacity(MOE * KX);
             let mut st = Stats::default();
             let mut last = Instant::now();
@@ -1630,6 +1630,12 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.flush();
         for (i, part) in parts.iter().enumerate() {
             let h = i % 2;
+            // Reuse a stage's ready event only after its previous consumer has
+            // finished. A queued copy-stream wait alone does not establish that
+            // event lifetime on the host before half_ready[h] is re-recorded.
+            #[cfg(target_os = "linux")]
+            self.half_done[h].wait();
+            #[cfg(windows)]
             copy.wait_event(self.half_done[h]);
             for (j, &e) in part.iter().enumerate() { copy.copy_h2d(self.slot(c.stage[h][j] as usize), self.m.expert(lay + e), SLOT); }
             copy.record(self.half_ready[h]);

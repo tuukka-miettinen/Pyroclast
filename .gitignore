@@ -4,3 +4,5 @@
 logs/
 *.gguf
 *.eprof
+__pycache__/
+last-validation-path.txt
