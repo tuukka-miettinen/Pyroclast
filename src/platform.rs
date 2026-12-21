@@ -39,7 +39,7 @@ mod os {
 
     /// Honor the process cpuset and Linux's actual SMT numbering (e.g. 0,8).
     /// Cache before pinning any thread, since getaffinity reads the calling thread.
-    fn cores() -> &'static Vec<Vec<usize>> {
+    pub fn cores() -> &'static Vec<Vec<usize>> {
         static CORES: OnceLock<Vec<Vec<usize>>> = OnceLock::new();
         CORES.get_or_init(|| {
             let mut allowed = [0usize; 16];
@@ -62,7 +62,6 @@ mod os {
             groups.into_iter().collect()
         })
     }
-    pub fn physical_cores() -> usize { cores().len().max(1) }
     pub fn pin(core: usize) {
         let cores = cores();
         if cores.is_empty() { return; }
@@ -74,8 +73,4 @@ mod os {
 
 pub use os::{alloc, free};
 #[cfg(target_os = "linux")]
-pub use os::pin;
-#[cfg(target_os = "linux")]
-pub use os::physical_cores;
-#[cfg(windows)]
-pub fn physical_cores() -> usize { std::thread::available_parallelism().map_or(16, |n| n.get().div_ceil(2)) }
+pub use os::{cores, pin};

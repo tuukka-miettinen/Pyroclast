@@ -80,12 +80,16 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
 
 ## Implementation
 
-- Binary baseline: x86-64-v3 (AVX2, FMA, F16C). CPU dispatch chooses the original
-  AVX-512 kernels only if the CPU supports them; `PYROCLAST_CPU=avx2` forces AVX2.
-- The AVX2 implementation represents each original 16-lane vector as two 8-lane
-  vectors. NemoChonk keeps the MXFP4 implementation. Qwen4's Q8_0 and K-format
-  experts share their arithmetic across both CPU backends, including FP32
-  accumulation, fused operations, activation polynomials, and reduction trees.
+- The binary targets x86-64-v3 (AVX2, FMA, F16C). Upstream CPU dispatch
+  selects AVX-512 when supported. Use `--simd avx2` or `--simd avx512` to
+  select a backend explicitly. An unsupported AVX-512 request fails before
+  model loading. Without the flag, `PYROCLAST_CPU=avx2` still forces AVX2.
+- Linux counts physical cores within the process CPU affinity mask and
+  groups their SMT siblings. The default pool uses up to 16 physical cores.
+  `--threads N` overrides that count.
+- NemoChonk and Qwen4 use the upstream CPU kernels in each model directory.
+  The Linux tests also compare NemoChonk outputs against a scalar reference
+  and check the batched and single-token AVX2 paths against each other.
 - HIP is loaded with `dlopen` on Linux. The build compiles all ten upstream Radeon targets, and runtime selects the detected chip. Only gfx1100 has been tested on hardware in the Linux fork.
 - Linux waits for an event's previous recording before re-recording it, and for a
   streaming stage's consumer before recycling its ready event. The original shared

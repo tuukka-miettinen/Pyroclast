@@ -1,30 +1,64 @@
-// The thread pool that computes experts which are not in VRAM. The maths of each model is in its experts.rs.
+// The processor: which instructions it has, its cores, and the thread pool that computes experts which are not in VRAM. The maths of
+// each model is in its experts.rs, avx512.rs and avx2.rs.
 use std::arch::x86_64::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(windows)]
+use std::sync::OnceLock;
 
-mod avx2;
-mod avx512;
-pub(crate) mod simd16;
-pub(crate) mod simd512;
-#[cfg(test)]
-mod tests;
-
-// The binary baseline is x86-64-v3 (AVX2, FMA, F16C). Only this dispatch may enter AVX-512 code.
-pub(crate) fn avx512() -> bool {
-    static USE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *USE.get_or_init(|| {
-        std::env::var("PYROCLAST_CPU").as_deref() != Ok("avx2")
-            && is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512dq")
-            && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vl")
-    })
+// ---------------------------------------------------------------- AVX-512 or AVX2
+static KIND: AtomicU8 = AtomicU8::new(0); // 1 = AVX2, 2 = AVX-512
+fn has_512() -> bool { is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512dq") && is_x86_feature_detected!("avx512vl") }
+fn default_wide() -> bool {
+    has_512() && std::env::var("PYROCLAST_CPU").as_deref() != Ok("avx2")
 }
-pub fn backend() -> &'static str { if avx512() { "AVX-512" } else { "AVX2" } }
+/// Whether the experts' maths uses AVX-512. Both kinds give the same results to the last bit.
+#[inline]
+pub fn wide() -> bool {
+    match KIND.load(Relaxed) { 0 => { let w = default_wide(); KIND.store(1 + w as u8, Relaxed); w } k => k == 2 }
+}
+/// Picks the best this processor has, or what `--simd` asks for.
+pub fn choose(want: Option<&str>) -> Result<(), String> {
+    if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")) { return Err("this processor is too old: AVX2, FMA and F16C are needed".into()); }
+    let w = match want {
+        None => default_wide(),
+        Some("avx2") => false,
+        Some("avx512") if has_512() => true,
+        Some("avx512") => return Err("--simd avx512: this processor does not have AVX-512".into()),
+        Some(x) => return Err(format!("--simd: '{x}' is neither avx2 nor avx512")),
+    };
+    KIND.store(1 + w as u8, Relaxed);
+    Ok(())
+}
+pub fn kind() -> &'static str { if wide() { "AVX-512" } else { "AVX2" } }
+
+/// Sixteen numbers as two halves: their sums, one by one and all together, added up in the order of _mm512_reduce_add_ps.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub fn add2(a: [__m256; 2], b: [__m256; 2]) -> [__m256; 2] { [_mm256_add_ps(a[0], b[0]), _mm256_add_ps(a[1], b[1])] }
+#[inline]
+#[target_feature(enable = "avx2")]
+pub fn sum16(a: [__m256; 2]) -> f32 {
+    let a = _mm256_add_ps(a[0], a[1]);
+    let a = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps::<1>(a));
+    let a = _mm_add_ps(a, _mm_movehl_ps(a, a));
+    _mm_cvtss_f32(_mm_add_ss(a, _mm_movehdup_ps(a)))
+}
+
 pub unsafe fn half_to_f32(src: *const u16, dst: *mut f32, n: usize) {
-    if avx512() { avx512::half_to_f32(src, dst, n) } else { avx2::half_to_f32(src, dst, n) }
+    #[target_feature(enable = "avx512f")]
+    unsafe fn by16(src: *const u16, dst: *mut f32, n: usize) { for i in (0..n).step_by(16) { _mm512_storeu_ps(dst.add(i), _mm512_cvtph_ps(_mm256_loadu_si256(src.add(i) as _))); } }
+    #[target_feature(enable = "avx2,f16c")]
+    unsafe fn by8(src: *const u16, dst: *mut f32, n: usize) { for i in (0..n).step_by(8) { _mm256_storeu_ps(dst.add(i), _mm256_cvtph_ps(_mm_loadu_si128(src.add(i) as _))); } }
+    if wide() { by16(src, dst, n) } else { by8(src, dst, n) }
 }
+/// y += a * x
 pub unsafe fn axpy(a: f32, x: *const f32, y: *mut f32, n: usize) {
-    if avx512() { avx512::axpy(a, x, y, n) } else { avx2::axpy(a, x, y, n) }
+    #[target_feature(enable = "avx512f")]
+    unsafe fn by16(a: f32, x: *const f32, y: *mut f32, n: usize) { let a = _mm512_set1_ps(a); for i in (0..n).step_by(16) { _mm512_storeu_ps(y.add(i), _mm512_fmadd_ps(a, _mm512_loadu_ps(x.add(i)), _mm512_loadu_ps(y.add(i)))); } }
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn by8(a: f32, x: *const f32, y: *mut f32, n: usize) { let a = _mm256_set1_ps(a); for i in (0..n).step_by(8) { _mm256_storeu_ps(y.add(i), _mm256_fmadd_ps(a, _mm256_loadu_ps(x.add(i)), _mm256_loadu_ps(y.add(i)))); } }
+    if wide() { by16(a, x, y, n) } else { by8(a, x, y, n) }
 }
 
 // ---------------------------------------------------------------- thread pool
@@ -49,14 +83,35 @@ extern "system" {
     fn GetCurrentThread() -> isize;
     fn SetThreadPriority(t: isize, p: i32) -> i32;
     fn SetThreadAffinityMask(t: isize, mask: usize) -> usize;
+    fn GetLogicalProcessorInformationEx(what: u32, to: *mut u8, bytes: *mut u32) -> i32;
+}
+/// The hardware threads of every physical core, as Windows' masks, fast cores first.
+#[cfg(windows)]
+pub fn cores() -> &'static [usize] {
+    static CORES: OnceLock<Vec<usize>> = OnceLock::new();
+    CORES.get_or_init(|| unsafe {
+        let mut n = 0u32;
+        GetLogicalProcessorInformationEx(0, std::ptr::null_mut(), &mut n);
+        let mut b = vec![0u64; n as usize / 8 + 1];
+        if GetLogicalProcessorInformationEx(0, b.as_mut_ptr() as _, &mut n) == 0 { return vec![]; }
+        let (p, mut at, mut all) = (b.as_ptr() as *const u8, 0, vec![]);
+        // entries: u32 kind, u32 size, u8 flags, u8 class (higher is faster), 20 bytes, u16 groups, then {usize mask, u16 group}
+        while at + 48 <= n as usize {
+            let e = p.add(at);
+            if (e.add(40) as *const u16).read_unaligned() == 0 { all.push((*e.add(9), (e.add(32) as *const usize).read_unaligned())); }
+            at += ((e.add(4) as *const u32).read_unaligned() as usize).max(8);
+        }
+        all.sort_by_key(|c| std::cmp::Reverse(c.0));
+        all.into_iter().map(|c| c.1).collect()
+    })
 }
 /// Keeps the calling thread on one physical core, either hardware thread, at raised priority. Pinned to a single hardware
 /// thread at normal priority it now and then lost it to another program for a 25 ms time slice, and every token waited.
 #[cfg(windows)]
-pub fn pin(core: usize) { unsafe { SetThreadAffinityMask(GetCurrentThread(), 3 << (core * 2)); SetThreadPriority(GetCurrentThread(), 2); } }
+pub fn pin(core: usize) { unsafe { if let Some(&m) = cores().get(core) { SetThreadAffinityMask(GetCurrentThread(), m); } SetThreadPriority(GetCurrentThread(), 2); } }
 
 #[cfg(target_os = "linux")]
-pub fn pin(core: usize) { crate::platform::pin(core); }
+pub use crate::platform::{cores, pin};
 
 impl Pool {
     /// `threads` workers including the caller of `run`.
@@ -118,3 +173,115 @@ fn work(s: &Shared, g: u64, job: Job, n: usize) {
         s.done.fetch_add(1, Release);
     }
 }
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    pub fn same(a: &[f32], b: &[f32], what: &str) {
+        for (i, (x, y)) in a.iter().zip(b).enumerate() { assert!(x.to_bits() == y.to_bits(), "{what}, {i}: {x:e} with AVX-512, {y:e} with AVX2"); }
+    }
+    /// Numbers of all sizes, for functions of one number.
+    pub fn odd_numbers() -> Vec<f32> {
+        let mut v = vec![0.0, -0.0, 1e-30, -1e-30, 1e-7, 1e6, -1e6, 1e9, -1e9, 696.0, 704.0, 88.0, -88.0, 87.0, -87.0, 100.0];
+        v.extend((0..16000).map(|i| (i as f32 - 8000.0) * 0.0317));
+        v.extend((0..16000).map(|i| (i as f32 - 8000.0) * 0.00113));
+        v
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn finds_the_cores() {
+        let c = cores();
+        assert!(!c.is_empty());
+        let mut threads = std::collections::BTreeSet::new();
+        for core in c {
+            assert!(!core.is_empty());
+            for &id in core { assert!(threads.insert(id), "two cores share a hardware thread"); }
+        }
+    }
+    #[cfg(windows)]
+    #[test] fn finds_the_cores() {
+        let c = cores();
+        assert!(!c.is_empty());
+        for (i, a) in c.iter().enumerate() { assert!(*a != 0); for b in &c[..i] { assert!(a & b == 0, "two cores share a hardware thread"); } }
+    }
+    #[test] fn halves_and_sums() {
+        if !has_512() { return; }
+        let v = odd_numbers();
+        for c in v.chunks_exact(16) { unsafe {
+            let (a, b) = (_mm256_loadu_ps(c.as_ptr()), _mm256_loadu_ps(c.as_ptr().add(8)));
+            #[target_feature(enable = "avx512f")] unsafe fn wide(p: *const f32) -> f32 { _mm512_reduce_add_ps(_mm512_loadu_ps(p)) }
+            same(&[wide(c.as_ptr())], &[sum16([a, b])], "sum16");
+        } }
+    }
+    /// Microseconds the pool needs for experts that lie in RAM, with both kinds of kernels: `cargo test --release speed -- --ignored --nocapture`. ONLY=Qwen4 leaves the others out.
+    #[test] #[ignore] fn speed() {
+        use crate::{nemochonk::maths as n, qwen4::{experts as q8, kq, maths as q}};
+        let threads = cores().len().clamp(1, 16);
+        pin(0);
+        let pool = Pool::new(threads);
+        pool.hot(true);
+        const SETS: usize = 1 << 31;
+        let l = std::alloc::Layout::from_size_align(SETS, 4096).unwrap();
+        let mem = unsafe { std::alloc::alloc(l) } as usize;
+        let fill = |f: &(dyn Fn(usize, u64) -> u64 + Sync)| pool.run(256, &|j| unsafe {
+            let (n, mut x) = (SETS / 8 / 256, j as u64 * 0x9E37_79B9_7F4A_7C15 + 1);
+            for i in j * n..(j + 1) * n { x ^= x << 13; x ^= x >> 7; x ^= x << 17; *(mem as *mut u64).add(i) = f(i * 8, x); }
+        });
+        let median = |mut v: Vec<f64>| { v.sort_by(f64::total_cmp); v[v.len() / 2] };
+        println!("{threads} threads; decode: three experts at a time, one token; prompts: whole experts, one per thread, us per expert");
+        for (name, slot, dim, mid) in [("NemoChonk", n::SLOT, n::L, n::I), ("Qwen4 8-bit", q8::SLOT, q8::H, q8::M), ("Qwen4 4-bit", kq::SLOT, q8::H, q8::M)] {
+            if std::env::var("ONLY").is_ok_and(|o| !name.contains(&o)) { continue; }
+            let kind = (name == "Qwen4 4-bit") as usize; // gate and up in 4 bits, down in 5
+            match name {
+                // exponents of scales near 2^-10; the first block of 32 columns pulls all rows down, so that 5 of 6 become zero
+                "NemoChonk" => fill(&|at, x| { let p = at % n::SLOT; let q = p % (n::W_NIB + n::W_SCL); if q >= n::W_NIB { 0x7575_7575_7575_7575 } else if p < n::W_NIB && p % (n::L / 2) < 16 { 0xCCCC_CCCC_CCCC_CCCC } else { x } }),
+                "Qwen4 8-bit" => fill(&|at, x| { let p = at % q8::SLOT; let q = if p < q8::W1 + q8::S1 { p >= q8::W1 } else { p >= q8::W1 + q8::S1 + q8::W2 }; if q { 0x1111_1111_1111_1111 } else { x } }),
+                _ => fill(&|_, x| x & 0x1FFF_1FFF_1FFF_1FFF),
+            }
+            let x: Vec<Vec<f32>> = (0..32).map(|t| (0..dim).map(|i| if name == "NemoChonk" && i < 32 { 0.7 } else { ((i * 7919 + t * 104729) % 2001) as f32 / 1000.0 - 1.0 }).collect()).collect();
+            let all = SETS / slot;
+            let next = AtomicUsize::new(0);
+            let take = |k: usize| next.fetch_add(k, Relaxed) * 97; // far apart, never one that is still in a cache
+            let run = |what: usize| -> f64 { // tokens per expert; 0 = decode
+                let mut us = vec![];
+                let t0 = std::time::Instant::now();
+                while us.len() < 40 || t0.elapsed().as_millis() < 700 {
+                    let t = std::time::Instant::now();
+                    if what == 0 {
+                        let first = take(3);
+                        let (mut m, mut o) = (vec![0f32; 3 * mid], vec![0f32; 3 * dim]);
+                        let (mp, op, x) = (m.as_mut_ptr() as usize, o.as_mut_ptr() as usize, &x[0]);
+                        let e = |i: usize| (mem + (first + i * 97) % all * slot) as *const u8;
+                        let pieces = if name == "NemoChonk" { n::PIECES } else { q8::PIECES };
+                        pool.run(48, &|j| unsafe { let (i, p) = (j / 16, j % 16); let to = (mp as *mut f32).add(i * mid);
+                            if name == "NemoChonk" { n::layer1(e(i), x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } else { q::layer1(q::E { p: e(i), kind }, x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } });
+                        pool.run(3 * pieces, &|j| unsafe { let (i, p) = (j / pieces, j % pieces); let (m, to) = ((mp as *const f32).add(i * mid), (op as *mut f32).add(i * dim));
+                            if name == "NemoChonk" { n::layer2(e(i), m, p, to) } else { q::layer2(q::E { p: e(i), kind }, m, p, to) } });
+                        us.push(t.elapsed().as_secs_f64() * 1e6 / 3.0);
+                    } else {
+                        let first = take(48);
+                        pool.run(48, &|j| unsafe {
+                            thread_local! { static T: std::cell::RefCell<(Vec<f32>, Vec<f32>)> = const { std::cell::RefCell::new((vec![], vec![])) }; }
+                            T.with(|v| { let (tmp, out) = &mut *v.borrow_mut(); out.resize(32 * dim, 0.0);
+                                let (xs, ys): (Vec<_>, Vec<_>) = (0..what).map(|t| (x[t].as_ptr(), out.as_mut_ptr().add(t * dim))).unzip();
+                                let e = (mem + (first + j * 97) % all * slot) as *const u8;
+                                if name == "NemoChonk" { n::expert(e, &xs, &ys, tmp) } else { q::expert(q::E { p: e, kind }, &xs, &ys, tmp) } });
+                        });
+                        us.push(t.elapsed().as_secs_f64() * 1e6 / 48.0);
+                    }
+                }
+                median(us)
+            };
+            for want in ["avx512", "avx2", "avx512", "avx2"] {
+                if choose(Some(want)).is_err() { continue; }
+                println!("{name:12} {:8} decode {:6.1} | prompts, tokens per expert:{}", kind_name(), run(0), [1, 4, 8, 16, 32].map(|k| format!("  {k}: {:.1}", run(k))).concat());
+            }
+        }
+        pool.hot(false);
+        unsafe { std::alloc::dealloc(mem as *mut u8, l) };
+    }
+    fn kind_name() -> &'static str { super::kind() }
+}
+
+#[cfg(test)]
+#[path = "cpu/tests.rs"]
+mod reference_tests;

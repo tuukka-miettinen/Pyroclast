@@ -1,8 +1,15 @@
 # Pyroclast — Linux / AVX2 fork
 
-This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) adds Linux support and an AVX2 CPU backend for Ryzen 5000 and newer x86-64-v3 CPUs. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
+This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
 ## Linux results
+
+The latest merge through `32b0bc0` brings upstream CPU dispatch to both
+models. The fork keeps Linux CPU affinity, prefill scheduling, GPU tuning
+and Tailscale Serve support. See [CPU selection](LINUX.md#implementation)
+and [Linux merge validation](docs/bench-results/linux-avx2-32b0bc0/README.md).
+
+### Earlier Linux merges
 
 Tested on Ubuntu 26.04.1 LTS, Ryzen 7 5700X (8 physical cores), RX 7900 XTX (24 GiB VRAM), 92 GiB usable RAM, HIP 7.1 and LLVM 21.1.8. Context 131,072 tokens, 8 CPU workers, 4 GiB VRAM reserve. Medians of three one-round runs of `tools/bench.py` after API validation warmed the expert cache.
 
@@ -95,6 +102,7 @@ The original project and license are credited below. The following original READ
 <p align="center">
   <a href="#models">Models</a> ·
   <a href="#supported-graphics-cards">Graphics cards</a> ·
+  <a href="#supported-processors">Processors</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#what-it-can-do">Features</a> ·
   <a href="#will-it-run-on-my-pc">Compatibility</a> ·
@@ -156,6 +164,32 @@ Pyroclast finds the card by itself. **Have one that is not tested?** Please run 
 It needs no model.
 
 The checks for cards other than the RX 7900 XTX were made with NemoChonk. Qwen4 has been compiled for all of these chips, but run only on the RX 7900 XTX.
+
+## Supported processors
+
+| | Processor | Uses |
+| --- | --- | --- |
+| ✅ | **Ryzen 9 9950X3D** | AVX-512, and AVX2 with AVX-512 switched off |
+| 🟡 | Ryzen 7000, 8000G and 9000, Ryzen AI 300, Threadripper 7000 and 9000 | AVX-512 |
+| 🟡 | Intel Core of the 11th generation, Core X from the 7000 series on, Xeon Scalable | AVX-512 |
+| 🟡 | Ryzen 1000 to 5000, Threadripper 1000 to 5000 | AVX2 |
+| 🟡 | Intel Core of the 4th to 10th generation and from the 12th on, Core Ultra | AVX2 |
+| ❌ | Processors without AVX2, such as Intel Core of the 3rd generation and older, AMD FX and many Pentium and Celeron; ARM, such as Snapdragon | |
+
+- ✅ **Tested.** Every speed on this page was measured with this processor.
+- 🟡 **Should work, but nobody has tried this version on one yet.** Windows 11 itself officially asks for a Ryzen 2000, an 8th-generation Core or newer.
+
+Pyroclast finds out by itself what the processor can do and how many cores it has. The answers are the same either way: AVX2 and AVX-512 give
+identical results, to the last bit.
+
+**How much does the processor matter?** Less than one might think, because it mostly waits for RAM. [Measured](docs/bench-results/2026-12-21-avx2/README.md)
+on the Ryzen 9 9950X3D:
+
+- **AVX2 instead of AVX-512:** no difference beyond the usual variation.
+- **8 cores instead of 16, with AVX2:** NemoChonk reads 8% slower and writes as fast. Qwen4 reads as fast.
+
+An older processor also has slower cores and often slower RAM, so expect to lose more than that. How much is not known yet.
+**Intel processors with fast and slow cores:** Pyroclast uses up to 16 cores, the fast ones first. If it seems slow, try `--threads` with the number of fast cores.
 
 ## Benchmarks
 
@@ -360,7 +394,7 @@ Pyroclast was built and tested on one PC. The further yours is from it, the less
 | | Tested | Others |
 | --- | --- | --- |
 | **Graphics card** | Radeon RX 7900 XTX, 24 GB | See [the list at the top](#supported-graphics-cards). |
-| **Processor** | Ryzen 9 9950X3D (16 cores) | AVX-512 is required. Other Ryzen 9000: untested. Ryzen 7000: set `target-cpu=znver4` in `.cargo/config.toml`, untested. With fewer than 16 cores, start with `--threads` and the number of cores. |
+| **Processor** | Ryzen 9 9950X3D (16 cores) | AVX2 is required. See [the list at the top](#supported-processors). |
 | **RAM** | 96 GB | NemoChonk takes 47 GiB, Qwen4 34 GiB in 4 bits and 53 GiB in 8 bits, parked chats up to 8 GiB more (`--park`). Qwen4 with 64 GB is untested; the 8-bit file will be very tight there. With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. With NemoChonk that is [tested with the limit lowered](docs/bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. |
 | **System** | Windows 11 | Linux and macOS: no. |
 | **GPU software** | ROCm 10.2 for Windows | Other versions are untested. |
@@ -430,8 +464,7 @@ hf download unsloth/Qwen4-35B-A3B-GGUF MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf --local-d
 move models\Qwen4-35B-A3B-GGUF\MTP\mtp-Qwen4-35B-A3B-Q8_0.gguf models\Qwen4-35B-A3B-GGUF\UD-Q8_K_XL
 ```
 
-**3. Build it.** You need [Rust](https://rustup.rs). On any processor other than a Ryzen 9000, first change `target-cpu` in
-`.cargo/config.toml`. In the `AI` folder:
+**3. Build it.** You need [Rust](https://rustup.rs). In the `AI` folder:
 
 ```powershell
 git clone https://github.com/AlienTekOrigin/Pyroclast
@@ -509,7 +542,8 @@ Add this to `opencode.json` (tested with opencode 2.5.1), then pick the model th
 | `--ctx` | 524288 | longest chat, in tokens |
 | `--reserve` | 4 or more; less on cards under 20 GB | GiB of graphics memory left for Windows and other programs |
 | `--gpu` | the largest supported card | which graphics card to use, by number |
-| `--threads` | 16 | processor threads for the experts; no more than the processor has cores |
+| `--threads` | the processor's cores, at most 16 | processor threads for the experts |
+| `--simd` | the best there is | `avx2` or `avx512`: instructions for the experts on the processor |
 | `--card` | all there is | use no more graphics memory than a card with this many GiB has |
 | `--park` | 8 | GiB of RAM for keeping other chats ready (0 = off) |
 | `--port` | 8083,8082 | ports to listen on |
@@ -634,7 +668,7 @@ of ordinary text the two files agree on the most likely next token 956 times.
 | Where | What |
 | --- | --- |
 | `src/engine.rs` | the engine: reading, writing, expert cache, guessing |
-| `src/nemochonk/`, `src/qwen4/` | each model's weights, its layers and its experts on the processor (AVX-512) |
+| `src/nemochonk/`, `src/qwen4/` | each model's weights, its layers and its experts on the processor (`avx512.rs`, `avx2.rs`) |
 | `kernels/` | the GPU code (C++/HIP), compiled by `build.rs` |
 | `src/picture.rs`, `src/qwen4/eyes.rs` | opening pictures; the picture readers |
 | `src/grammar.rs` | JSON schemas as rules for the next token |

@@ -1,5 +1,7 @@
-// AVX2 and AVX-512 kernels for experts that are not in VRAM: down(silu(gate x) * (up x)), all three matrices Q8_0, FP32 sums.
-use std::arch::x86_64::*;
+// The experts that are not in VRAM: down(silu(gate x) * (up x)), all three matrices Q8_0, FP32 sums. How they lie in memory, and
+// which kernels compute them, those of avx512.rs or of avx2.rs.
+use super::{avx2, avx512};
+use crate::cpu::wide;
 
 pub const H: usize = 2048;
 pub const M: usize = 512;
@@ -16,154 +18,43 @@ pub const TILE: usize = 256;
 pub fn place(q: usize, c: usize, kb: usize) -> usize { q / TILE * TILE * kb + c / 2 * TILE * 2 + q % TILE * 2 + c % 2 }
 pub fn pair_row(up: usize, r: usize) -> usize { (r >> 5) * 64 + up * 32 + (r & 31) }
 
+/// 32 rows from row `q` on, times x.
+unsafe fn rows32<const KB: usize>(w: *const u8, s: *const u8, q: usize, x: *const f32, out: &mut [f32; 32]) { if wide() { avx512::rows32::<KB>(w, s, q, x, out) } else { avx2::rows32::<KB>(w, s, q, x, out) } }
+/// Y[t][r] = W[r] . X[t] for up to 32 tokens.
+unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32], rows: usize, y: &[*mut f32]) { if wide() { avx512::gemm::<KB>(w, s, x, rows, y) } else { avx2::gemm::<KB>(w, s, x, rows, y) } }
+/// out = silu(g) * u for `n` values, a multiple of 16.
+pub(super) unsafe fn glu(g: *const f32, u: *const f32, out: *mut f32, n: usize) { if wide() { avx512::glu(g, u, out, n) } else { avx2::glu(g, u, out, n) } }
+/// Values r0..r1 of silu(gate x) * (up x); both bounds are multiples of 32.
+pub unsafe fn layer1(e: *const u8, x: *const f32, r0: usize, r1: usize, mid: *mut f32) {
+    let s = e.add(W1);
+    let (mut g, mut u) = ([0f32; 32], [0f32; 32]);
+    for b in (r0..r1).step_by(32) {
+        rows32::<64>(e, s, pair_row(0, b), x, &mut g);
+        rows32::<64>(e, s, pair_row(1, b), x, &mut u);
+        glu(g.as_ptr(), u.as_ptr(), mid.add(b), 32);
+    }
+}
 pub const PIECES: usize = 16;
 /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
 pub const COST: (f64, f64) = (55.0, 2.6);
-
-// Keep the arithmetic and accumulation order identical in both CPU backends.
-macro_rules! kernels {
-    ($($feature:meta),*) => {
-        /// x / (1 + e^-x)
-        #[inline]
-        $(#[$feature])*
-        pub(crate) unsafe fn silu16(x: F32x16) -> F32x16 {
-            let s = v_set1_ps;
-            let t = v_max_ps(v_min_ps(v_sub_ps(v_setzero_ps(), x), s(88.0)), s(-100.0));
-            let n = v_roundscale_ps::<0>(v_mul_ps(t, s(std::f32::consts::LOG2_E)));
-            let r = v_fnmadd_ps(n, s(-2.121_944_4e-4), v_fnmadd_ps(n, s(0.693_359_4), t));
-            let mut p = s(1.0 / 5040.0);
-            for c in [1.0 / 720.0, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 0.5, 1.0, 1.0] { p = v_fmadd_ps(p, r, s(c)); }
-            v_div_ps(x, v_add_ps(v_scalef_ps(p, n), s(1.0)))
-        }
-        /// Two blocks of 16 weights, not yet scaled.
-        #[inline]
-        $(#[$feature])*
-        unsafe fn block(p: *const i8) -> (F32x16, F32x16) {
-            let w = |p: *const i8| v_signed_bytes_ps(_mm_loadu_si128(p as _));
-            (w(p), w(p.add(16)))
-        }
-        #[inline]
-        $(#[$feature])*
-        unsafe fn scales(s: *const u16, n: usize, out: *mut f32) { for i in (0..n).step_by(16) { v_storeu_ps(out.add(i), v_cvtph_ps(_mm256_loadu_si256(s.add(i) as _))); } }
-
-        /// 32 rows from row `q` on, times x. Step by step through the tiles, so that memory is read in pieces of 2 KiB.
-        #[inline]
-        $(#[$feature])*
-        unsafe fn rows32<const KB: usize>(w: *const u8, s: *const u8, q: usize, x: *const f32, out: &mut [f32; 32]) {
-            let mut a = [v_setzero_ps(); 32];
-            let mut sc = [0f32; 64];
-            for c in (0..KB).step_by(2) {
-                let at = place(q, c, KB);
-                let p = w.add(at * 32) as *const i8;
-                if c + 2 < KB { for l in 0..32 { _mm_prefetch::<_MM_HINT_T0>(p.add(TILE * 64 + l * 64)); } }
-                scales((s as *const u16).add(at), 64, sc.as_mut_ptr());
-                let xp = x.add(c * 32);
-                let v = [v_loadu_ps(xp), v_loadu_ps(xp.add(16)), v_loadu_ps(xp.add(32)), v_loadu_ps(xp.add(48))];
-                for r in 0..32 {
-                    let (l0, h0) = block(p.add(r * 64));
-                    let (l1, h1) = block(p.add(r * 64 + 32));
-                    let d = v_fmadd_ps(h0, v[1], v_mul_ps(l0, v[0]));
-                    let e = v_fmadd_ps(h1, v[3], v_mul_ps(l1, v[2]));
-                    a[r] = v_fmadd_ps(e, v_set1_ps(*sc.get_unchecked(r * 2 + 1)), v_fmadd_ps(d, v_set1_ps(*sc.get_unchecked(r * 2)), a[r]));
-                }
-            }
-            for r in 0..32 { out[r] = v_reduce_add_ps(a[r]); }
-        }
-        /// Values r0..r1 of silu(gate x) * (up x); both bounds are multiples of 32.
-        $(#[$feature])*
-        pub unsafe fn layer1(e: *const u8, x: *const f32, r0: usize, r1: usize, mid: *mut f32) {
-            let s = e.add(W1);
-            let (mut g, mut u) = ([0f32; 32], [0f32; 32]);
-            for b in (r0..r1).step_by(32) {
-                rows32::<64>(e, s, pair_row(0, b), x, &mut g);
-                rows32::<64>(e, s, pair_row(1, b), x, &mut u);
-                for i in [0, 16] { v_storeu_ps(mid.add(b + i), v_mul_ps(silu16(v_loadu_ps(g.as_ptr().add(i))), v_loadu_ps(u.as_ptr().add(i)))); }
-            }
-        }
-        /// Piece `q` of the second layer.
-        $(#[$feature])*
-        pub unsafe fn layer2(e: *const u8, mid: *const f32, q: usize, out: *mut f32) {
-            let w = e.add(W1 + S1);
-            for b in (q * H / PIECES..(q + 1) * H / PIECES).step_by(32) { rows32::<16>(w, w.add(W2), b, mid, &mut *(out.add(b) as *mut [f32; 32])); }
-        }
-
-        /// Y[t][r] = W[r] . X[t] for up to 32 tokens: a piece of 16 rows x 64 columns is decoded once into L1 and meets all of them.
-        #[inline]
-        $(#[$feature])*
-        unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32], rows: usize, y: &[*mut f32]) {
-            #[repr(align(64))]
-            struct Piece([f32; 16 * 64]);
-            let mut piece = Piece([0.0; 16 * 64]);
-            let pp = piece.0.as_mut_ptr();
-            let mut sc = [0f32; 32];
-            for q in (0..rows).step_by(16) {
-                let mut a = [[v_setzero_ps(); 16]; 32];
-                for c in (0..KB).step_by(2) {
-                    let at = place(q, c, KB);
-                    let p = w.add(at * 32) as *const i8;
-                    if c + 2 < KB { for l in 0..16 { _mm_prefetch::<_MM_HINT_T0>(p.add(TILE * 64 + l * 64)); } }
-                    scales((s as *const u16).add(at), 32, sc.as_mut_ptr());
-                    for b in 0..32 {
-                        let f = v_set1_ps(*sc.get_unchecked(b));
-                        let (lo, hi) = block(p.add(b * 32));
-                        v_store_ps(pp.add(b * 32), v_mul_ps(lo, f));
-                        v_store_ps(pp.add(b * 32 + 16), v_mul_ps(hi, f));
-                    }
-                    for (t, xt) in x.iter().enumerate() {
-                        let xp = xt.add(c * 32);
-                        let v = [v_loadu_ps(xp), v_loadu_ps(xp.add(16)), v_loadu_ps(xp.add(32)), v_loadu_ps(xp.add(48))];
-                        let at = a.get_unchecked_mut(t);
-                        for r in 0..16 {
-                            let rp = pp.add(r * 64);
-                            let d = v_fmadd_ps(v_load_ps(rp.add(16)), v[1], v_mul_ps(v_load_ps(rp), v[0]));
-                            let e = v_fmadd_ps(v_load_ps(rp.add(48)), v[3], v_mul_ps(v_load_ps(rp.add(32)), v[2]));
-                            at[r] = v_add_ps(at[r], v_add_ps(d, e));
-                        }
-                    }
-                }
-                for (t, yt) in y.iter().enumerate() { for r in 0..16 { *yt.add(q + r) = v_reduce_add_ps(a[t][r]); } }
-            }
-        }
-        /// One whole expert for up to 32 tokens. `x[t]` and `out[t]` are 2048 floats each.
-        $(#[$feature])*
-        pub unsafe fn expert(e: *const u8, x: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) {
-            tmp.resize(x.len() * 3 * M, 0.0);
-            let base = tmp.as_mut_ptr();
-            let both: Vec<*mut f32> = (0..x.len()).map(|t| base.add(t * 3 * M)).collect(); // gate and up as they lie, then the product
-            gemm::<64>(e, e.add(W1), x, 2 * M, &both);
-            let mid: Vec<*const f32> = both.iter().map(|&b| {
-                for r in (0..M).step_by(16) { v_storeu_ps(b.add(2 * M + r), v_mul_ps(silu16(v_loadu_ps(b.add(pair_row(0, r)))), v_loadu_ps(b.add(pair_row(1, r))))); }
-                b.add(2 * M) as *const f32
-            }).collect();
-            let w = e.add(W1 + S1);
-            gemm::<16>(w, w.add(W2), &mid, H, out);
-        }
-
-    };
-}
-
-pub(super) mod avx2 {
-    use super::*;
-    use crate::cpu::simd16::*;
-    kernels!();
-}
-pub(super) mod avx512 {
-    use super::*;
-    use crate::cpu::simd512::*;
-    kernels!(target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vl"));
-}
-
-/// Values r0..r1 of silu(gate x) * (up x).
-pub unsafe fn layer1(e: *const u8, x: *const f32, r0: usize, r1: usize, mid: *mut f32) {
-    if crate::cpu::avx512() { avx512::layer1(e, x, r0, r1, mid) } else { avx2::layer1(e, x, r0, r1, mid) }
-}
-/// Piece q of the second layer.
+/// Piece `q` of the second layer.
 pub unsafe fn layer2(e: *const u8, mid: *const f32, q: usize, out: *mut f32) {
-    if crate::cpu::avx512() { avx512::layer2(e, mid, q, out) } else { avx2::layer2(e, mid, q, out) }
+    let w = e.add(W1 + S1);
+    for b in (q * H / PIECES..(q + 1) * H / PIECES).step_by(32) { rows32::<16>(w, w.add(W2), b, mid, &mut *(out.add(b) as *mut [f32; 32])); }
 }
-/// One whole Q8 expert for up to 32 tokens.
+
+/// One whole expert for up to 32 tokens. `x[t]` and `out[t]` are 2048 floats each.
 pub unsafe fn expert(e: *const u8, x: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) {
-    if crate::cpu::avx512() { avx512::expert(e, x, out, tmp) } else { avx2::expert(e, x, out, tmp) }
+    tmp.resize(x.len() * 3 * M, 0.0);
+    let base = tmp.as_mut_ptr();
+    let both: Vec<*mut f32> = (0..x.len()).map(|t| base.add(t * 3 * M)).collect(); // gate and up as they lie, then the product
+    gemm::<64>(e, e.add(W1), x, 2 * M, &both);
+    let mid: Vec<*const f32> = both.iter().map(|&b| {
+        for r in (0..M).step_by(32) { glu(b.add(pair_row(0, r)), b.add(pair_row(1, r)), b.add(2 * M + r), 32); }
+        b.add(2 * M) as *const f32
+    }).collect();
+    let w = e.add(W1 + S1);
+    gemm::<16>(w, w.add(W2), &mid, H, out);
 }
 
 #[cfg(test)]
@@ -187,6 +78,46 @@ mod tests {
             let (mut m, mut one) = (vec![0f32; M], vec![0f32; H]);
             unsafe { for q in 0..16 { layer1(e.as_ptr(), x.as_ptr(), q * 32, q * 32 + 32, m.as_mut_ptr()); } for q in 0..PIECES { layer2(e.as_ptr(), m.as_ptr(), q, one.as_mut_ptr()); } }
             for r in 0..H { assert!((want[r] - y[r] as f64).abs() < top * 2e-6 && (want[r] - one[r] as f64).abs() < top * 2e-6, "{r}: {} {} {}", want[r], y[r], one[r]); }
+        }
+    }
+    #[test] fn both_kinds_of_kernels_agree() {
+        use super::super::kq::{self, Matrix};
+        use crate::{cpu::tests::{odd_numbers, same}, gguf::{Q4_K, Q5_K, Q6_K}};
+        if !is_x86_feature_detected!("avx512bw") || !is_x86_feature_detected!("avx512dq") || !is_x86_feature_detected!("avx512vl") { return; }
+        let mut seed = 5u32;
+        let mut next = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 };
+        let v = odd_numbers();
+        let u: Vec<f32> = v.iter().map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+        let (mut a, mut b) = (vec![0f32; v.len()], vec![0f32; v.len()]);
+        unsafe { avx512::glu(v.as_ptr(), u.as_ptr(), a.as_mut_ptr(), v.len()); avx2::glu(v.as_ptr(), u.as_ptr(), b.as_mut_ptr(), v.len()); }
+        same(&a, &b, "glu");
+        let xs: Vec<Vec<f32>> = (0..5).map(|_| (0..H).map(|_| (next() % 20001) as f32 / 1000.0 - 10.0).collect()).collect();
+        let xp: Vec<_> = xs.iter().map(|x| x.as_ptr()).collect();
+        // any bytes are weights in all formats, only the f16 must not be infinite or no number
+        let w: Vec<u8> = (0..W1).map(|_| next() as u8).collect();
+        let s: Vec<u8> = (0..S1).map(|i| if i % 2 == 0 { next() as u8 } else { (next() % 60) as u8 | (next() % 2 << 7) as u8 }).collect();
+        let mut k = vec![0u8; kq::size(Q6_K, W1)];
+        for b in &mut k { *b = next() as u8; }
+        for i in kq::sup_at(W1)..kq::ext_at(W1) { if i % 2 == 1 { k[i] &= 0xBB; } }
+        let mut t = [[0f32; H / 16]; 2];
+        unsafe { avx512::sums(xp[0], &mut t[0]); avx2::sums(xp[0], &mut t[1]); }
+        same(&t[0], &t[1], "sums");
+        for which in 0..4 {
+            let run = |wide: bool| unsafe {
+                let mut one = vec![[0f32; 32]; 2 * M / 32];
+                let mut many = vec![vec![0f32; 2 * M]; 5];
+                let to: Vec<_> = many.iter_mut().map(|y| y.as_mut_ptr()).collect();
+                macro_rules! k { ($m:ident, $ty:ident) => {{ let m = Matrix::<$ty> { m: k.as_ptr(), n: W1 }; for (i, o) in one.iter_mut().enumerate() { $m::k_rows32::<$ty, 64>(m, i * 32, xp[0], &t[0], o); } $m::k_gemm::<$ty, 64>(m, &xp, 2 * M, &to); }} }
+                macro_rules! all { ($m:ident) => { match which {
+                    0 => { for (i, o) in one.iter_mut().enumerate() { $m::rows32::<64>(w.as_ptr(), s.as_ptr(), i * 32, xp[0], o); } $m::gemm::<64>(w.as_ptr(), s.as_ptr(), &xp, 2 * M, &to); }
+                    1 => k!($m, Q4_K), 2 => k!($m, Q5_K), _ => k!($m, Q6_K),
+                } } }
+                if wide { all!(avx512) } else { all!(avx2) }
+                (one.concat(), many.concat())
+            };
+            let (a, b) = (run(true), run(false));
+            assert!(a.0.iter().chain(&a.1).all(|x| x.is_finite() && *x != 0.0));
+            same(&a.0, &b.0, &format!("rows32, format {which}")); same(&a.1, &b.1, &format!("gemm, format {which}"));
         }
     }
 }

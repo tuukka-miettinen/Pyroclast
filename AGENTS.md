@@ -11,7 +11,8 @@ Layout:
   `tokens`, `see`, `probe`, `prompt`, `gdn-test`, `attn-test`
 - `src/engine.rs` the engine (prefill/decode, expert cache, draft guessing), shared by both models: it is included by
   `src/nemochonk/mod.rs` and `src/qwen4/mod.rs`. Each of these folders holds what is the model's own: `model.rs` shapes and weight
-  loading, `graph.rs` what a pass launches on the GPU, `experts.rs` the experts' maths on the CPU
+  loading, `graph.rs` what a pass launches on the GPU, `experts.rs` the experts on the CPU, their maths
+  twice: `avx512.rs` and `avx2.rs`, chosen at the start (`src/cpu.rs`)
 - `src/run.rs` what commands and the server need from either engine; `src/cpu.rs` the thread pool; `src/mem.rs` VRAM and page-locked RAM
 - `src/server.rs` OpenAI-compatible HTTP server (`/v1/chat/completions`, `/health`, `/stats`, `/props`);
   `src/prompt.rs` chat layout and tool calls; `src/tok.rs` tokenizer; `src/json.rs` JSON
@@ -34,6 +35,9 @@ Rules of the road:
   Test RDNA 4 code with `--features as-rdna4`: logits must be bit-identical to the normal build's.
 - Windows limits page-locked RAM per program (76 GiB with 96 GB of RAM, about 46.5 with 64). Anything big that is only copied
   must also work unlocked (`Ferry`). To test: `docs/bench-results/2026-12-20-page-lock-limit/less-page-locking.patch`.
+- `avx512.rs` and `avx2.rs` must give the same results to the last bit (test `both_kinds_of_kernels_agree`): change both together.
+  AVX-512 instructions belong nowhere else, or the program no longer starts on other processors. Speed of both:
+  `cargo test --release speed -- --ignored --nocapture`.
 - NemoChonk: an expert's second matrix lies column by column (`pack2` in `experts.rs`), because most of its inputs are exactly zero. RAM and VRAM hold the
   same bytes: a change of layout means `pack2`, `layer2`, `columns` in `nemochonk.cpp` and `MX4C` in `gemm.h` together.
 - Before calling a change done: `cargo test --release`, `python tools/server_test.py` against a

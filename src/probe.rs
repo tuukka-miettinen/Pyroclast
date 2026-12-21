@@ -81,7 +81,7 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
     unsafe { crate::platform::free(registered, 2 * each); }
     if !mapped_ok { return Err("registered RAM is not coherent at unified CPU/GPU addresses".into()); }
     println!("registered RAM unified CPU/GPU addresses and GPU writes verified (32 MiB)");
-    println!("CPU backend    {} | {} available physical cores", crate::cpu::backend(), crate::platform::physical_cores());
+    println!("CPU backend    {} | {} available physical cores", crate::cpu::kind(), crate::cpu::cores().len());
     // Recycle a pair of DMA stages and their events across two streams. Every
     // consumer must see its own value, including after many event re-recordings.
     let dma = Stream::new();

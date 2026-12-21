@@ -1,5 +1,10 @@
 use super::*;
 
+unsafe fn avx2_layer1(e: *const u8, lat: *const f32, start: usize, end: usize, mid: *mut f32) {
+    avx2::gemv::<24>(e, e.add(W_NIB), lat, start, end, mid);
+    avx2::act(mid.add(start), end - start);
+}
+
 fn weights() -> Vec<u8> {
     let mut e = vec![0u8; SLOT];
     let mut seed = 0x6d2b79f5u32;
@@ -37,7 +42,7 @@ fn avx2_expert_matches_scalar_reference() {
     let packed = packed_weights(&e);
     let lat: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
     let mut mid = vec![0.0; I];
-    unsafe { avx2::layer1(e.as_ptr(), lat.as_ptr(), 0, I, mid.as_mut_ptr()); }
+    unsafe { avx2_layer1(e.as_ptr(), lat.as_ptr(), 0, I, mid.as_mut_ptr()); }
     let mut want = matrix(&e[..W_NIB + W_SCL], I, L, &lat);
     for v in &mut want { *v = if *v > 0.0 { (16.0 * (*v as f64 / 16.0).tanh()).powi(2) as f32 } else { 0.0 }; }
     close(&mid, &want, 3e-5);
@@ -53,11 +58,20 @@ fn avx2_batched_expert_matches_single_token_paths() {
     let lat: Vec<_> = xs.iter().map(|x| x.as_ptr()).collect();
     let mut out = vec![vec![0.0; L]; xs.len()];
     let ptrs: Vec<_> = out.iter_mut().map(|x| x.as_mut_ptr()).collect();
-    unsafe { avx2::expert(packed.as_ptr(), &lat, &ptrs, &mut vec![]); }
+    unsafe {
+        let mut mid = vec![0.0; I * xs.len()];
+        let mids: Vec<_> = mid.chunks_exact_mut(I).map(|row| row.as_mut_ptr()).collect();
+        let base = packed.as_ptr();
+        avx2::gemm::<24>(base, base.add(W_NIB), &lat, I, &mids);
+        for (&m, &y) in mids.iter().zip(&ptrs) {
+            avx2::act(m, I);
+            for q in 0..PIECES { avx2::layer2(base, m, q, y); }
+        }
+    }
     for t in 0..xs.len() {
         let (mut mid, mut single) = (vec![0.0; I], vec![0.0; L]);
         unsafe {
-            avx2::layer1(e.as_ptr(), xs[t].as_ptr(), 0, I, mid.as_mut_ptr());
+            avx2_layer1(e.as_ptr(), xs[t].as_ptr(), 0, I, mid.as_mut_ptr());
             for q in 0..PIECES { avx2::layer2(packed.as_ptr(), mid.as_ptr(), q, single.as_mut_ptr()); }
         }
         close(&out[t], &single, 2e-4);
@@ -70,24 +84,6 @@ fn avx2_activation_extremes() {
     unsafe { avx2::act(xs.as_mut_ptr(), xs.len()); }
     close(&xs, &want, 3e-6);
 }
-#[test]
-fn second_layer_by_columns() {
-        let mut x = 12345u64;
-        let mut rnd = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-        let src: Vec<u8> = (0..W_SCL * 17).map(|i| if i % 17 == 0 { 110 + (rnd() % 12) as u8 } else { rnd() as u8 }).collect();
-        let mut e = vec![0u8; SLOT];
-        let p = e.as_mut_ptr();
-        unsafe { pack2(src.as_ptr(), p.add(W_NIB + W_SCL)) };
-        let inter: Vec<f32> = (0..I).map(|_| if rnd() % 6 == 0 { (rnd() % 1000) as f32 / 100.0 } else { 0.0 }).collect();
-        let mut out = vec![0f32; L];
-        for q in 0..PIECES { unsafe { layer2(p, inter.as_ptr(), q, out.as_mut_ptr()) }; }
-        for r in 0..L {
-            let want: f64 = (0..I).map(|c| { let b = &src[(r * 128 + c / 32) * 17..]; let v = b[1 + c % 16] >> (c % 32 / 16 * 4) & 15; LUT[v as usize] as f64 * f32::from_bits((b[0] as u32) << 23) as f64 * inter[c] as f64 }).sum();
-            assert!((out[r] as f64 - want).abs() < 1e-4 * want.abs().max(0.1), "row {r}: {} instead of {want}", out[r]);
-        }
-    }
-
-
 fn packed_weights(e: &[u8]) -> Vec<u8> {
     let mut p = e.to_vec();
     let w = &e[W_NIB + W_SCL..];

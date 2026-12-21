@@ -1,4 +1,6 @@
 // NemoChonk Nano 95B A7B (MXFP4_MOE): its weights, its expert maths on the CPU, and its graph on the GPU.
+mod avx2;
+mod avx512;
 pub mod experts;
 pub use experts as maths;
 pub mod model;
