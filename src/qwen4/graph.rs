@@ -570,7 +570,7 @@ impl Scratch {
     fn fixed(v: &mut Vram) -> Scratch {
         Scratch {
             route: v.get(2048), sy: v.get(VT * XM * 4), ey: v.get(VT * KX * XM * 4), sg: v.get(256), hist: v.get(ABATCH * 2048 * 4), meta: v.get(ABATCH * 16), cnt: v.get(ABATCH * 1024),
-            red: v.get(2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), past: v.get((1 << 20) * 4 + 4096), place: v.get((16384 + 8) * 8),
+            red: v.get(VT * 2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), past: v.get((1 << 20) * 4 + 4096), place: v.get((16384 + 8) * 8),
             join: v.get(VT * 2 * WIDE * 4), dst: v.get(VT * WIDE * 4), dkv: v.get((KV_POS + SEEN) * 1024), ..Scratch::default()
         }
     }
@@ -594,6 +594,8 @@ impl Scratch {
 impl Engine {
     fn expert_args(&self, layer: usize, b: &Batch) -> ExpertA { let sc = &self.sc; ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part, kind: self.m.kinds[layer] as i32 } }
     /// The projections at the start of a linear attention and of an attention, for `n` tokens.
+    /// How the experts of a prompt chunk run: tokens per group, threads per group, the two kernels.
+    fn expert_shape(&self, _t: usize) -> (usize, u32, Kernel, Kernel) { (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2) }
     fn lin(&self, g: &Gdn, n: usize) {
         let sc = &self.sc;
         if g.ba.w == 0 { return self.gemv(&g.proj, sc.xa, sc.proj, n); }
@@ -711,6 +713,7 @@ impl Engine {
         self.enter(k.d_enter, 0, n, Some(&m.blocks[0].amix), EnterA::default());
         let mut gi = 0;
         for (b, blk) in m.blocks.iter().enumerate() {
+            self.hand_over(b);
             self.mix(&blk.amix, sc.xa, n);
             match &blk.mixer {
                 Mixer::Gdn(g) => {
@@ -789,7 +792,7 @@ impl Engine {
         self.enter(k.d_enter_moe, o, 1, Some(&d.head_mix), EnterA { u: sc.us, route: sc.route, part: sc.part, ..EnterA::default() });
         self.mix(&d.head_mix, sc.xa, 1);
         self.gemv_to(&Mat { n: SHORT, ..self.m.head }, sc.xa, sc.vocab, 1, LOGITS);
-        s.launch(k.s_max, ((SHORT / 4096) as u32, 1), 256, &SampleA { logits: sc.vocab, red: sc.red, list: 0, token: 0, out: 0, seq: 0, mode: 1, top_k: 0, inv_temp: 1.0, top_p: 1.0, min_p: 0.0, u: 0.0 });
+        s.launch(k.s_max, ((SHORT / 4096) as u32, 1), 256, &SampleA { logits: sc.vocab, red: sc.red, list: 0, token: 0, out: 0, seq: 0, mode: 1, top_k: 0, inv_temp: 1.0, top_p: 1.0, min_p: 0.0, u: [0.0; ROWS] });
         let ga = Guess { logits: sc.vocab, red: sc.red, token: out, host, n: (SHORT / 4096) as i32 };
         s.launch(k.m_sum, ((SHORT / 4096) as u32, 1), 256, &ga);
         s.launch(k.m_pick, (1, 1), 1, &ga);
@@ -1152,7 +1155,7 @@ impl Engine {
         t("shared expert 1", 80, mac(&q.s1), &|| s.launch(k.p_shared1, (groups(n, 128), 8), 128, &PFirst { w: q.s1.w, x: sc.lat, y: sc.inter, t: n as i32, scale: 1.0 }));
         t("shared expert 2", 80, mac(&q.s2), &|| self.gemm(&q.s2, sc.inter, sc.us, n, H));
         // 128 experts with 128 tokens each = 16384 pairs = one chunk of 2048
-        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, batches: vec![] };
+        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, per: XT.0, batches: vec![] };
         for e in 0..128u32 { let v: Vec<u32> = (0..128).map(|i| e * 128 + i).collect(); w.add(&v, self.slot(30 + e as usize * 7), None); }
         w.close(None);
         s.copy_h2d(sc.groups, self.h_groups as *const u8, w.ng * 16);

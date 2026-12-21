@@ -15,7 +15,8 @@ pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k: 
 pub struct Penalty { pub repeat: f32, pub window: usize, pub frequency: f32, pub presence: f32 }
 impl Default for Penalty { fn default() -> Penalty { Penalty { repeat: 1.0, window: 64, frequency: 0.0, presence: 0.0 } } }
 
-pub struct Options { pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+/// `ram`: bytes of RAM the engine may still take, if known.
+pub struct Options { pub ram: Option<usize>, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
 
 /// With short chunks, CPU computation can overlap transfers of missing experts.
 /// Scale the estimate by the number of new tokens, capped at the fixed cost.
@@ -70,6 +71,8 @@ pub trait Engine: Send {
     /// Most tokens in one decode pass.
     fn widest(&self) -> usize;
     fn verify_indexer(&self) -> Result<String, String>;
+    fn verify_sampler(&mut self) -> Result<String, String>;
+    fn verify_experts(&mut self) -> Result<String, String>;
     fn profile(&mut self);
     fn timeline(&self);
 }

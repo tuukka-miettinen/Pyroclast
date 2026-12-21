@@ -267,6 +267,23 @@ struct Kernels { norm: Kernel, gemm: Kernel, split: Kernel, dot: Kernel, soft: K
 /// f32 values that are bf16 ones written out: exact, or an error.
 fn exact_bf16(v: &[f32], name: &str) -> Result<Vec<u16>, String> { v.iter().map(|x| if x.to_bits() & 0xFFFF == 0 { Ok((x.to_bits() >> 16) as u16) } else { Err(format!("{name} has more precision than expected")) }).collect() }
 
+/// The same for a matrix as it lies in the file. F16 files are made from BF16 weights, whose 8 digits fit into F16's 11: turned back,
+/// they are what they were. The picture readers calculate with BF16.
+pub fn as_bf16<'a>(d: &'a [u8], ty: u32, name: &str) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+    if ty == gguf::BF16 { return Ok(d.into()); }
+    let v: Vec<f32> = d.chunks_exact(2).map(|c| gguf::f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
+    Ok(exact_bf16(&v, name)?.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>().into())
+}
+/// Whether the picture reader in this file can be used, from its list of tensors alone: said at the start, not at the first picture.
+pub fn usable(file: &Path, kind: Kind) -> Result<(), String> {
+    let g = Gguf::open(file)?;
+    if Kind::of(&g) != Some(kind) { return Err(format!("{} is not a picture reader for this model", file.display())); }
+    match g.tensors.values().find(|t| t.dims.len() > 1 && ![gguf::BF16, gguf::F16, gguf::F32].contains(&t.ty)) {
+        Some(t) => Err(format!("{}: {} is quantized; pictures need the BF16 or the F16 file", file.display(), t.name)),
+        None => Ok(()),
+    }
+}
+
 impl Reader for Eyes {
     fn load(file: &Path) -> Result<Eyes, String> {
         let g = Gguf::open(file)?;
@@ -286,14 +303,15 @@ impl Reader for Eyes {
         let tail = LAYERS * LAYER;
         jobs.push(("mm.1.weight".into(), D * H, tail + 4 * D * D * 2));
         jobs.push(("mm.2.weight".into(), H * H, tail + (4 * D * D + D * H) * 2));
-        for j in &jobs { let t = g.tensor(&j.0)?; if t.ty != gguf::BF16 || t.count() != j.1 { return Err(format!("{}: unexpected type or size", j.0)); } }
+        for j in &jobs { let t = g.tensor(&j.0)?; if ![gguf::BF16, gguf::F16].contains(&t.ty) || t.count() != j.1 { return Err(format!("{}: unexpected type or size", j.0)); } }
         jobs.sort_by_key(|j| g.tensor(&j.0).unwrap().off);
         let (next, err, to) = (AtomicUsize::new(0), Mutex::new(None), w as usize);
         std::thread::scope(|s| for _ in 0..8 {
             s.spawn(|| {
                 let mut buf = Aligned::new();
                 while let Some(j) = jobs.get(next.fetch_add(1, Relaxed)) {
-                    match g.read(g.tensor(&j.0).unwrap(), 0, j.1, &mut buf) { Ok(d) => unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (to + j.2) as *mut u8, d.len()) }, Err(e) => { *err.lock().unwrap() = Some(e); break; } }
+                    let t = g.tensor(&j.0).unwrap();
+                    match g.read(t, 0, j.1, &mut buf).and_then(|d| as_bf16(d, t.ty, &j.0)) { Ok(d) => unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (to + j.2) as *mut u8, d.len()) }, Err(e) => { *err.lock().unwrap() = Some(e); break; } }
                 }
             });
         });

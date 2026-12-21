@@ -13,6 +13,7 @@ mod prompt;
 mod qwen4;
 mod run;
 mod server;
+mod store;
 mod tok;
 mod unicode;
 mod win;
@@ -23,9 +24,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// From Cargo.toml. CHANGELOG.md says what each version brought.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC, with one Radeon (RDNA 3 or RDNA 4)
 
-  pyroclast serve [--port 8083,8082] [--park 8] [--tailscale on|off] [--allow-host HOST]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+  pyroclast serve [--port 8083,8082] [--park 8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+                  [--hosts NAME,NAME]                                names under which a proxy on this PC is reached
+                  [--tailscale on|off] [--allow-host HOST]            discover a Tailscale HTTPS name or set one explicitly
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
@@ -36,9 +41,10 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC,
   pyroclast tokens TEXT | --file FILE                                token ids
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast probe                                                    hardware checks, no model needed
+  pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]  --prefill-flush-events 1  --prefill-stage-parts 0   --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
-        --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)
+Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]  --prefill-flush-events 1  --prefill-stage-parts 0   --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
+        --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --threads N (default: the processor's cores, at most 16)  --simd avx2|avx512 (default: the best the processor has)
 Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
@@ -113,22 +119,22 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     // (least reserve, what stays free besides the other programs' share): cards with little VRAM cannot spare as much
     let (least, more) = if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
     let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
-    eprintln!("Pyroclast on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
+    eprintln!("Pyroclast {VERSION} on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
     let qwen = tk.family == tok::Family::Qwen;
     enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model) }
-    let (m, vram) = if qwen {
+    let (m, vram, dg) = if qwen {
         // the draft head lies next to the model: mtp-*.gguf
         let file = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => std::fs::read_dir(&g.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mtp-") && n.ends_with(".gguf") }))) };
         let dg = file.map(|f| gguf::Gguf::open(&f)).transpose()?;
         // or it is part of the file
         let own = dg.is_none() && a.str("draft") != Some("off") && g.tensors.contains_key("blk.40.nextn.eh_proj.weight");
-        let m = qwen4::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16)?; let v = m.vram; (Loaded::Q(m), v) } else {
+        let m = qwen4::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16)?; let v = m.vram; let dg = if own { Some(gguf::Gguf::open(&model_dir(a)?)?) } else { dg }; (Loaded::Q(m), v, dg) } else {
         // the draft head lies next to the model: models\NemoChonk-MTP
         let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
         let dg = dir.map(|d| gguf::Gguf::open(&d)).transpose()?;
         let m = nemochonk::model::Model::load(&g, dg.as_ref(), 16)?;
         let v = m.vram;
-        (Loaded::N(m), v)
+        (Loaded::N(m), v, dg)
     };
     let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid).unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
@@ -137,13 +143,20 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     if !(1..=64).contains(&prefill_flush_events) { return Err("--prefill-flush-events must be from 1 to 64".into()); }
     let prefill_stage_parts = a.num("prefill-stage-parts", 0usize)?;
     if prefill_stage_parts != 0 && !(2..=64).contains(&prefill_stage_parts) { return Err("--prefill-stage-parts must be 0 (model default) or from 2 to 64".into()); }
-    let opt = Options {
+    // What the experts may take: without --ram all that is free now, less what Windows and the picture reader need.
+    let host = match &m { Loaded::N(m) => m.host, Loaded::Q(m) => m.host };
+    let gib = |x: f64| (x * (1u64 << 30) as f64) as usize;
+    let ram = match a.str("ram") { Some(_) => Some(gib(a.num("ram", 0.0)?).saturating_sub(host)), None => win::free_ram().map(|n| n.saturating_sub(gib(if eyes_file(a).is_some() { 1.9 } else { 1.0 }))) };
+    // Swaps per batch. Where half of the experts are missing and cheap to fetch, more of them fill the card sooner: 8-bit Qwen4 passes are
+    // 5% shorter in the first chats. NemoChonk and 4-bit Qwen4 gained nothing from 32.
+    let busy = match &m { Loaded::Q(m) if !m.four => 32, _ => 16 };
+    let opt = Options { ram,
         prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
-        swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
+        swaps: a.num("swaps", busy)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
     };
     let chunk = opt.chunk;
-    let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt)?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt)?) };
+    let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?) };
     e.set_usual(tk.usual());
     show("with the engine", e.vram_bytes());
     eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), e.all_experts(), e.max_ctx(), e.opt().chunk.min(chunk), e.pcie());
@@ -253,6 +266,11 @@ fn bench(a: &Args) -> Result<(), String> {
         if let Some(f) = a.str("save") { std::fs::write(format!("{f}.{r}"), out.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?; }
     }
     if a.str("timeline").is_some() { e.timeline(); }
+    experts_whole(&mut *e)
+}
+/// With PYROCLAST_SUMS set: whether all experts still have the bytes of the file.
+fn experts_whole(e: &mut dyn run::Engine) -> Result<(), String> {
+    if std::env::var_os("PYROCLAST_SUMS").is_some() { println!("{}", e.verify_experts()?); }
     Ok(())
 }
 
@@ -338,6 +356,8 @@ fn check(a: &Args) -> Result<(), String> {
         e.reset();
         println!("{}", both_paths(&mut *e, &ids[..from + n], from));
     }
+    e.reset();
+    println!("drawing: {}", e.verify_sampler().unwrap_or_else(|x| format!("WRONG: {x}")));
     Ok(())
 }
 
@@ -374,9 +394,11 @@ fn same(a: &Args) -> Result<(), String> {
                 runs.push((out, t.elapsed().as_secs_f64(), s));
             }
             let eq = |x: &[u32], y: &[u32]| x.iter().zip(y).take_while(|(a, b)| a == b).count();
-            println!("prompt {from}, temperature {temp}: control {}/{n} identical, guessed {}/{n} identical ({} passes, {} guesses right, {:.0} against {:.0} tok/s)",
-                eq(&runs[0].0, &runs[1].0), eq(&runs[0].0, &runs[2].0), runs[2].2.passes, runs[2].2.right, n as f64 / runs[2].1, n as f64 / runs[1].1);
+            let mark = runs[0].0.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3)); // to compare two builds
+            println!("prompt {from}, temperature {temp}, text {:08x}: control {}/{n} identical, guessed {}/{n} identical ({} passes, {} guesses right, {:.0} against {:.0} tok/s)",
+                mark as u32, eq(&runs[0].0, &runs[1].0), eq(&runs[0].0, &runs[2].0), runs[2].2.passes, runs[2].2.right, n as f64 / runs[2].1, n as f64 / runs[1].1);
         }
+        experts_whole(&mut *e)?;
     }
     Ok(())
 }
@@ -418,7 +440,7 @@ fn tune(a: &Args) -> Result<(), String> {
             (s.cold - start.cold) as f64 / (s.passes - start.passes) as f64, (s.reads - start.reads) as f64 / (s.passes - start.passes) as f64, (s.cpu_us - start.cpu_us) as f64 / 1e3 / (s.passes - start.passes) as f64);
     }
     println!("trust by position and confidence: {}", e.trust());
-    Ok(())
+    experts_whole(&mut *e)
 }
 
 /// Discover the HTTPS hostname assigned to this node by Tailscale.
@@ -454,18 +476,22 @@ fn serve(a: &Args) -> Result<(), String> {
         _ => return Err("--tailscale expects on or off".into()),
     };
     let allowed_host = a.str("allow-host").or(discovered.as_deref());
-    let s = server::Server::open(&ports, model_dir(a)?.to_string_lossy().to_lowercase().contains("qwen"), served_name(a)?, allowed_host)?;
+    // what the folder says until the model's own tokenizer is read
+    let hosts = a.str("hosts").unwrap_or("").split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
+    let s = server::Server::open(&ports, model_dir(a)?.to_string_lossy().to_lowercase().contains("qwen"), served_name(a)?, hosts, allowed_host)?;
     if let Some(host) = discovered.as_deref() { println!("Tailscale HTTPS: https://{host}/v1 (via Tailscale Serve)"); }
     // Without the engine nothing can be answered: if one of its threads fails, the whole program ends and says why.
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { old(i); if !std::thread::current().name().is_some_and(|n| n.starts_with("http")) { std::process::exit(3); } }));
     let (e, tk) = load(a)?;
     println!("listening on http://127.0.0.1:{}/v1", ports[0]);
-    s.run(e, tk, eyes_file(a));
+    let eyes = eyes_file(a).filter(|f| match picture::usable(f, if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo }) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
+    s.run(e, tk, eyes);
     Ok(())
 }
 
 fn main() {
+    if std::env::args().nth(1).is_some_and(|a| matches!(a.as_str(), "--version" | "-V" | "version")) { return println!("pyroclast {VERSION}"); }
     let r = Args::parse(std::env::args().skip(1)).and_then(|a| match a.pos.first().map(|s| s.as_str()) {
         Some("probe") => cpu::choose(a.str("simd")).and_then(|_| gpu_wanted(&a)).and_then(probe::run),
         Some("chat") => chat(&a),
@@ -487,6 +513,7 @@ fn main() {
         Some("tune") => tune(&a),
         Some("profile") => load(&a).map(|(mut e, _)| e.profile()),
         Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); qwen4::engine::attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1) }
+        Some("tiles-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::tiles_test() }
         Some("low-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::low_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(200)) }
         Some("choose-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::choose_test() }
         Some("kq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::kq_test() }

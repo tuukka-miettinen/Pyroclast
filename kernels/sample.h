@@ -127,6 +127,95 @@ template <int N, int DIV> DEV void t_emit_(const TopArgs& a) {
     }
 }
 
+// All of the above for one row in one group of 256 threads: the same list in one launch instead of eight.
+DEV u32 before(u32& sum) {                                 // the sum over the lower lanes of the wave; `sum` becomes that of all 32
+    const int lane = tid() & 31;
+    u32 pre = 0, o;
+    o = xmask<1>(sum); if (lane & 1) pre += o; sum += o;
+    o = xmask<2>(sum); if (lane & 2) pre += o; sum += o;
+    o = xmask<4>(sum); if (lane & 4) pre += o; sum += o;
+    o = xmask<8>(sum); if (lane & 8) pre += o; sum += o;
+    o = swap16(sum); if (lane & 16) pre += o; sum += o;
+    return pre;
+}
+template <int N> DEV void top_row(const f32* v, i32* out, int n) {
+    LDS u32 hb[2048];
+    LDS u32 sel[2];
+    LDS u32 c[256][2];
+    const int l = tid();
+    if (n <= N) { for (int i = l; i < n; i += 256) out[i] = i; return; }
+    const int run = ((n + 255) / 256 + 15) & ~15, i0 = l * run, i1 = i0 + run < n ? i0 + run : n;   // this thread's values, a contiguous run
+    u32 pre = 0, rem = N;
+#pragma unroll 1
+    for (int level = 0; level < 3; ++level) {
+#pragma unroll
+        for (int i = l; i < 2048; i += 256) hb[i] = 0;
+        barrier();
+        const int sh = lshift(level);
+        const u32 mask = level == 0 ? 0u : ~0u << lshift(level - 1), dm = level == 2 ? 1023 : 2047;
+#pragma unroll 1
+        for (int i = i0; i < i1; i += 16) {
+            u32 k[16];
+#pragma unroll
+            for (int j = 0; j < 16; ++j) k[j] = okey(v[i + j < n ? i + j : n - 1]);
+#pragma unroll
+            for (int j = 0; j < 16; ++j) if (i + j < n && (k[j] & mask) == pre) __atomic_fetch_add(&hb[(k[j] >> sh) & dm], 1u, __ATOMIC_RELAXED);
+        }
+        barrier();
+        if (l < 32) {                                      // the 64 bins, from the top, that hold the Nth largest value
+            u32 s = 0;
+#pragma unroll
+            for (int i = 0; i < 64; ++i) s += hb[2047 - l * 64 - i];
+            u32 all = s;
+            const u32 p = before(all);
+            if (p < rem && p + s >= rem) { sel[0] = l; sel[1] = rem - p; }
+        }
+        barrier();
+        const u32 first = 2047 - sel[0] * 64, r = sel[1];
+        barrier();
+        if (l < 32) {                                      // the bin
+            const u32 b0 = hb[first - 2 * l], b1 = hb[first - 2 * l - 1];
+            u32 all = b0 + b1;
+            const u32 p = before(all);
+            if (p < r && p + b0 >= r) { sel[0] = first - 2 * l; sel[1] = r - p; }
+            else if (p + b0 < r && p + b0 + b1 >= r) { sel[0] = first - 2 * l - 1; sel[1] = r - p - b0; }
+        }
+        barrier();
+        pre |= sel[0] << sh; rem = sel[1];
+        barrier();
+    }
+    // pre = the Nth largest value, rem = how many equal to it are kept
+    u32 gt = 0, eq = 0;
+#pragma unroll 1
+    for (int i = i0; i < i1; i += 16) {
+        u32 k[16];
+#pragma unroll
+        for (int j = 0; j < 16; ++j) k[j] = okey(v[i + j < n ? i + j : n - 1]);
+#pragma unroll
+        for (int j = 0; j < 16; ++j) if (i + j < n) { gt += k[j] > pre; eq += k[j] == pre; }
+    }
+    u32 gw = gt, ew = eq;
+    const u32 gp = before(gw), ep = before(ew);            // over the lower lanes; now the sums of the whole wave
+    if ((l & 31) == 0) { c[l >> 5][0] = gw; c[l >> 5][1] = ew; }
+    barrier();
+    u32 g = gp, e = ep;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) if (w < l >> 5) { g += c[w][0]; e += c[w][1]; }
+    if (gt | eq)
+#pragma unroll 1
+        for (int i = i0; i < i1; i += 16) {
+            u32 k[16];
+#pragma unroll
+            for (int j = 0; j < 16; ++j) k[j] = okey(v[i + j < n ? i + j : n - 1]);
+#pragma unroll
+            for (int j = 0; j < 16; ++j) if (i + j < n) {
+                if (k[j] > pre) { out[g + (e < rem ? e : rem)] = i + j; ++g; }
+                else if (k[j] == pre) { if (e < rem) out[g + e] = i + j; ++e; }
+            }
+        }
+}
+KERNEL WG(256) void t_row(TopArgs a) { top_row<2048>(a.v + (i64)gid() * a.stride, a.out + (i64)gid() * 2048, a.n0 + (int)gid() * a.inc); }
+
 #define TOP(p, N, DIV)                                                     \
     KERNEL WG(256) void p##_hist(TopArgs a) { t_hist_<N, DIV>(a); }        \
     KERNEL WG(32) void p##_pick(TopArgs a) { t_pick_<N, DIV>(a); }         \
@@ -137,15 +226,26 @@ TOP(t, 2048, 1)
 // ================================================================ sampling
 #define CAND 2048                                          // candidates of the sorted nucleus
 struct Out { volatile u32 seq; u32 token; u32 overflow; f32 max_logit; };
+// All tokens of a pass at once: row t of the launch draws the successor of token t.
+#define VOCAB_ROW 262144                                   // LOGITS in graph.rs
 struct SampleArgs {
     const f32* logits; f32* red; const i32* list; u32* token; Out* out;
-    u32 seq; i32 mode, top_k; f32 inv_temp, top_p, min_p, u;
+    u32 seq; i32 mode, top_k; f32 inv_temp, top_p, min_p, u[8];
 };
+DEV void own_row(SampleArgs& a) {
+    const int t = gidy();
+    a.logits += (i64)t * VOCAB_ROW; a.red += t * 512; a.list += t * 2048; a.token += t;
+    a.out = (Out*)((char*)a.out + t * 64);
+    a.u[0] = a.u[t];
+}
 // Repetition penalties, before anything is drawn. Each entry: token (top bit: also divide by `rep`), amount to subtract.
-struct AdjustArgs { f32* logits; const u32* list; i32 n; f32 rep; };
+// Row t has n[t] entries, ENTRIES apart.
+#define ENTRIES 65536                                      // PENALIZED in engine.rs
+struct AdjustArgs { f32* logits; const u32* list; i32 n[8]; f32 rep; };
 KERNEL WG(64) void s_adjust(AdjustArgs a) {
-    const int i = gid() * 64 + tid();
-    if (i >= a.n) return;
+    const int t = gidy(), i = gid() * 64 + tid();
+    if (i >= a.n[t]) return;
+    a.logits += (i64)t * VOCAB_ROW; a.list += (i64)t * ENTRIES * 2;
     const u32 e = a.list[i * 2];
     f32* l = a.logits + (e & 0x7FFFFFFFu);
     f32 v = *l;
@@ -153,6 +253,7 @@ KERNEL WG(64) void s_adjust(AdjustArgs a) {
     *l = v - as_f32(a.list[i * 2 + 1]);
 }
 KERNEL WG(256) void s_max(SampleArgs a) {                  // 64 groups of 4096: red[g] = {max, argmax}
+    own_row(a);
     LDS f32 r[8]; LDS u32 ri[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f; u32 mi = 0;
@@ -179,6 +280,7 @@ DEV u32 rnd(u32 x, u32 y, u32 z) {                         // pcg3d hash
 }
 // Full-vocabulary sampling (no top-k, top-p = 1) by the Gumbel-max trick: exact, no sort. red[64 + g] = {key, token}
 KERNEL WG(256) void s_gum(SampleArgs a) {
+    own_row(a);
     LDS f32 r[8]; LDS u32 ri[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f;
@@ -188,7 +290,7 @@ KERNEL WG(256) void s_gum(SampleArgs a) {
     for (int i = 0; i < 16; ++i) {
         const u32 j = g * 4096 + i * 256 + l;
         const f32 z = (a.logits[j] - m) * a.inv_temp;
-        const f32 w = ((f32)rnd(j, 0x9E3779B9u, as_u32(a.u)) + 0.5f) * 2.3283062e-10f;
+        const f32 w = ((f32)rnd(j, 0x9E3779B9u, as_u32(a.u[0])) + 0.5f) * 2.3283062e-10f;
         const f32 k = z - __ocml_log_f32(-__ocml_log1p_f32(w < 0.99999994f ? -w : -0.99999994f));
         if (__ocml_exp_f32(z) >= a.min_p && k > b) { b = k; bi = j; }
     }
@@ -205,6 +307,7 @@ KERNEL WG(256) void s_gum(SampleArgs a) {
     }
 }
 KERNEL WG(256) void s_sum(SampleArgs a) {                  // red[g].z = sum of exp((logit - max) / T)
+    own_row(a);
     LDS f32 r[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f;
@@ -220,6 +323,7 @@ KERNEL WG(256) void s_sum(SampleArgs a) {                  // red[g].z = sum of 
 // Sorts the 2048 best logits, applies top-k / top-p / min-p and draws with the host-supplied uniform number u.
 // If the nucleus is larger than 2048 tokens it says so (overflow) and the host redraws from the full logits.
 KERNEL WG(256) void s_pick(SampleArgs a) {
+    own_row(a);
     LDS f32 v[CAND]; LDS u32 id[CAND];
     const int l = tid();
     u32 tok = 0, over = 0;
@@ -259,7 +363,7 @@ KERNEL WG(256) void s_pick(SampleArgs a) {
                 if (cum >= a.top_p * z) { cut = true; break; }
             }
             over = !cut;
-            f32 r = a.u * cum;
+            f32 r = a.u[0] * cum;
             int i = 0;
             for (; i < n - 1; ++i) { r -= __ocml_exp_f32((v[i] - m) * a.inv_temp); if (r < 0) break; }
             tok = id[i];

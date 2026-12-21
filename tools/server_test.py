@@ -37,12 +37,22 @@ arch = h2["arch"]  # the test runs against either model
 check("health on both ports", h["status"] == "ok" and arch in ("nemochonk", "qwen4") and h["arch"] == arch and h["shim"] == arch + "-tools", f"{arch}, context {h['max_ctx']}, {h['vram_experts']} experts in VRAM")
 check("models", get("/v1/models")["data"][0]["id"].startswith({"nemochonk": "NemoChonk", "qwen4": "Qwen4"}[arch]) and get("/v1/models")["data"][0]["id"] == h["model"], h["model"])
 
+# who may ask: programs on this PC, also through a proxy that passes on an address; no web pages
+def ask(path, headers):
+    k = http.client.HTTPConnection("127.0.0.1", 8083, timeout=10); k.putrequest("GET", path, skip_host=True)
+    for x in headers.items(): k.putheader(*x)
+    k.endheaders(); r = k.getresponse(); r.read(); return r.status
+codes = [ask("/health", x) for x in ({"Host": "localhost:8083"}, {"Host": "192.168.1.5:8080"}, {"Host": "evil.example:8083"}, {"Host": "127.0.0.1:8083", "Origin": "https://evil.example"}, {"Host": "192.168.1.5:8080", "Origin": "http://192.168.1.5:8080"})]
+check("web pages refused, proxies served", codes == [200, 200, 403, 403, 403], codes)
+
 # answers
 c, r = post({"messages": [u("What is 17 * 23? Answer with the number only.")], "temperature": 0, "reasoning_effort": "none"})
 check("short answer without reasoning", c == 200 and "391" in r["choices"][0]["message"]["content"] and "reasoning_content" not in r["choices"][0]["message"], r["choices"][0]["message"]["content"][:60])
 s = stream({"messages": [{"role": "system", "content": "Answer briefly."}, u("Why is the sky blue? Use one emoji and the word café.")], "reasoning_effort": "low", "seed": 3})
 check("streamed answer with reasoning", s["done"] and s["finish"] == "stop" and s["think"] and s["text"] and s["usage"]["completion_tokens"] > 10 and "\ufffd" not in s["text"], s["text"][:110].replace("\n", " "))
 st = get("/stats")
+d = s["timings"]
+check("drafted tokens reported", 0 < d["draft_n_accepted"] <= d["draft_n"] and d["draft_n_accepted"] < d["predicted_n"], f"{d['draft_n_accepted']} of {d['draft_n']} right, {d['predicted_n']} written")
 check("stats", st["active"] == 0 and st["decoding"] == 0 and st["tokens_total"] > 10 and st["last"]["predicted_n"] > 0)
 
 # tools: a whole round trip

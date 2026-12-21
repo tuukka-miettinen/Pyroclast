@@ -91,7 +91,7 @@ impl Reader for Eyes {
         unsafe { std::ptr::write_bytes(w, 0, size) };
         for j in &jobs {
             let t = g.tensor(&format!("{}.weight", j.0))?;
-            if t.ty != gguf::BF16 || t.count() != j.1 * j.2 { return Err(format!("{}: unexpected type or size", j.0)); }
+            if ![gguf::BF16, gguf::F16].contains(&t.ty) || t.count() != j.1 * j.2 { return Err(format!("{}: unexpected type or size", j.0)); }
             put(j.3 + full(j.1) * full(j.2) * 2, &floats(&format!("{}.bias", j.0), j.2)?);
         }
         let (next, err, to) = (AtomicUsize::new(0), Mutex::new(None), w as usize);
@@ -99,7 +99,8 @@ impl Reader for Eyes {
             s.spawn(|| {
                 let mut buf = Aligned::new();
                 while let Some(j) = jobs.get(next.fetch_add(1, Relaxed)) {
-                    match g.read(g.tensor(&format!("{}.weight", j.0)).unwrap(), 0, j.1 * j.2, &mut buf) {
+                    let t = g.tensor(&format!("{}.weight", j.0)).unwrap();
+                    match g.read(t, 0, j.1 * j.2, &mut buf).and_then(|d| crate::picture::as_bf16(d, t.ty, &j.0)) {
                         Ok(d) => for (r, row) in d.chunks_exact(j.1 * 2).enumerate() { unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), (to + j.3 + r * full(j.1) * 2) as *mut u8, row.len()) }; },
                         Err(e) => { *err.lock().unwrap() = Some(e); break; }
                     }

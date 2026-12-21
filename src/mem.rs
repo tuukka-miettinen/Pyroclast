@@ -47,6 +47,8 @@ pub fn lock(p: *mut u8, parts: usize, each: usize, spare: usize) -> usize {
     assert!(each % 4096 == 0);
     let Ok(hold) = big_host(spare) else { return 0 };
     let held = hip::host_register(hold, spare).is_ok();
+    // PYROCLAST_LOCK: GiB at most, to try what a PC with less RAM does
+    let parts = std::env::var("PYROCLAST_LOCK").ok().and_then(|v| v.parse::<f64>().ok()).map_or(parts, |g| parts.min((g * (1u64 << 30) as f64) as usize / each));
     let n = if held { (0..parts).take_while(|i| hip::host_register(unsafe { p.add(i * each) }, each).is_ok()).count() } else { 0 };
     if held { hip::host_unregister(hold); }
     unsafe { crate::platform::free(hold, spare) };

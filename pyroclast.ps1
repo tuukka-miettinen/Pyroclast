@@ -13,7 +13,13 @@ $LABEL = @{ 'nemochonk' = 'NemoChonk Nano 95B MXFP4_MOE'; 'qwen4' = 'Qwen4 35B-A
 $FILE = @{ 'nemochonk' = 'NemoChonk'; 'qwen4' = 'UD-Q8_K_XL'; 'qwen4-4bit' = 'UD-Q4_K_XL' }[$Model]  # part of the running model's name
 # [nemochonk], [qwen4], [qwen4-4bit]: the names opencode's avalon-speed plugin knows; it shows these lines as pop-ups (starting, ready, failed)
 function Say($m) { $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [$Model] $m"; $line; Add-Content -Path "$AI\engines\engines.log" -Value $line -Encoding utf8 }
-function Health { try { $h = Invoke-RestMethod 'http://127.0.0.1:8083/health' -TimeoutSec 3; if ($h.engine -eq 'pyroclast') { return $h } } catch { }; return $null }
+# While the model loads, /health answers with code 503, which Invoke-RestMethod treats as an error: the answer is in ErrorDetails then.
+function Health {
+  $h = $null
+  try { $h = Invoke-RestMethod 'http://127.0.0.1:8083/health' -TimeoutSec 3 } catch { $b = $_.ErrorDetails.Message; if ($b) { try { $h = ConvertFrom-Json $b } catch { } } }
+  if ($h.engine -eq 'pyroclast') { return $h }
+  return $null
+}
 
 # The ports are free at once, but Windows needs a moment to take back ~70 GB of RAM: wait for that too.
 function StopAll {

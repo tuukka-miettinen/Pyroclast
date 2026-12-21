@@ -7,6 +7,7 @@
 // the same values, in a format that both the vector and the matrix units take as it is.
 #include "gemm.h"
 #include "sample.h"
+#include "tiles.h"
 
 static constexpr int H = 2048, STREAMS = 4, WIDE = 8192, LOW = 256;
 static constexpr int HV = 32, HK = 16, D = 128;            // linear attention: value heads, key heads, their width
@@ -806,27 +807,6 @@ KERNEL WG(32) void p_gdn(PGdnArgs a) {
     for (int r = 0; r < 4; ++r) *(f32x4*)(a.ssm_out + base + r * D) = s[r];
 }
 // ---------------------------------------------------------------- the same on the matrix units, 16 tokens at a time
-// Lane layout of the matrix units (prelude.h): operand lane n holds row n % 16, columns fa_col(n, j); result lane n,
-// component i is [row fa_row(n, i)][column n % 16].
-#if RDNA4
-#define FA_OP 8
-DEV int fa_col(int n, int j) { return 8 * (n >> 4) + j; }
-DEV int fa_row(int n, int i) { return 8 * (n >> 4) + i; }
-#else
-#define FA_OP 16
-DEV int fa_col(int n, int j) { return j; }
-DEV int fa_row(int n, int i) { return 2 * i + (n >> 4); }
-#endif
-// Element fa_row(n, i) of an operand lane n holds. A shift: indexing by the lane's half becomes 15 comparisons per element.
-DEV f16 fa_own(Operand v, int i) {
-#if RDNA4
-    return v[i];
-#else
-    struct W { u32 w[8]; };
-    return __builtin_bit_cast(f16, (u16)(__builtin_bit_cast(W, v).w[i] >> (tid() & 16)));
-#endif
-}
-DEV f32 two_pow(int e) { return as_f32((u32)(e + 127) << 23); }   // e in -126..127
 // With g_t the sum of the log decays from the block's start to t, S the state before the block (value x key), k and q normalized:
 //   A[t][i] = beta_t e^(g_t - g_i) k_t.k_i  (i < t),   P[t][i] = e^(g_t - g_i) q_t.k_i  (i <= t),   T = (1 + A)^-1 diag(beta)
 //   Y = v - e^g (S k),   updates D = T Y,   outputs = e^g (S q) + (P T) Y,   S' = e^g15 S + (e^(g15 - g) D)^T k
@@ -932,26 +912,6 @@ KERNEL WG(32) void p_gdn_blocks(PGdnArgs a) {
 #pragma unroll
         for (int e = 0; e < 4; ++e) out[GB_V + h * 2048 + (row + e) * 16 + r] = ok ? v[e] : (f16)0;
     }
-}
-// Result order -> operand order: lane n holds [row fa_row(n, i)][column n % 16] and gets row n % 16 of the transposed matrix.
-DEV Operand turned(f16x8 v) {
-#if RDNA4
-    return v;
-#else
-    const u32x4 o = __builtin_bit_cast(u32x4, v);
-    const bool up = (tid() & 16) != 0;
-    const u32 even = up ? 0x01000504u : 0x05040100u, odd = up ? 0x03020706u : 0x07060302u;   // low halves of both, high halves of both
-    u32 w[8];
-#pragma unroll
-    for (int i = 0; i < 4; ++i) { const u32 p = swap16(o[i]); w[2 * i] = __builtin_amdgcn_perm(p, o[i], even); w[2 * i + 1] = __builtin_amdgcn_perm(p, o[i], odd); }
-    return __builtin_bit_cast(Operand, w);
-#endif
-}
-DEV void halves(f32x8 v, Operand& hi, Operand& lo) {
-    f16x8 a, b;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) { a[i] = (f16)v[i]; b[i] = (f16)(v[i] - (f32)a[i]); }
-    hi = turned(a); lo = turned(b);
 }
 // One wave: 16 rows (values) of a head's state, all 128 columns (keys). Registers are tight (the state alone takes 64 of 256):
 // k and q are fetched AHEAD tiles before their turn, the rest once the first tiles are done with. Rows of a.o up to the next
@@ -1455,16 +1415,6 @@ KERNEL WG(256) void a_list(AttnArgs a) {
 }
 
 // Decode: b_hist to b_emit and a_list in one group per token, for up to 32,768 blocks. The same choice in the same order.
-DEV u32 before(u32& sum) {                                 // the sum over the lower lanes of the wave; `sum` becomes that of all 32
-    const int lane = tid() & 31;
-    u32 pre = 0, o;
-    o = xmask<1>(sum); if (lane & 1) pre += o; sum += o;
-    o = xmask<2>(sum); if (lane & 2) pre += o; sum += o;
-    o = xmask<4>(sum); if (lane & 4) pre += o; sum += o;
-    o = xmask<8>(sum); if (lane & 8) pre += o; sum += o;
-    o = swap16(sum); if (lane & 16) pre += o; sum += o;
-    return pre;
-}
 KERNEL WG(256) void d_choose(AttnArgs a) {
     LDS u32 hb[2048];
     LDS u32 w[8][2];

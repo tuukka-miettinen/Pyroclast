@@ -9,7 +9,7 @@ See [README.md](README.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 Layout:
 
 - `src/main.rs` commands: `serve`, `chat`, `bench`, `logits`, `check`, `same`, `tune`, `profile`,
-  `tokens`, `see`, `probe`, `prompt`, `gdn-test`, `attn-test`
+  `tokens`, `see`, `probe`, `prompt`, `gdn-test`, `attn-test`, `tiles-test`
 - `src/engine.rs` the engine (prefill/decode, expert cache, draft guessing), shared by both models: it is included by
   `src/nemochonk/mod.rs` and `src/qwen4/mod.rs`. Each of these folders holds what is the model's own: `model.rs` shapes and weight
   loading, `graph.rs` what a pass launches on the GPU, `experts.rs` the experts on the CPU, their maths
@@ -18,7 +18,7 @@ Layout:
 - `src/server.rs` OpenAI-compatible HTTP server (`/v1/chat/completions`, `/health`, `/stats`, `/props`);
   `src/prompt.rs` chat layout and tool calls; `src/tok.rs` tokenizer; `src/json.rs` JSON
 - `src/grammar.rs` answers that must be JSON (schema to byte rules); `src/picture.rs` pictures: opening, cutting up, the picture reader
-- `kernels/nemochonk.cpp`, `kernels/qwen4.cpp` (sharing `gemv.h`, `gemm.h`, `sample.h`), `kernels/probe.cpp` HIP kernels, compiled by `build.rs` with the ROCm 10.2 in `..\rocm-10.2`
+- `kernels/nemochonk.cpp`, `kernels/qwen4.cpp` (sharing `gemv.h`, `gemm.h`, `tiles.h`, `sample.h`), `kernels/probe.cpp` HIP kernels, compiled by `build.rs` with the ROCm 10.2 in `..\rocm-10.2`
   (override with `PYROCLAST_ROCM`) once per chip: RDNA 3 (gfx1100 to 1103), 3.5 (gfx1150 to 1153), 4 (gfx1200, 1201).
   `src/hip.rs` picks the card and its code. What differs on RDNA 4 is behind `RDNA4` in `kernels/prelude.h`
 - `tools/server_test.py` checks a running server from outside; `tools/bench.py` the standard benchmark
@@ -36,10 +36,39 @@ Rules of the road:
   Test RDNA 4 code with `--features as-rdna4`: logits must be bit-identical to the normal build's.
 - Windows limits page-locked RAM per program (76 GiB with 96 GB of RAM, about 46.5 with 64). Anything big that is only copied
   must also work unlocked (`Ferry`). To test: `docs/bench-results/2026-12-20-page-lock-limit/less-page-locking.patch`.
+- `src/store.rs` knows where each expert is in RAM. With enough RAM every expert has its place. With less (`--ram GIB` imitates it) the experts in the
+  slots `Cache::lone` have no copy there: only `swap_in` may change who lives in them (`Swap::Saving` copies the victim to RAM first), prompts never
+  touch them. `PYROCLAST_SUMS=1` makes `bench`, `same` and `check` compare every expert's bytes with the file at the end; `PYROCLAST_LOCK=GIB`
+  imitates a lower page-lock limit. The draft head's experts can fill every slot that may give way, so `idlest` takes them last.
+- `same` prints a fingerprint of every text. To compare two builds give both `--text FILE`: the built-in sample is made of source files, so every
+  change of the code changes the prompt. Speeds of `bench` depend on the text too; compare ms per pass, not tok/s.
+- `draw` samples all tokens of a pass in one row of launches; `check` ends with `verify_sampler` (8 rows at once against one at a time).
 - `avx512.rs` and `avx2.rs` must give the same results to the last bit (test `both_kinds_of_kernels_agree`): change both together.
   AVX-512 instructions belong nowhere else, or the program no longer starts on other processors. Speed of both:
   `cargo test --release speed -- --ignored --nocapture`.
 - NemoChonk: an expert's second matrix lies column by column (`pack2` in `experts.rs`), because most of its inputs are exactly zero. RAM and VRAM hold the
   same bytes: a change of layout means `pack2`, `layer2`, `columns` in `nemochonk.cpp` and `MX4C` in `gemm.h` together.
+- NemoChonk's prompts: linear attention, position scores and queries x keys run on the matrix units (`p_gdp_blocks`, `p_gdp_scan`,
+  `p_idx_tiles`, `p_dot_tiles`). `tiles-test` compares them with f64 and with the kernels they replaced; `PYROCLAST_PROMPT=fp32`
+  (the old ones) and `=exact` (f64, slow) do it on real text. Judge changes against `exact`, on text the model wrote itself.
+- A matrix unit rounds its running sum 8 times per product: add long sums outside it (`d += mmul(a, b, zero)`), and look at the
+  register spills in the `.co` notes afterwards: a spilling kernel is 4 times slower and still right.
+- Decode passes with guesses are handed to the GPU in pieces (`hand_over`) while they are still being queued: `target` must be set before the
+  first piece, or the GPU waits for answers nobody is working on. Experts that return after a prompt (`rebalance`) arrive while the
+  answer is being written: whatever touches slots or the table calls `finish_swap` first.
+- NemoChonk's `p_expert*` and `p_expert*_wide` must give the same bits (compare `logits` files of a prompt over 4,096 tokens).
 - Before calling a change done: `cargo test --release`, `python tools/server_test.py` against a
   running server, and `tools\run.ps1 "same --at 5000" 150` with the server stopped.
+
+## Versions
+
+`version` in `Cargo.toml` is the only place the program takes it from (`--version`, the first line at the start, `/health`). Before 1.0 the second
+number rises when something gets faster, new or different, the third for corrections. For a new version, in this order:
+
+1. Raise `version` in `Cargo.toml`, build, run the checks (unit tests, `check`, `same`, `tools/server_test.py` with both models).
+2. `python tools/version_bench.py --models DIR`: BetterBench `--quick` with all three model files, about 11 minutes, to `docs/bench-results/vX.Y.Z`.
+   Same PC, same power limit, same settings as the version before, or say so on the page.
+3. `python tools/readme_art.py` draws every chart with the newest version and compares it with the one before; copy the tables it prints to `README.md`
+   and adapt the texts and the badge. It fills in the table of all versions by itself.
+4. A section in `CHANGELOG.md`. A slowdown is named there like a gain.
+5. After the merge, a tag `vX.Y.Z` on `main`.

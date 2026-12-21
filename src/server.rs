@@ -38,11 +38,13 @@ pub struct Shared {
     name: String,
     album: Album,
     words: OnceLock<Arc<Words>>,
+    hosts: Vec<String>, // names besides this PC's own that requests may carry
 }
 struct Job { begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
 enum Event { Piece(Piece), Done(Report), Failed(String) }
 #[derive(Clone)]
-struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, read_ms: f64, write_ms: f64 }
+/// drafted/accepted: tokens guessed ahead and kept (MTP head and repeated text together), llama.cpp's draft_n / draft_n_accepted.
+struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, drafted: usize, accepted: usize, read_ms: f64, write_ms: f64 }
 impl Report {
     fn usage(&self) -> String {
         format!("{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{},\"prompt_tokens_details\":{{\"cached_tokens\":{}}}}}", self.prompt, self.written, self.prompt + self.written, self.cached)
@@ -50,8 +52,8 @@ impl Report {
     fn timings(&self) -> String {
         let rate = |n: usize, ms: f64| if ms > 0.0 { n as f64 / ms * 1000.0 } else { 0.0 };
         let read = self.prompt - self.cached;
-        format!("{{\"cache_n\":{},\"prompt_n\":{read},\"prompt_ms\":{:.1},\"prompt_per_second\":{:.1},\"predicted_n\":{},\"predicted_ms\":{:.1},\"predicted_per_second\":{:.1}}}",
-            self.cached, self.read_ms, rate(read, self.read_ms), self.written, self.write_ms, rate(self.written.saturating_sub(1), self.write_ms))
+        format!("{{\"cache_n\":{},\"prompt_n\":{read},\"prompt_ms\":{:.1},\"prompt_per_second\":{:.1},\"predicted_n\":{},\"predicted_ms\":{:.1},\"predicted_per_second\":{:.1},\"draft_n\":{},\"draft_n_accepted\":{}}}",
+            self.cached, self.read_ms, rate(read, self.read_ms), self.written, self.write_ms, rate(self.written.saturating_sub(1), self.write_ms), self.drafted, self.accepted)
     }
 }
 
@@ -64,9 +66,9 @@ pub struct Server { shared: Arc<Shared>, jobs: Receiver<Job> }
 
 impl Server {
     /// Takes the ports. Requests that come in while the model is loading wait for it.
-    pub fn open(ports: &[u16], qwen: bool, name: String, allowed_host: Option<&str>) -> Result<Server, String> {
+    pub fn open(ports: &[u16], qwen: bool, name: String, hosts: Vec<String>, allowed_host: Option<&str>) -> Result<Server, String> {
         let allowed_host = allowed_host.map(Arc::<str>::from);
-        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), qwen: AtomicBool::new(qwen), name, album: Album::default(), words: OnceLock::new() });
+        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), qwen: AtomicBool::new(qwen), name, album: Album::default(), words: OnceLock::new(), hosts });
         let (tx, jobs) = channel();
         // Only loopback listeners: a trusted reverse proxy can forward requests.
         let open = ports.iter().map(|&p| TcpListener::bind(("127.0.0.1", p)).map_err(|e| format!("port {p}: {e}"))).collect::<Result<Vec<_>, _>>()?;
@@ -123,10 +125,10 @@ impl Server {
             if !over { a.finish(&mut out); for p in out.drain(..) { let _ = job.to.send(Event::Piece(p)); } }
             if a.ended && job.start == prompt::Start::Text { self.shared.memory.lock().unwrap().add(prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), wrote); }
             let finish = if !over { "length" } else if a.calls > 0 { "tool_calls" } else { "stop" };
-            let r = Report { finish, prompt: job.ids.len(), cached, written: n, read_ms, write_ms: first.elapsed().as_secs_f64() * 1000.0 };
+            let s = e.stats();
+            let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses.saturating_sub(before.guesses) as usize, accepted: s.right.saturating_sub(before.right) as usize, read_ms, write_ms: first.elapsed().as_secs_f64() * 1000.0 };
             *self.shared.last.lock().unwrap() = r.timings();
             self.shared.vram_experts.store(e.vram_experts(), SeqCst);
-            let s = e.stats();
             println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass, {:.0}% of experts in VRAM{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
                 if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes - before.passes).max(1) as f64,
                 100.0 * (1.0 - (s.cold - before.cold) as f64 / (s.lookups - before.lookups).max(1) as f64),
@@ -178,13 +180,31 @@ fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<Result<Request,
     if q.body.len() < len { return Err(std::io::ErrorKind::UnexpectedEof.into()); }
     Ok(Ok(q))
 }
-/// Is this host name (perhaps with scheme and port) this PC?
-fn local(s: &str) -> bool {
+/// A host without scheme and port, in small letters.
+fn bare(s: &str) -> String {
     let h = s.strip_prefix("http://").or(s.strip_prefix("https://")).unwrap_or(s);
-    let h = if h.starts_with('[') { h.split_inclusive(']').next().unwrap_or("") } else { h.split(':').next().unwrap_or("") };
-    matches!(h.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
+    (if h.starts_with('[') { h.split_inclusive(']').next().unwrap_or("") } else { h.split(':').next().unwrap_or("") }).to_ascii_lowercase()
 }
-fn reason(code: u16) -> &'static str { match code { 200 => "OK", 204 => "No Content", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 411 => "Length Required", 413 => "Content Too Large", _ => "Error" } }
+/// A web page must not reach the engine through the browser of this PC. Its requests carry its own Origin, except when it reads from
+/// a name that is its own and was pointed at 127.0.0.1 afterwards (DNS rebinding): only the Host header gives that away, and every
+/// connection comes from this PC. So names have to be known. An address is no such name, so it may stand in Host: a proxy on this PC,
+/// such as llama-swap, passes on what its client called. `hosts`: names the user trusts (--hosts), for both headers.
+fn welcome(host: &str, origin: Option<&str>, hosts: &[String], proxy: Option<&str>) -> Result<(), String> {
+    let known = |h: &str| matches!(h, "127.0.0.1" | "localhost" | "[::1]") || hosts.iter().any(|x| x == h);
+    let address = |h: &str| h.parse::<std::net::Ipv4Addr>().is_ok() || h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok());
+    let h = bare(host);
+    // Tailscale Serve and --allow-host accept only the matching HTTPS origin.
+    // Keep --hosts as the separate list of general-purpose trusted proxies.
+    let https = proxy.filter(|name| host.eq_ignore_ascii_case(name) || host.eq_ignore_ascii_case(&format!("{name}:443")));
+    let who = if !known(&h) && !address(&h) && https.is_none() { h } else {
+        match origin {
+            Some(o) if !known(&bare(o)) && !https.is_some_and(|name| o.eq_ignore_ascii_case(&format!("https://{name}"))) => bare(o),
+            _ => return Ok(()),
+        }
+    };
+    Err(format!("only programs on this PC may use this server; if '{who}' is a proxy of yours, start Pyroclast with --hosts {who}"))
+}
+fn reason(code: u16) -> &'static str { match code { 200 => "OK", 204 => "No Content", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 411 => "Length Required", 413 => "Content Too Large", 503 => "Service Unavailable", _ => "Error" } }
 fn cors(q: Option<&Request>) -> String {
     q.and_then(|q| q.origin.as_ref()).map_or(String::new(), |o| format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\nAccess-Control-Allow-Headers: content-type, authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"))
 }
@@ -210,19 +230,19 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>, allowed_host: Option
     let mut r = BufReader::new(s.try_clone()?);
     loop {
         let rq = match read_request(&mut r)? { Ok(q) => q, Err((code, why)) => return reply(&mut s, None, code, &fail("invalid_request_error", why)) };
-        // A web page must not reach the engine through the browser of this PC.
-        let proxy_host = allowed_host.is_some_and(|h| rq.host.eq_ignore_ascii_case(h) || rq.host.eq_ignore_ascii_case(&format!("{h}:443")));
-        let origin_ok = rq.origin.as_ref().is_none_or(|o| local(o) || (proxy_host && allowed_host.is_some_and(|h| o.eq_ignore_ascii_case(&format!("https://{h}")))));
-        if !(local(&rq.host) || proxy_host) || !origin_ok { return reply(&mut s, None, 403, &fail("forbidden", "host or origin is not allowed")); }
+        if let Err(why) = welcome(&rq.host, rq.origin.as_deref(), &sh.hosts, allowed_host) { return reply(&mut s, None, 403, &fail("forbidden", &why)); }
         let path = rq.path.strip_prefix("/v1").unwrap_or(&rq.path);
         match (rq.method.as_str(), path) {
             ("OPTIONS", _) => reply(&mut s, Some(&rq), 204, "")?,
             ("GET", "/health") => {
+                // llama.cpp contract: 503 with an error body while the model loads, so llama-swap keeps polling instead of
+                // calling it ready at once. Progress is not reported: set healthCheckTimeout in llama-swap for slow loads.
+                // The rest is the same either way, so that a launcher can tell a loading Pyroclast from another program.
                 // `arch` and `shim` are what opencode's engine-switch plugin and engines\nemochonk.ps1 look for
-                let (status, ctx) = sh.ready.get().map_or(("loading", 0), |x| ("ok", x.1));
+                let (code, status, ctx) = sh.ready.get().map_or((503, "\"loading\",\"message\":\"loading model\",\"error\":{\"message\":\"Loading model\",\"type\":\"server_error\"}", 0), |x| (200, "\"ok\"", x.1));
                 let (name, arch) = model(sh);
-                let b = format!("{{\"status\":\"{status}\",\"engine\":\"pyroclast\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{}}}", sh.sees.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst));
-                reply(&mut s, Some(&rq), 200, &b)?
+                let b = format!("{{\"status\":{status},\"engine\":\"pyroclast\",\"version\":\"{}\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{}}}", crate::VERSION, sh.sees.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst));
+                reply(&mut s, Some(&rq), code, &b)?
             }
             ("GET", "/stats") => {
                 let b = format!("{{\"active\":{},\"decoding\":{},\"tokens_total\":{},\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.tokens.load(SeqCst), sh.last.lock().unwrap(), now());
@@ -384,5 +404,41 @@ fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: 
                 return Ok(Some(rq.keep));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{welcome, Report};
+
+    #[test]
+    fn timings_carries_draft_tokens() {
+        let r = Report { finish: "stop", prompt: 100, cached: 40, written: 30, drafted: 12, accepted: 7, read_ms: 50.0, write_ms: 200.0 };
+        let t = r.timings();
+        assert!(t.contains("\"draft_n\":12"), "{t}");
+        assert!(t.contains("\"draft_n_accepted\":7"), "{t}");
+        assert!(t.contains("\"predicted_per_second\""), "{t}");
+    }
+
+    #[test]
+    fn tailscale_https_origin() {
+        let ok = |host, origin| welcome(host, origin, &[], Some("node.example")).is_ok();
+        assert!(ok("NODE.example", None));
+        assert!(ok("node.example:443", Some("https://node.example")));
+        assert!(!ok("node.example", Some("http://node.example")));
+        assert!(!ok("node.example:8080", None));
+        assert!(!ok("node.example", Some("https://unrelated.example")));
+        assert!(!ok("localhost", Some("https://node.example")));
+    }
+
+    #[test]
+    fn only_this_pc_and_trusted_names() {
+        let mine = ["llm.lan".to_string()];
+        let ok = |h: &str, o: Option<&str>| welcome(h, o, &mine, None).is_ok();
+        for h in ["127.0.0.1:8083", "localhost", "LOCALHOST:8083", "[::1]:8083", "192.168.1.5:8080", "[fe80::1]:8080", "llm.lan:8080"] { assert!(ok(h, None), "{h}"); }
+        for h in ["", "evil.example:8083", "127.0.0.1.evil.example", "localhost.evil.example", "1.2.3", "[evil]", "x.llm.lan"] { assert!(!ok(h, None), "{h}"); }
+        for o in ["http://localhost:3000", "http://127.0.0.1", "https://llm.lan"] { assert!(ok("127.0.0.1:8083", Some(o)), "{o}"); }
+        for o in ["https://evil.example", "null", "http://192.168.1.5:8080", "http://6.6.6.6"] { assert!(!ok("127.0.0.1:8083", Some(o)), "{o}"); }
+        assert!(welcome("llm.lan", None, &[], None).is_err());
     }
 }

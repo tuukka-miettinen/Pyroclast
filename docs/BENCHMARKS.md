@@ -3,94 +3,119 @@
 Measured numbers only, each with the machine and settings it was measured with. A number without
 a run behind it does not go in this file or in the README.
 
+## Versions of Pyroclast
+
+Tokens per second, in brackets the change against the version before. One BetterBench `--quick` run per version and model
+(`tools/version_bench.py`); changes of a few percent are within the variation between runs.
+
+**NemoChonk 95B**
+
+| Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0.2.0** | 191.9 (+2%) | 4,011 (+16%) | 4,767 (+24%) | 4,791 (+25%) | 4,682 (+25%) | 173 ms |
+| 0.1.0 | 187.3 | 3,452 | 3,855 | 3,838 | 3,746 | 176 ms |
+
+**Qwen4 4-bit**
+
+| Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0.2.0** | 272.2 (0%) | 5,413 (−1%) | 6,733 (+4%) | 6,933 (+3%) | 6,790 (+2%) | 131 ms |
+| 0.1.0 | 271.1 | 5,463 | 6,474 | 6,743 | 6,664 | 131 ms |
+
+**Qwen4 8-bit**
+
+| Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0.2.0** | 186.0 (−1%) | 4,813 (−1%) | 6,088 (+4%) | 6,606 (+5%) | 6,390 (+2%) | 166 ms |
+| 0.1.0 | 186.9 | 4,859 | 5,863 | 6,288 | 6,268 | 168 ms |
+
 ## Qwen4 35B-A3B: side by side with Avalon on the same PC
 
 2026-12-21, BetterBench v26.12.2.2 `--quick`, one engine after the other on the RX 7900 XTX / Ryzen 9 9950X3D PC, same model files,
-context 524,288. [Settings, caveats and raw results](bench-results/2026-12-21-betterbench-qwen4-4bit-8bit/README.md).
+context 524,288. Pyroclast is version 0.2.0 ([runs](bench-results/v0.2.0/README.md)). [Settings, caveats and raw results](bench-results/2026-12-21-betterbench-qwen4-4bit-8bit/README.md).
 
 4-bit (UD-Q4_K_XL). Writing, tokens per second (median of 5 passes):
 
 | Task | Pyroclast | Avalon | Pyroclast against<br>Avalon |
 | --- | ---: | ---: | ---: |
-| Math | 320.4 | 177.4 | 1.81x |
-| File edit | 306.5 | 162.1 | 1.89x |
-| JSON | 300.7 | 173.8 | 1.73x |
-| Reasoning | 284.0 | 139.6 | 2.03x |
-| Summary | 278.6 | 165.9 | 1.68x |
-| Code | 257.9 | 164.7 | 1.57x |
-| Chat | 223.4 | 133.4 | 1.67x |
-| Prose | 221.9 | 137.5 | 1.61x |
-| **Weighted average** | **271.1** | **156.8** | **1.73x** |
+| Math | 301.3 | 177.4 | 1.70x |
+| JSON | 299.7 | 173.8 | 1.72x |
+| Summary | 287.1 | 165.9 | 1.73x |
+| File edit | 283.6 | 162.1 | 1.75x |
+| Reasoning | 278.0 | 139.6 | 1.99x |
+| Code | 273.0 | 164.7 | 1.66x |
+| Chat | 244.7 | 133.4 | 1.83x |
+| Prose | 217.8 | 137.5 | 1.58x |
+| **Weighted average** | **272.2** | **156.8** | **1.74x** |
 
 Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, cold cache):
 
 | Prompt | Pyroclast | Avalon | Pyroclast against<br>Avalon |
 | --- | ---: | ---: | ---: |
-| 2K tokens | 5,463 | 1,598 | 3.42x |
-| 8K tokens | 6,474 | 4,693 | 1.38x |
-| 16K tokens | 6,743 | 4,388 | 1.54x |
-| 32K tokens | 6,664 | 5,271 | 1.26x |
+| 2K tokens | 5,413 | 1,598 | 3.39x |
+| 8K tokens | 6,733 | 4,693 | 1.43x |
+| 16K tokens | 6,933 | 4,388 | 1.58x |
+| 32K tokens | 6,790 | 5,271 | 1.29x |
 
 8-bit (UD-Q8_K_XL). Writing:
 
 | Task | Pyroclast | Avalon | Pyroclast against<br>Avalon |
 | --- | ---: | ---: | ---: |
-| Summary | 211.3 | 119.9 | 1.76x |
-| Math | 209.7 | 136.6 | 1.54x |
-| File edit | 195.0 | 126.6 | 1.54x |
-| Code | 193.1 | 126.3 | 1.53x |
-| JSON | 184.0 | 129.2 | 1.42x |
-| Reasoning | 182.3 | 122.8 | 1.48x |
-| Chat | 166.5 | 106.2 | 1.57x |
-| Prose | 162.1 | 106.6 | 1.52x |
-| **Weighted average** | **186.9** | **122.5** | **1.53x** |
+| Summary | 211.0 | 119.9 | 1.76x |
+| Math | 209.8 | 136.6 | 1.54x |
+| File edit | 199.5 | 126.6 | 1.58x |
+| JSON | 192.7 | 129.2 | 1.49x |
+| Code | 190.8 | 126.3 | 1.51x |
+| Reasoning | 173.1 | 122.8 | 1.41x |
+| Chat | 162.5 | 106.2 | 1.53x |
+| Prose | 160.9 | 106.6 | 1.51x |
+| **Weighted average** | **186.0** | **122.5** | **1.52x** |
 
 Reading:
 
 | Prompt | Pyroclast | Avalon | Pyroclast against<br>Avalon |
 | --- | ---: | ---: | ---: |
-| 2K tokens | 4,859 | 956 | 5.08x |
-| 8K tokens | 5,863 | 3,174 | 1.85x |
-| 16K tokens | 6,288 | 5,787 | 1.09x |
-| 32K tokens | 6,268 | 6,354 | 0.99x |
+| 2K tokens | 4,813 | 956 | 5.03x |
+| 8K tokens | 6,088 | 3,174 | 1.92x |
+| 16K tokens | 6,606 | 5,787 | 1.14x |
+| 32K tokens | 6,390 | 6,354 | 1.01x |
 
 [The run before that](bench-results/2026-12-21-betterbench-qwen4/README.md), 8-bit only, with an older version: writing 172.0 tok/s, reading 4,435 to 5,680 tok/s.
-
-Everything below was measured with NemoChonk.
 
 ## NemoChonk Nano 95B: side by side with Avalon-TP on the same PC
 
 2026-12-20, BetterBench v26.12.2.2 `--quick`, both engines one after the other on the RX 7900 XTX / Ryzen 9 9950X3D PC, same model file,
-context 262,144, low reasoning effort. Pyroclast wrote about 1.7 times as fast and read 2.1 to 4.4 times as fast.
-Pyroclast was measured again after its latest speedup, Avalon-TP the night before. The old Pyroclast, run once more that
-evening, came within 1% of its own weighted result from that night, so the two fit together.
+context 262,144, low reasoning effort. Pyroclast 0.2.0 ([runs](bench-results/v0.2.0/README.md)) wrote 1.74 times as fast and read 2.63 to 4.90 times
+as fast. It ran on 2026-12-21; Avalon-TP ran the day before, before the graphics card's power limit was lowered, which can only have helped it.
 [Old against new version](bench-results/2026-12-20-betterbench-faster/README.md) ·
 [Settings, caveats and raw results](bench-results/2026-12-20-betterbench-same-pc/README.md).
 
-Writing, tokens per second (median of 5 passes, for Pyroclast of 10):
+Writing, tokens per second (median of 5 passes):
 
 | Task | Pyroclast | Avalon-TP<br>DFlash2 drafts | Avalon-TP<br>MTP drafts | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| File edit | 222.7 | 125.1 | 113.3 | 1.78x |
-| Math | 209.3 | 126.7 | 115.7 | 1.65x |
-| JSON | 202.9 | 118.1 | 111.3 | 1.72x |
-| Code | 192.2 | 111.9 | 108.1 | 1.72x |
-| Summary | 184.6 | 116.6 | 112.4 | 1.58x |
+| File edit | 216.4 | 125.1 | 113.3 | 1.73x |
+| Math | 210.8 | 126.7 | 115.7 | 1.66x |
+| JSON | 209.2 | 118.1 | 111.3 | 1.77x |
+| Code | 196.8 | 111.9 | 108.1 | 1.76x |
+| Summary | 181.8 | 116.6 | 112.4 | 1.56x |
 | Reasoning | 180.7 | 94.6 | 104.5 | 1.73x |
-| Prose | 159.9 | 104.2 | 98.9 | 1.53x |
-| Chat | 153.9 | 82.8 | 85.3 | 1.80x |
-| **Weighted average** | **189.0** | **110.0** | **107.4** | **1.72x** |
+| Prose | 170.5 | 104.2 | 98.9 | 1.64x |
+| Chat | 161.3 | 82.8 | 85.3 | 1.89x |
+| **Weighted average** | **191.9** | **110.0** | **107.4** | **1.74x** |
 
-Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, for Pyroclast of 16, cold cache):
+Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, cold cache):
 
 | Prompt | Pyroclast | Avalon-TP<br>blocks of 16,384 | Avalon-TP<br>blocks of 4,096 | Pyroclast against<br>the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| 2K tokens | 3,585 | 721 | 818 | 4.38x |
-| 8K tokens | 3,911 | 1,477 | 1,176 | 2.65x |
-| 16K tokens | 3,912 | 1,814 | 1,330 | 2.16x |
-| 32K tokens | 3,825 | 1,783 | 1,311 | 2.15x |
+| 2K tokens | 4,011 | 721 | 818 | 4.90x |
+| 8K tokens | 4,767 | 1,477 | 1,176 | 3.23x |
+| 16K tokens | 4,791 | 1,814 | 1,330 | 2.64x |
+| 32K tokens | 4,682 | 1,783 | 1,311 | 2.63x |
 
-## Latest run: 2026-12-20, after the speedup
+Everything below was measured with NemoChonk, before version 0.2.0.
+
+## Own benchmark: 2026-12-20, after the first speedup
 
 [Full run](bench-results/2026-12-20-pyroclast-xtx-193756/README.md) ·
 [results.json](bench-results/2026-12-20-pyroclast-xtx-193756/results.json) ·

@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast through `262af31602a8694b0a1a732da56b16bec6d52d4c`.
+This fork includes AlienTekOrigin/Pyroclast through `b456f28b4a3d9f6b56303db7415f22fa3cd9638d`.
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -58,7 +58,14 @@ tailscale serve --bg 8083
 
 Use the HTTPS base URL reported by Pyroclast in your OpenAI-compatible client.
 Tailscale Serve restricts access to the tailnet. For a different trusted HTTPS
-reverse proxy, use `--allow-host HOST` with its exact hostname.
+reverse proxy, use `--allow-host HOST` with its exact hostname. An explicit
+`--allow-host` takes precedence over the discovered name. The separate
+upstream `--hosts NAME,NAME` option trusts the listed names in both Host
+and Origin, independent of the port. Tailscale Serve does not require
+`--hosts`.
+
+While the model loads, `/health` returns HTTP 503 with the engine, version
+and model name. Wait for HTTP 200 and `"status":"ok"` before sending work.
 
 The existing model location convention is retained: `../models/` beside this repo.
 `python3 tools/download_models.py` downloads the supported MXFP4_MOE model, MTP head,

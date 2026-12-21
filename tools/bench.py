@@ -90,8 +90,13 @@ class Client:
         self.base = base.rstrip("/")
 
     def get(self, path):
-        with urllib.request.urlopen(self.base + path, timeout=30) as r:
-            return json.load(r)
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 503:  # still loading; the answer says so
+                return json.load(e)
+            raise
 
     def stream(self, body):
         """One streamed chat completion. Returns timings/usage plus client-measured TTFT and total."""
