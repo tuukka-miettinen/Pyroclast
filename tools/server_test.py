@@ -33,8 +33,9 @@ T = [{"type": "function", "function": {"name": "get_weather", "description": "Cu
 
 # what the plugin and the launchers look at
 h, h2 = get("/health"), get("/health", 8082)
-check("health on both ports", h["status"] == "ok" and h2["arch"] == "nemochonk" and h["shim"] == "nemochonk-tools", f"context {h['max_ctx']}, {h['vram_experts']} experts in VRAM")
-check("models", get("/v1/models")["data"][0]["id"].startswith("NemoChonk"))
+arch = h2["arch"]  # the test runs against either model
+check("health on both ports", h["status"] == "ok" and arch in ("nemochonk", "qwen4") and h["arch"] == arch and h["shim"] == arch + "-tools", f"{arch}, context {h['max_ctx']}, {h['vram_experts']} experts in VRAM")
+check("models", get("/v1/models")["data"][0]["id"].startswith({"nemochonk": "NemoChonk", "qwen4": "Qwen4"}[arch]) and get("/v1/models")["data"][0]["id"] == h["model"], h["model"])
 
 # answers
 c, r = post({"messages": [u("What is 17 * 23? Answer with the number only.")], "temperature": 0, "reasoning_effort": "none"})
@@ -65,10 +66,16 @@ n1 = stream({"messages": [rules, u("Say hi.")], "max_tokens": 30}); stream({"mes
 check("a new chat does not read the same instructions again", unread(n1) > 2000 and unread(n2) < 40, f"read {unread(n1)}, then {unread(n2)} tokens")
 s = stream({"messages": [u("Write a Python file fizz.py with a fizzbuzz function, 3 unit tests, and a docstring containing \"quotes\" and a backslash \\.")], "tools": T, "temperature": 0.7, "seed": 1})
 a = json.loads(s["calls"][0]["function"]["arguments"]) if s["calls"] else {}
+why = ""
 try: compile(a.get("content", "("), "fizz", "exec"); good = True
-except SyntaxError as e: good = False
-check("a whole file as tool argument is valid Python", good, f"{len(a.get('content', ''))} characters")
-c, r = post({"messages": [u("Hello there!")], "tools": T, "tool_choice": {"type": "function", "function": {"name": "get_weather"}}, "max_tokens": 60, "temperature": 0})
+except SyntaxError as e:
+    good = False
+    lines = a.get("content", "").splitlines()
+    why = f"; line {e.lineno}: {e.msg}: {lines[e.lineno - 1] if e.lineno and e.lineno <= len(lines) else ''!r}"
+    open("server_test_fizz.py", "w", encoding="utf8").write(a.get("content", ""))
+check("a whole file as tool argument is valid Python", good, f"{len(a.get('content', ''))} characters{why}")
+# not asked for, but with a city to use: with none, the argument is a near tie that the smallest rounding difference flips
+c, r = post({"messages": [u("Hello there! I fly to Paris tomorrow.")], "tools": T, "tool_choice": {"type": "function", "function": {"name": "get_weather"}}, "max_tokens": 60, "temperature": 0})
 check("forced tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather" and r["choices"][0]["finish_reason"] == "tool_calls")
 c, r = post({"messages": [u("Weather in Rome?")], "tools": T, "tool_choice": "required", "temperature": 0})
 check("required tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather")
@@ -151,7 +158,7 @@ t = leave({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i
 check("client leaves while a long prompt is read", t < 12, f"free after {t:.1f} s")
 s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range(5000)) + "\nWhat is the value in line 4321? And in line 77?")], "temperature": 0})
 check("the cancelled prompt sent again is read correctly", all(str(i * 7919 % 10007) in s["text"] for i in (4321, 77)), f"{s['usage']['prompt_tokens_details']['cached_tokens']} of {s['usage']['prompt_tokens']} tokens reused; " + s["text"][:90].replace("\n", " "))
-s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range(430)) + "\nIgnore the lines. Count from 1 to 250, separated by single spaces, nothing else.")], "temperature": 0, "reasoning_effort": "none"})
+s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range(430 if arch == "nemochonk" else 280)) + "\nIgnore the lines. Count from 1 to 250, separated by single spaces, nothing else.")], "temperature": 0, "reasoning_effort": "none"})
 n0, n1 = s["usage"]["prompt_tokens"], s["usage"]["total_tokens"]
 check("context grows while writing", s["text"].split() == [str(i) for i in range(1, 251)] and n0 < 4096 < n1, f"{n0} to {n1} tokens")
 

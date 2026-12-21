@@ -1,5 +1,5 @@
-// OpenAI chat messages -> NemoChonk's prompt, and the model's answer -> text, reasoning and tool calls.
-// The layout follows Mistral's full chat template for this model (the one inside the GGUF file has no tools).
+// OpenAI chat messages -> NemoChonk's prompt, and either model's answer -> text, reasoning and tool calls. Qwen4's prompt is in
+// qwen4/chat.rs. The layout follows Mistral's full chat template for this model (the one inside the GGUF file has no tools).
 use crate::json::J;
 use crate::picture::Picture;
 use crate::tok::{self, Tokenizer};
@@ -10,7 +10,9 @@ use std::sync::Arc;
 pub enum Start { Text, ToolName, ToolArgs(String) }
 pub struct Prompt { pub ids: Vec<u32>, pub start: Start, pub tools: Vec<String>, /// tokens before the first user message
     pub base: usize, /// where each picture starts
-    pub pictures: Vec<(usize, Arc<Picture>)> }
+    pub pictures: Vec<(usize, Arc<Picture>)>, /// what of the answer stands at the end of the prompt already and belongs to it when it is sent back
+    pub begun: Vec<u32>, /// Qwen4: what the tools take, by name
+    pub schemas: Vec<(String, J)> }
 /// Opens the picture behind a data: URL.
 pub type Look<'a> = &'a dyn Fn(&str) -> Result<Arc<Picture>, String>;
 
@@ -20,6 +22,7 @@ pub type Look<'a> = &'a dyn Fn(&str) -> Result<Arc<Picture>, String>;
 #[derive(Default)]
 pub struct Memory { known: std::collections::HashMap<String, Vec<u32>>, order: std::collections::VecDeque<String> }
 impl Memory {
+    pub fn get(&self, key: &str) -> Option<&Vec<u32>> { self.known.get(key) }
     pub fn add(&mut self, key: String, ids: Vec<u32>) {
         if self.known.insert(key.clone(), ids).is_none() { self.order.push_back(key); }
         while self.order.len() > 1000 { let k = self.order.pop_front().unwrap(); self.known.remove(&k); }
@@ -31,7 +34,7 @@ pub fn meaning<'a>(think: &str, text: &str, calls: impl Iterator<Item = (&'a str
     for (name, args) in calls { k += &format!("\u{1}{name}\u{2}{}", J::parse(&args).map_or(args, |j| j.sorted().python())); }
     k
 }
-fn meaning_of(m: &J) -> Option<String> {
+pub fn meaning_of(m: &J) -> Option<String> {
     let text = match m.get("content") { None => String::new(), Some(J::Str(s)) => s.clone(), Some(J::Arr(p)) if p.len() == 1 && p[0].get("type").and_then(|t| t.str()) == Some("text") => p[0].get("text")?.str()?.into(), _ => return None };
     let calls: Vec<(&str, String)> = m.get("tool_calls").map_or(&[][..], |c| c.arr()).iter().map(|c| {
         let f = c.get("function").unwrap_or(c);
@@ -41,17 +44,17 @@ fn meaning_of(m: &J) -> Option<String> {
 }
 
 
-struct Out<'a> { tk: &'a Tokenizer, ids: Vec<u32>, buf: String, look: Option<Look<'a>>, pictures: Vec<(usize, Arc<Picture>)> }
+pub struct Out<'a> { pub tk: &'a Tokenizer, pub ids: Vec<u32>, pub buf: String, pub look: Option<Look<'a>>, pub pictures: Vec<(usize, Arc<Picture>)> }
 impl Out<'_> {
-    fn text(&mut self, s: &str) { self.buf.push_str(s); }
+    pub fn text(&mut self, s: &str) { self.buf.push_str(s); }
     /// Control tokens only come from here: the same letters inside a message stay ordinary text.
-    fn special(&mut self, id: u32) { self.flush(); self.ids.push(id); }
-    fn flush(&mut self) { if !self.buf.is_empty() { self.ids.extend(self.tk.encode(&self.buf)); self.buf.clear(); } }
+    pub fn special(&mut self, id: u32) { self.flush(); self.ids.push(id); }
+    pub fn flush(&mut self) { if !self.buf.is_empty() { self.ids.extend(self.tk.encode(&self.buf)); self.buf.clear(); } }
 }
 
-const PICTURE: &str = "[A picture was attached here, but the picture reader is not installed.]";
+pub const PICTURE: &str = "[A picture was attached here, but the picture reader is not installed.]";
 /// The data of a picture part in the spellings clients use: image_url as a text or with a url inside, image, source.data.
-fn url(p: &J) -> Option<&str> {
+pub fn url(p: &J) -> Option<&str> {
     let u = |k: &str| p.get(k).and_then(|x| x.str().or_else(|| x.get("url")?.str()));
     u("image_url").or(u("image")).or(u("url")).or(p.get("source").and_then(|s| s.get("data")?.str()))
 }
@@ -97,11 +100,12 @@ fn content(m: &J, text: &mut bool, o: &mut Out) -> Result<(), String> {
     Ok(())
 }
 
-fn role(m: &J) -> &str {
+pub fn role(m: &J) -> &str {
     match m.get("role").and_then(|r| r.str()).unwrap_or("user") { "developer" => "system", "function" => "tool", r => r }
 }
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
+    if tk.family == tok::Family::Qwen { return crate::qwen4::chat::build(body, tk, memory, look); }
     let mut base = 0;
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
@@ -197,7 +201,38 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     } else if effort == "none" && role(msgs.last().unwrap()) != "assistant" { o.special(tok::THINK); o.special(tok::THINK_END); }
     o.flush();
     let tools = tools.iter().filter_map(|t| t.get("function")?.get("name")?.str().map(|s| s.to_string())).collect();
-    Ok(Prompt { ids: o.ids, start, tools, base, pictures: o.pictures })
+    Ok(Prompt { ids: o.ids, start, tools, base, pictures: o.pictures, begun: vec![], schemas: vec![] })
+}
+
+/// One question to Qwen4, up to where its thoughts begin.
+/// `picture` stands before the text; also returns where.
+pub fn qwen_chat(tk: &Tokenizer, system: Option<&str>, effort: &str, text: &str, picture: Option<&Picture>) -> Result<(Vec<u32>, usize), String> {
+    use tok::qwen::*;
+    if !matches!(effort, "xhigh" | "high" | "low" | "off") { return Err(format!("--effort {effort} is unknown: use xhigh, high, low or off")); }
+    let mut ids = vec![];
+    let turn = |ids: &mut Vec<u32>, s: &str| { ids.push(START); ids.extend(tk.encode(s)); ids.push(END); ids.extend(tk.encode("\n")); };
+    turn(&mut ids, &format!("system\nReasoning effort is set to {effort}."));
+    if let Some(s) = system { turn(&mut ids, &format!("system\n{s}")); }
+    let mut at = 0;
+    match picture {
+        None => turn(&mut ids, &format!("user\n{text}")),
+        Some(p) => {
+            ids.push(START);
+            ids.extend(tk.encode("user\n"));
+            ids.push(SEE);
+            at = ids.len();
+            ids.extend(p.ids());
+            ids.push(SEE_END);
+            ids.extend(tk.encode(text));
+            ids.push(END);
+            ids.extend(tk.encode("\n"));
+        }
+    }
+    ids.push(START);
+    ids.extend(tk.encode("assistant\n"));
+    ids.push(THINK);
+    if effort == "off" { ids.push(THINK_END); }
+    Ok((ids, at))
 }
 
 // ---------------------------------------------------------------- answers
@@ -205,16 +240,24 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
 pub enum Piece { Think(String), Text(String), Call { name: String, args: String } }
 
 #[derive(PartialEq, Clone, Copy, Debug)]
-enum Mode { Text, Think, Name, Id, Args }
+enum Mode { Text, Think, Name, Id, Args, /// a tool call of Qwen4, from tag to tag
+    Tags }
 
 /// Takes the model's tokens one by one and cuts them into pieces.
-pub struct Answer { mode: Mode, bytes: Vec<u8>, held: String, name: String, args: String, stops: Vec<String>, one_call: bool, tools: Vec<String>, pub calls: usize, /// the model ended the answer itself
+pub struct Answer { mode: Mode, bytes: Vec<u8>, held: String, name: String, args: String, stops: Vec<String>, one_call: bool, tools: Vec<String>, pub calls: usize, /// for Qwen4's answers: what the tools take
+    qwen: Option<Vec<(String, J)>>, /// nothing but white space since the thoughts or the last call
+    fresh: bool, /// the model ended the answer itself
     pub ended: bool }
 
 impl Answer {
     pub fn new(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>) -> Answer {
         let (mode, name) = match start { Start::Text => (Mode::Text, String::new()), Start::ToolName => (Mode::Name, String::new()), Start::ToolArgs(n) => (Mode::Args, n.clone()) };
-        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, ended: false }
+        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, qwen: None, fresh: false, ended: false }
+    }
+    /// An answer of Qwen4. `think`: it begins in the middle of a thought.
+    pub fn qwen(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, think: bool) -> Answer {
+        let mode = if think { Mode::Think } else if *start == Start::Text { Mode::Text } else { Mode::Tags };
+        Answer { mode, args: crate::qwen4::chat::begin(start), name: String::new(), qwen: Some(schemas), fresh: true, ..Answer::new(&Start::Text, stops, one_call, tools) }
     }
     /// Returns false when the answer is over.
     pub fn token(&mut self, id: u32, raw: &[u8], special: bool, out: &mut Vec<Piece>) -> bool {
@@ -227,6 +270,22 @@ impl Answer {
             return self.add(&s, out);
         }
         if !self.rest(out) { return false; }
+        if self.qwen.is_some() {
+            use tok::qwen::*;
+            match id {
+                END | END_OF_TEXT | START => { self.end_call(out, true); self.ended = id == END; return false; }
+                THINK => self.mode = Mode::Think,
+                THINK_END => (self.mode, self.fresh) = (Mode::Text, true),
+                CALL => {
+                    self.end_call(out, true);
+                    if self.one_call && self.calls > 0 { return false; }
+                    self.mode = Mode::Tags;
+                }
+                CALL_END => { self.end_call(out, true); self.fresh = true; }
+                _ => {}
+            }
+            return true;
+        }
         match id {
             tok::EOS | tok::BOS | tok::INST => { self.end_call(out, true); self.ended = id == tok::EOS; return false; }
             tok::THINK => self.mode = Mode::Think,
@@ -247,9 +306,12 @@ impl Answer {
         match self.mode {
             Mode::Think => out.push(Piece::Think(s.into())),
             Mode::Name => self.name.push_str(s),
-            Mode::Args => self.args.push_str(s),
+            Mode::Args | Mode::Tags => self.args.push_str(s),
             Mode::Id => {}
             Mode::Text => {
+                let s = if self.fresh { s.trim_start() } else { s };
+                if s.is_empty() { return true; }
+                self.fresh = false;
                 self.held.push_str(s);
                 if let Some(at) = self.stops.iter().filter_map(|x| self.held.find(x.as_str())).min() {
                     self.held.truncate(at);
@@ -272,6 +334,12 @@ impl Answer {
     }
     /// Hands out the tool call being written. `whole`: the model ended it itself.
     fn end_call(&mut self, out: &mut Vec<Piece>, whole: bool) {
+        if self.mode == Mode::Tags {
+            self.mode = Mode::Text;
+            let raw = std::mem::take(&mut self.args);
+            if let Some((name, args)) = crate::qwen4::chat::call(&raw, self.qwen.as_deref().unwrap_or(&[]), whole) { self.calls += 1; out.push(Piece::Call { name, args }); }
+            return;
+        }
         if !matches!(self.mode, Mode::Name | Mode::Id | Mode::Args) { return; }
         let (name, args) = (std::mem::take(&mut self.name), std::mem::take(&mut self.args));
         let had_args = self.mode == Mode::Args;
@@ -328,6 +396,19 @@ mod tests {
         assert!(!go);
         assert_eq!(p, vec![Piece::Think("hm".into()), Piece::Text("Ok.".into()), Piece::Call { name: "read".into(), args: "{\"a\": 1}".into() }, Piece::Call { name: "ls".into(), args: "{}".into() }]);
         assert_eq!(a.calls, 2);
+    }
+    #[test] fn qwen_answers() {
+        use tok::qwen::*;
+        let schemas = vec![("ls".to_string(), J::parse(r#"{"properties": {"n": {"type": "integer"}}}"#).unwrap())];
+        let mut a = Answer::qwen(&Start::Text, vec![], false, vec!["ls".into()], schemas.clone(), true);
+        let mut p = vec![];
+        for (id, b) in [(T, &b"hm"[..]), (THINK_END, b""), (T, b"\n\n"), (T, b" Ok."), (CALL, b""), (T, b"\n<function=l"), (T, b"s>\n<parameter=n>\n3\n</parameter>\n</function>\n"), (CALL_END, b""), (T, b"\n"), (CALL, b""), (T, b"\n<function=ls>\n</function>\n"), (CALL_END, b"")] { assert!(a.token(id, b, id >= END_OF_TEXT, &mut p)); }
+        assert!(!a.token(END, b"", true, &mut p) && a.ended);
+        assert_eq!(p, vec![Piece::Think("hm".into()), Piece::Text("Ok.".into()), Piece::Call { name: "ls".into(), args: "{\"n\": 3}".into() }, Piece::Call { name: "ls".into(), args: "{}".into() }]);
+        let mut a = Answer::qwen(&Start::ToolName, vec![], false, vec!["ls".into()], schemas, false);
+        let mut p = vec![];
+        a.token(T, b"\n<function=ls>\n</function>\n", false, &mut p); a.token(CALL_END, b"", true, &mut p);
+        assert_eq!(p, vec![Piece::Call { name: "ls".into(), args: "{}".into() }]);
     }
     #[test] fn split_characters() {
         let mut a = Answer::new(&Start::Text, vec![], false, vec![]);

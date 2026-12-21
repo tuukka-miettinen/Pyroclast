@@ -1,7 +1,8 @@
 // Answers that must be JSON: a JSON schema becomes a grammar over bytes, the grammar a state machine that is built while it is
 // used, and the machine says which tokens may come next. A schema keyword this cannot enforce is an error, never ignored.
 use crate::json::{q, J};
-use crate::tok::{self, Tokenizer};
+use crate::tok::Tokenizer;
+#[cfg(test)] use crate::tok;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -709,7 +710,7 @@ impl Machine {
 pub struct Words { list: Vec<(u32, u32)>, tk: Arc<Tokenizer> }
 impl Words {
     pub fn new(tk: Arc<Tokenizer>) -> Words {
-        let mut v: Vec<u32> = (0..crate::model::VOCAB as u32).filter(|&i| !tk.is_special(i) && !tk.bytes(i).is_empty()).collect();
+        let mut v: Vec<u32> = (0..tk.len() as u32).filter(|&i| !tk.is_special(i) && !tk.bytes(i).is_empty()).collect();
         v.sort_unstable_by(|&a, &b| tk.bytes(a).cmp(tk.bytes(b)));
         let list = (0..v.len()).map(|i| (v[i], if i == 0 { 0 } else { tk.bytes(v[i]).iter().zip(tk.bytes(v[i - 1])).take_while(|(a, b)| a == b).count() as u32 })).collect();
         Words { list, tk }
@@ -728,27 +729,28 @@ impl Rules {
         let m = machine(schema)?;
         Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, redrawn: 0 })
     }
+    /// The answer begins in the middle of a thought.
+    pub fn thinking(mut self) -> Rules { self.phase = Phase::Thinking; self }
     pub fn allows(&mut self, id: u32) -> bool {
+        let c = self.words.tk.c;
         match self.phase {
             Phase::Call => true,
-            Phase::Thinking => id == tok::THINK_END || !self.words.tk.is_special(id),
-            _ if self.words.tk.is_special(id) => match id {
-                tok::THINK => self.phase == Phase::Open,
-                tok::CALLS => self.tools && self.at == self.m.start,
-                tok::EOS => self.m.states[self.at as usize].end,
-                _ => false,
-            },
+            Phase::Thinking => id == c.think_end || !self.words.tk.is_special(id),
+            _ if self.words.tk.is_special(id) => if id == c.think { self.phase == Phase::Open }
+                else if id == c.calls { self.tools && self.at == self.m.start }
+                else if id == c.eos { self.m.states[self.at as usize].end } else { false },
             _ => { let w = self.words.clone(); let b = w.tk.bytes(id); !b.is_empty() && self.m.run(self.at, b) != DEAD }
         }
     }
     /// Takes in a token that is allowed.
     pub fn take(&mut self, id: u32) {
+        let c = self.words.tk.c;
         match (self.phase, id) {
             (Phase::Call, _) => {}
-            (Phase::Open, tok::THINK) => self.phase = Phase::Thinking,
-            (Phase::Thinking, _) => if id == tok::THINK_END { self.phase = Phase::Json; },
-            (_, tok::CALLS) => self.phase = Phase::Call,
-            (_, tok::EOS) => {}
+            (Phase::Open, _) if id == c.think => self.phase = Phase::Thinking,
+            (Phase::Thinking, _) => if id == c.think_end { self.phase = Phase::Json; },
+            _ if id == c.calls => self.phase = Phase::Call,
+            _ if id == c.eos => {}
             _ => {
                 self.phase = Phase::Json;
                 let w = self.words.clone();
@@ -761,7 +763,8 @@ impl Rules {
     pub fn mask(&mut self, logits: &mut [f32]) {
         self.redrawn += 1;
         let mut ok = vec![false; logits.len()];
-        for id in 0..self.words.tk.specials() { ok[id as usize] = self.allows(id); }
+        let usual = self.words.tk.usual();
+        for id in (0..usual.start).chain(usual.end..self.words.tk.len() as u32) { ok[id as usize] = self.allows(id); }
         let w = self.words.clone();
         if self.phase == Phase::Call || self.phase == Phase::Thinking { for x in &w.list { ok[x.0 as usize] = true; } }
         else {
@@ -916,7 +919,7 @@ mod tests {
             let ids = [vec![tok::THINK], tk.encode("Well, \"no\" JSON } here."), vec![tok::THINK_END], tk.encode(text), vec![tok::EOS]].concat();
             let mut worst = 0f64;
             for (i, &id) in ids.iter().enumerate() {
-                let mut l = vec![0f32; crate::model::VOCAB];
+                let mut l = vec![0f32; tk.len()];
                 let t = std::time::Instant::now();
                 r.mask(&mut l);
                 worst = worst.max(t.elapsed().as_secs_f64() * 1e3);

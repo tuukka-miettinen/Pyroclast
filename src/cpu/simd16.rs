@@ -15,6 +15,8 @@ binary!(v_add_ps, _mm256_add_ps);
 binary!(v_sub_ps, _mm256_sub_ps);
 binary!(v_mul_ps, _mm256_mul_ps);
 binary!(v_div_ps, _mm256_div_ps);
+binary!(v_min_ps, _mm256_min_ps);
+binary!(v_max_ps, _mm256_max_ps);
 
 #[inline(always)]
 pub unsafe fn v_setzero_ps() -> F32x16 { [_mm256_setzero_ps(); 2] }
@@ -37,6 +39,10 @@ pub unsafe fn v_fnmadd_ps(a: F32x16, b: F32x16, c: F32x16) -> F32x16 {
     [_mm256_fnmadd_ps(a[0], b[0], c[0]), _mm256_fnmadd_ps(a[1], b[1], c[1])]
 }
 #[inline(always)]
+pub unsafe fn v_fmsub_ps(a: F32x16, b: F32x16, c: F32x16) -> F32x16 {
+    [_mm256_fmsub_ps(a[0], b[0], c[0]), _mm256_fmsub_ps(a[1], b[1], c[1])]
+}
+#[inline(always)]
 pub unsafe fn v_roundscale_ps<const MODE: i32>(a: F32x16) -> F32x16 {
     // The kernels only request nearest-even integer rounding (no exponent scaling).
     assert!(MODE == 0);
@@ -44,14 +50,13 @@ pub unsafe fn v_roundscale_ps<const MODE: i32>(a: F32x16) -> F32x16 {
 }
 #[inline(always)]
 pub unsafe fn v_scalef_ps(a: F32x16, n: F32x16) -> F32x16 {
-    // The activation only scales 1.0 by an already integral exponent. Splitting
-    // the exponent preserves subnormal powers of two without AVX-512 scalef.
+    // Both activations scale values near one by an integral exponent. Apply
+    // the smaller factor first, so subnormal results round only at the end.
     std::array::from_fn(|i| {
-        debug_assert_eq!(_mm256_movemask_ps(_mm256_cmp_ps::<_CMP_EQ_OQ>(a[i], _mm256_set1_ps(1.0))), 255);
         let e = _mm256_min_ps(_mm256_max_ps(n[i], _mm256_set1_ps(-252.0)), _mm256_set1_ps(254.0));
         let e1 = _mm256_min_ps(_mm256_max_ps(e, _mm256_set1_ps(-126.0)), _mm256_set1_ps(127.0));
         let pow2 = |v| _mm256_castsi256_ps(_mm256_slli_epi32::<23>(_mm256_add_epi32(_mm256_cvttps_epi32(v), _mm256_set1_epi32(127))));
-        _mm256_mul_ps(pow2(e1), pow2(_mm256_sub_ps(e, e1)))
+        _mm256_mul_ps(_mm256_mul_ps(a[i], pow2(_mm256_sub_ps(e, e1))), pow2(e1))
     })
 }
 #[inline(always)]
@@ -65,6 +70,15 @@ pub unsafe fn v_maskz_mul_ps(mask: F32x16, a: F32x16, b: F32x16) -> F32x16 {
 #[inline(always)]
 pub unsafe fn v_cvtepu8_epi32(a: __m128i) -> I32x16 {
     [_mm256_cvtepu8_epi32(a), _mm256_cvtepu8_epi32(_mm_srli_si128::<8>(a))]
+}
+#[inline(always)]
+pub unsafe fn v_signed_bytes_ps(a: __m128i) -> F32x16 {
+    [_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(a)), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128::<8>(a)))]
+}
+#[inline(always)]
+pub unsafe fn v_unsigned_bytes_ps(a: __m128i) -> F32x16 {
+    let v = v_cvtepu8_epi32(a);
+    [_mm256_cvtepi32_ps(v[0]), _mm256_cvtepi32_ps(v[1])]
 }
 #[inline(always)]
 pub unsafe fn v_srli_epi32<const N: i32>(a: I32x16) -> I32x16 { [_mm256_srli_epi32::<N>(a[0]), _mm256_srli_epi32::<N>(a[1])] }

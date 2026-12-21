@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-Upstream: AlienTekOrigin/Pyroclast, merged through `079e376b6aac28531e8819086093f0da755f1164`.
+Upstream: AlienTekOrigin/Pyroclast, merged through `374f1b9b0cff947c714a9c6961e8d7e26a6e791b`.
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -66,6 +66,12 @@ and vision projector from pinned Hugging Face revisions, checks sizes and SHA-25
 and writes `../models/pyroclast-manifest.json`. Downloads are resumable; aria2 is used
 when installed, otherwise curl. Model and engine licenses remain the upstream ones.
 
+The upstream Qwen4 variants use the model layout described in the README. Place
+Unsloth's supported GGUF files in the `../models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/`
+or `UD-Q8_K_XL/` subdirectory. Select them with `--model qwen4-4bit` or
+`--model qwen4` on the Linux launcher. The download helper above installs
+NemoChonk's files.
+
 `python3 tools/bootstrap-linux.py` reproduces the user-local Ubuntu dependency
 extraction using the current apt indexes. Other Linux distributions can install
 their equivalent ROCm/LLVM and GdkPixbuf packages normally. Build overrides are
@@ -77,8 +83,9 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
 - Binary baseline: x86-64-v3 (AVX2, FMA, F16C). CPU dispatch chooses the original
   AVX-512 kernels only if the CPU supports them; `PYROCLAST_CPU=avx2` forces AVX2.
 - The AVX2 implementation represents each original 16-lane vector as two 8-lane
-  vectors. It retains MXFP4 dequantization, FP32 accumulation, fused operations,
-  activation polynomial, and reduction tree. No experts or layers are skipped.
+  vectors. NemoChonk keeps the MXFP4 implementation. Qwen4's Q8_0 and K-format
+  experts share their arithmetic across both CPU backends, including FP32
+  accumulation, fused operations, activation polynomials, and reduction trees.
 - HIP is loaded with `dlopen` on Linux. The build compiles all ten upstream Radeon targets, and runtime selects the detected chip. Only gfx1100 has been tested on hardware in the Linux fork.
 - Linux waits for an event's previous recording before re-recording it, and for a
   streaming stage's consumer before recycling its ready event. The original shared
@@ -149,7 +156,7 @@ The processes' VRAM and pinned RAM were reclaimed after exit. Long-duration
 stability beyond these tests has not been characterized. Windows and the retained
 AVX-512 path have not been retested on Windows hardware in this session.
 
-## Upstream merge validation
+## December 20 upstream merge validation
 
 All upstream commits through `079e376` are merged. The AVX2 backend uses the same packed second-layer layout as the upstream AVX-512 and GPU implementations. It skips exactly zero activations and accumulates in FP32. The windowed staging ring preserves the Linux event synchronization fix.
 
@@ -162,3 +169,25 @@ The full release build for ten GPU targets, 34 unit tests, GPU probe, 38 API che
 | prompt-16k | 1436.7 | 1500.8 | 70.5 | 78.0 |
 
 Raw runs and settings: [summary](docs/bench-results/linux-merge/summary.json).
+
+## December 21 upstream merge validation
+
+Upstream `374f1b9` adds Qwen4 35B-A3B (UD-Q4_K_XL and UD-Q8_K_XL).
+The Linux build compiles 40 GPU code objects across the ten Radeon targets.
+On the test platform above, 43 default release tests and the NemoChonk vocabulary
+test passed. The hardware probe and Qwen4's synthetic `attn-test`, `low-test`,
+`choose-test`, `gdn-test` and `kq-test` passed, including comparisons of
+the AVX2 experts with the scalar reference for all K-format expert kinds.
+
+The NemoChonk end-to-end run used a 131,072-token context, 8 CPU workers and
+a 4 GiB VRAM reserve. The decoding check matched all 24 best tokens and the
+speculation check produced 200/200 identical tokens at each of the three
+temperatures. All 38 API checks and all 12 benchmark sanity checks passed.
+
+- [Hardware and synthetic Qwen4 test logs](docs/bench-results/linux-qwen4-merge/)
+- [NemoChonk validation run](docs/bench-results/linux-port/20261221-071656/validation.json)
+- [Standard NemoChonk benchmark](docs/bench-results/2026-12-21-pyroclast-xtx-072154/README.md)
+
+Full-model Qwen4 validation requires the corresponding Unsloth GGUF files,
+which were absent on this test host. The native AVX-512 path and the other GPU
+targets remain untested on hardware in the Linux merge.

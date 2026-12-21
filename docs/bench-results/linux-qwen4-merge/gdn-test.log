@@ -1,0 +1,4 @@
+37 tokens, token by token, FP32  : 0.030 + 0.077 ms; output off by 2.08e-4 (rounding to f16 alone: ~2.1e-4), state by 1.68e-7
+37 tokens, matrix units          : 0.055 + 0.066 ms; output off by 2.08e-4 (rounding to f16 alone: ~2.1e-4), state by 2.83e-7
+gdn-test: PASS
+Warning: Resource leak detected by SharedSignalPool, 77 Signals leaked.

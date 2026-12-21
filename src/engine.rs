@@ -5,111 +5,51 @@
 // Prefill: up to `chunk` tokens per layer pass on the matrix units; missing experts are split between PCIe and the CPU.
 //
 // VRAM arena:  [expert slots ->            <- KV blocks of 4096 positions]
-use crate::cpu::{self, Pool, SLOT};
+//
+// This file is compiled once per model (see src/nemochonk/mod.rs, src/qwen4/mod.rs), each time together with that model's
+// graph.rs, which brings the widths, the kernels and the order in which they run.
+use super::maths;
+use super::model::*;
+use crate::cpu::{self, Pool};
 use crate::grammar::Rules;
 use crate::hip::{self, Event, Ferry, Kernel, Module, Ptr, Stream};
-use crate::model::*;
-use crate::picture::{Eyes, Picture};
+use super::eyes::Eyes;
+use crate::picture::{Picture, Reader};
+use crate::run::{Options, Penalty, Sampling, Stats};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const KX: usize = 10;
-const L: usize = 768;
-const I: usize = 4096;
 const KV_POS: usize = 4096;
-const ABATCH: usize = 128; // prompt tokens per attention batch
 const ALL: usize = (MOE + 1) * EXPERTS; // the model's experts, then the draft head's
 const DRAFT_WORTH: f32 = 0.5; // a draft expert in VRAM only makes a guess better, a main one saves the CPU its work
-const SEEN: usize = 2048; // pairs the draft head attends to
-const SHORT: usize = 32768; // the draft head only proposes the most common tokens: the first rows of the output head
-const PCIE: f64 = 128.0;
-const KV_BLOCK: usize = 8 * KV_POS * 1280;
-const TOPN: usize = 2048;
-pub const VT: usize = 8; // most tokens in one decode pass: one real token and the guesses
-const DRAFTS: usize = 3; // guesses in a row from the draft head; text that was seen before may fill the whole pass
-const RING: usize = 9; // recurrent states: one before and one after every token of a pass; kernels know this number too
+const PCIE: f64 = 128.0 / 3342336.0; // microseconds per byte
 const AHEAD: u64 = 2;
-const CONV: usize = 16896 * 3 * 4;
-const SSM: usize = 24 * 64 * 128 * 4;
-const STATE: usize = 32 * (CONV + SSM);
 const SUB: usize = 2048; // prefill tokens per mixer pass
 const TASKS: usize = 16384; // routed (token, expert) pairs per prefill batch
 const STAGE: usize = 12; // experts per part of the PCIe staging area, which is a ring of parts
 const PARTS: usize = 2; // parts while writing; a prompt borrows more, see `ring_of`
-const MAX_PARTS: usize = 12;
 const FEWEST: usize = 64; // expert slots that always stay, the staging area included
 const CPU_TASKS: usize = 24576; // routed pairs the CPU may take per layer pass
 
-// ---------------------------------------------------------------- kernel arguments (same layout as engine.cpp)
-#[repr(C)] #[derive(Clone, Copy)] struct Gemv { w: Ptr, s: Ptr, x: Ptr, y: Ptr, rows: i32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Wide { st: Ptr, u1: Ptr, u2: Ptr, n1: Ptr, o1: Ptr, n2: Ptr, o2: Ptr, wr: [f32; 3], rt: [f32; 3], r1: [f32; 3], r2: [f32; 3], eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Embed { table: Ptr, ids: Ptr, st: Ptr }
-#[repr(C)] #[derive(Clone, Copy)] struct Router { gate: Ptr, dw: Ptr, ds: Ptr, x: Ptr, logits: Ptr, lat: Ptr }
-#[repr(C)] #[derive(Clone, Copy)] struct RouteA { logits: Ptr, bias: Ptr, lat: Ptr, table: Ptr, route: Ptr, mail: Ptr, seq: u32, batch: u32 }
+// ---------------------------------------------------------------- kernel arguments (same layout as in kernels/)
 #[repr(C)] #[derive(Clone, Copy)] struct Table { table: Ptr, n: u32, pad: u32, idx: [u32; 32], val: [i32; 32] }
-#[repr(C)] #[derive(Clone, Copy)] struct FfnA { sw: Ptr, ss: Ptr, sx: Ptr, sy: Ptr, arena: Ptr, route: Ptr, ex: Ptr, ey: Ptr }
-#[repr(C)] #[derive(Clone, Copy)] struct Merge { route: Ptr, part: Ptr, flag: Ptr, cpu: Ptr, norm: Ptr, out: Ptr, seq: u32, eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct GdpA { x: Ptr, conv: Ptr, a: Ptr, dt: Ptr, norm: Ptr, out: Ptr, st: [Ptr; RING], c: Ptr, s: Ptr, ring: i32, t: i32, eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Gemm { w: Ptr, s: Ptr, x: Ptr, y: Ptr, t: i32, k: i32, n: i32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Gate { gate: Ptr, x: Ptr, y: Ptr, t: i32 }
-#[repr(C)] #[derive(Clone, Copy)] struct PRoute { logits: Ptr, bias: Ptr, ids: Ptr, wts: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct Group { expert: Ptr, off: u32, cnt: u32 }
-#[repr(C)] #[derive(Clone, Copy)] struct ExpertA { groups: Ptr, tasks: Ptr, lat: Ptr, inter: Ptr, part: Ptr }
-#[repr(C)] #[derive(Clone, Copy)] struct PMerge { wts: Ptr, on_gpu: Ptr, part: Ptr, cpu: Ptr, norm: Ptr, out: Ptr, eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct PGdp { x: Ptr, c: Ptr, conv: Ptr, a: Ptr, dt: Ptr, norm: Ptr, conv_in: Ptr, conv_out: Ptr, ssm_in: Ptr, ssm_out: Ptr, o: Ptr, t: i32, eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct AttnA { x: Ptr, kv: Ptr, q: Ptr, iw: Ptr, nw: Ptr, nb: Ptr, y: Ptr, score: Ptr, list: Ptr, dots: Ptr, part: Ptr, layer: i32, pos: i32, t: i32, chunk: i32, stride: i32, eps: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Top { v: Ptr, hist: Ptr, meta: Ptr, cnt: Ptr, out: Ptr, stride: i32, n0: i32, inc: i32, level: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct SampleA { logits: Ptr, red: Ptr, list: Ptr, token: Ptr, out: Ptr, seq: u32, mode: i32, top_k: i32, inv_temp: f32, top_p: f32, min_p: f32, u: f32 }
 
-#[repr(C)] #[derive(Clone, Copy)] struct Norm { x: Ptr, u1: Ptr, u2: Ptr, n1: Ptr, o1: Ptr, n2: Ptr, o2: Ptr, xs: i32, os: i32, eps: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Adjust { logits: Ptr, list: Ptr, n: i32, rep: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct TokenA { token: Ptr, v: u32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Guess { logits: Ptr, red: Ptr, token: Ptr, host: Ptr, n: i32 }
 
-#[repr(C)] struct Mail { seq: AtomicU32, n_cold: u32, batch: u32, ids: [u32; KX], wts: [f32; KX], slots: [i32; KX], lat: [f32; L] }
+#[repr(C)] struct Mail { seq: AtomicU32, n_cold: u32, batch: u32, ids: [u32; KX], wts: [f32; KX], slots: [i32; KX], lat: [f32; XI] }
 #[repr(C)] struct Out { seq: AtomicU32, token: u32, overflow: u32, max_logit: f32 }
 
 macro_rules! kernels { ($($n:ident)*) => { #[derive(Clone, Copy)] struct Kernels { $($n: Kernel,)* } impl Kernels { fn new(m: &Module) -> Kernels { Kernels { $($n: m.get(stringify!($n)),)* } } } } }
-kernels! {
-    d_wide p_wide d_embed d_route d_table
-    d_merge d_gdp p_gemm p_gemm_act p_gate p_route p_expert1 p_expert2 p_merge p_conv p_gdp p_gdp_norm d_attn_prep p_attn_prep d_idx_norm
-    p_idx_norm p_idx_score a_dot a_soft a_val d_attn_sum p_attn_sum t_hist t_pick t_count t_emit v_put s_adjust s_max s_gum s_sum s_pick d_token
-    d_copy d_flag m_norm m_sum m_pick
-}
 
-/// Decode kernels that exist once per number of tokens in the pass; index with T - 1.
 macro_rules! batch_kernels { ($($n:ident)*) => { #[derive(Clone, Copy)] struct Batched { $($n: [Kernel; VT],)* } impl Batched { fn new(m: &Module) -> Batched { Batched { $($n: std::array::from_fn(|i| m.get(&format!("{}_t{}", stringify!($n), i + 1))),)* } } } } }
-batch_kernels! { d_gemv_768 d_gemv_1536 d_gemv_3072 d_gemv_3072_act d_gemv_4096 d_gemv_6144 d_gemv_12288 d_router d_ffn1 d_ffn2 d_idx_score }
 
-/// VRAM scratch. The fixed one is just large enough for decode; while a prompt is read, a large one takes the place of
-/// some experts (see `room`).
-#[derive(Clone, Copy)]
-struct Scratch {
-    st: Ptr, xa: Ptr, xr: Ptr, um: Ptr, us: Ptr, uu: Ptr, logits: Ptr, lat: Ptr, inter: Ptr, part: Ptr, proj: Ptr, conv: Ptr, o: Ptr,
-    iq: Ptr, aq: Ptr, aiw: Ptr, route: Ptr, hid: Ptr, hist: Ptr, meta: Ptr, cnt: Ptr, list: Ptr, red: Ptr, vocab: Ptr, token: Ptr, groups: Ptr, tasks: Ptr,
-    join: Ptr, res: Ptr, na: Ptr, nb: Ptr, dh: Ptr, dkv: Ptr, // draft head
-    score: Ptr, score_len: usize, dots: Ptr, apart: Ptr, abatch: usize,
-}
-
-impl Scratch {
-    /// The same scratch with the buffers whose size depends on the number of tokens `c` in a chunk taken from `get`.
-    fn sized(self, get: &mut dyn FnMut(usize) -> Ptr, c: usize, ctx: usize) -> Scratch {
-        let sub = c.min(SUB);
-        let abatch = c.min(ABATCH);
-        let (dots, apart) = (abatch * 16 * TOPN * 4, abatch * 64 * 4096 * 4);
-        let part = if c <= 8 { (VT * KX * L * 4).max((VT + 1) * ctx * 4) } else { (c * KX * L * 4).max(64 << 20) };
-        let (partp, interp) = (get(part), get(if c <= 8 { dots + apart } else { (c.min(TASKS / KX + 1) * KX).clamp(sub, TASKS).max(TASKS.min(c * KX)) * I * 2 }.max(dots + apart)));
-        Scratch {
-            st: get(c * 3 * H * 4), xa: get(c * H * 4), xr: get(c * H * if c <= 8 { 4 } else { 2 }), um: get(c * H * if c <= 8 { 4 } else { 2 }), us: get(c * H * if c <= 8 { 4 } else { 2 }), uu: get(c * H * if c <= 8 { 4 } else { 2 }),
-            logits: get(c * EXPERTS * 4), lat: get(c * L * 4), inter: interp, part: partp, proj: get(sub * GDIM * if c <= 8 { 4 } else { 2 }), conv: get(sub * 16896 * 2), o: get(sub * 4096 * if c <= 8 { 4 } else { 2 }),
-            iq: get(sub * 512 * 4), aq: get(sub * 4096 * 4), aiw: get(sub * 16), list: get(abatch * TOPN * 4), groups: get(1 << 20), tasks: get(c * KX * 4 + 4096),
-            score: partp, score_len: part / 4, dots: interp, apart: interp + dots as Ptr, abatch, ..self
-        }
-    }
-    fn size(self, c: usize) -> usize { let mut at = 0usize; self.sized(&mut |n| { at += n.next_multiple_of(4096); 0 }, c, 0); at }
-}
 
 /// Which experts are in VRAM, and how busy every expert has been lately.
 struct Cache {
@@ -119,6 +59,7 @@ struct Cache {
     prior: Vec<f32>,
     stage: Vec<Vec<u32>>,
     staged: Vec<Vec<i32>>, // the expert each of those slots holds, or -1
+    ahead: Vec<u32>, // slots for experts of the next layer of a prompt, fetched before anyone asked for them
 }
 const PRIOR: f32 = 0.15;
 impl Cache {
@@ -142,9 +83,6 @@ impl Cache {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct Stats { pub lookups: u64, pub cold: u64, pub reads: u64, pub swaps: u64, pub cpu_us: u64, pub passes: u64, pub guesses: u64, pub right: u64 }
-
 /// Shared with the service thread that computes cold experts for decode.
 pub struct Timeline { pub gap: [f64; MOE], pub reply: [f64; MOE], pub cold: [u32; MOE], pub n: u32, pub launch: f64, pub launches: u32, pub worst: Vec<(f64, u32, usize, f64)> }
 struct Service { line: Mutex<Timeline>, target: AtomicU32, reset: Mutex<Option<u32>>, done: AtomicU32, memory: AtomicU32, on: AtomicBool, cache: Mutex<(Cache, Stats)> }
@@ -164,20 +102,13 @@ impl Parked {
     fn bytes(&self) -> usize { self.kv.len() + self.state.len() * (1 + self.marks.len()) }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k: i32, pub seed: u64, pub penalty: Penalty }
-/// `repeat` divides the score of every token among the last `window` ones, the question included; `frequency` (times how often)
-/// and `presence` are subtracted for tokens of the answer.
-#[derive(Clone, Copy, Debug)]
-pub struct Penalty { pub repeat: f32, pub window: usize, pub frequency: f32, pub presence: f32 }
-impl Default for Penalty { fn default() -> Penalty { Penalty { repeat: 1.0, window: 64, frequency: 0.0, presence: 0.0 } } }
 const PENALIZED: usize = 1 << 16; // most tokens the penalties can cover
 /// What the penalties count. Control tokens are exempt: an answer must be able to end.
-struct Repeats { p: Penalty, free: u32, text: Vec<u32>, near: HashMap<u32, u32>, said: HashMap<u32, u32> }
+struct Repeats { p: Penalty, usual: std::ops::Range<u32>, text: Vec<u32>, near: HashMap<u32, u32>, said: HashMap<u32, u32> }
 impl Repeats {
-    fn new(p: Penalty, free: u32, text: Vec<u32>) -> Option<Repeats> {
+    fn new(p: Penalty, usual: std::ops::Range<u32>, text: Vec<u32>) -> Option<Repeats> {
         if p.repeat == 1.0 && p.frequency == 0.0 && p.presence == 0.0 { return None; }
-        let mut r = Repeats { p, free, near: HashMap::new(), said: HashMap::new(), text };
+        let mut r = Repeats { p, usual, near: HashMap::new(), said: HashMap::new(), text };
         for i in r.text.len().saturating_sub(p.window)..r.text.len() { *r.near.entry(r.text[i]).or_insert(0) += 1; }
         Some(r)
     }
@@ -196,7 +127,7 @@ impl Repeats {
     }
     /// Entries for the kernel s_adjust; every token at most once.
     fn list(&self, out: &mut [[u32; 2]]) -> usize {
-        let usual = |t: u32| t >= self.free && (t as usize) < VOCAB;
+        let usual = |t: u32| self.usual.contains(&t);
         let less = |n: u32| self.p.frequency * n as f32 + self.p.presence;
         let said = self.said.iter().filter(|x| usual(*x.0)).map(|(&t, &n)| [t | if self.p.repeat != 1.0 && self.near.contains_key(&t) { 1 << 31 } else { 0 }, less(n).to_bits()]);
         let near = self.near.keys().filter(|t| self.p.repeat != 1.0 && usual(**t) && !self.said.contains_key(t)).map(|&t| [t | 1 << 31, 0]);
@@ -206,10 +137,8 @@ impl Repeats {
     }
 }
 
-pub struct Options { pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
-
 pub struct Engine {
-    pub m: Arc<Model>,
+    m: Arc<Model>,
     k: Kernels,
     kt: Batched,
     look: Lookup,
@@ -233,13 +162,13 @@ pub struct Engine {
     n_slots: usize,
     state: [Ptr; RING],
     ring: usize, // the state after `tokens`
-    pub tokens: Vec<u32>,
+    tokens: Vec<u32>,
     marks: Vec<Checkpoint>,
     spare: Vec<*mut u8>,
     parked: Vec<Parked>,
     splits: Vec<usize>,  // positions of the next prompt to keep a checkpoint at
     clock: u64,          // counts conversation switches, to find the oldest one
-    pub cancel: Arc<AtomicBool>, // stops a long prompt between two chunks
+    cancel: Arc<AtomicBool>, // stops a long prompt between two chunks
     svc: Arc<Service>,
     pool: Pool,
     mails: *mut Mail,
@@ -253,6 +182,13 @@ pub struct Engine {
     swap_ev: Event,
     moving: Vec<(usize, usize)>, // expert, slot
     part_ready: Vec<Event>,
+    coming: Vec<usize>,  // the experts that are in, or on their way to, the cache's `ahead` slots
+    ahead_ready: Event,
+    ahead_done: Event,
+    // the inputs of a prompt's experts go to RAM (for the CPU's share) on a queue of their own: the main one goes on meanwhile
+    back: Stream,
+    lat_ready: Event,
+    lat_copied: Event,
     // prefill host buffers
     h_ids: *mut u32,
     h_route: *mut u32,
@@ -267,21 +203,23 @@ pub struct Engine {
     flag_seq: u32,
     h_adjust: *mut [u32; 2], // VT lists of PENALIZED entries; allocated when first needed
     adjust: [usize; VT],     // their lengths for the next pass
-    pub free: u32,           // tokens below this one are control tokens
-    pub pictures: Vec<(usize, Arc<Picture>)>, // of the next prompt, with the positions they start at
+    usual: std::ops::Range<u32>, // ordinary tokens, not control tokens
+    pictures: Vec<(usize, Arc<Picture>)>, // of the next prompt, with the positions they start at
     eyes: Option<Eyes>,
+    /// Pictures move the positions after them: a table for the tokens of a prompt, up to where it holds, and what is taken off behind it.
+    #[allow(dead_code)] placed: (Ptr, i32, i32),
     cpu_part: Vec<f32>,
     cpu_lat: Vec<f32>,
-    pub opt: Options,
+    opt: Options,
     pcie: f64, // microseconds to bring one expert into VRAM
-    pub times: [f64; 6], // prefill: wait for routing, plan, launch, cpu, sync, total
+    times: [f64; 6], // prefill: wait for routing, plan, launch, cpu, sync, total
 }
 unsafe impl Send for Engine {}
 
 fn p<T>(x: *mut T) -> Ptr { x as Ptr }
 fn groups(n: usize, per: usize) -> u32 { n.div_ceil(per) as u32 }
 /// The token itself, or [IMG] for a stand-in that only marks a part of a picture.
-fn word(t: u32) -> u32 { if (t as usize) < VOCAB { t } else { crate::tok::IMG } }
+fn word(t: u32) -> u32 { if (t as usize) < VOCAB { t } else { IMG } }
 fn bin(p: f32) -> usize { ((p * 10.0) as usize).min(9) }
 /// Spins until `f` turns true; gives the core away if it takes long.
 fn spin(f: impl Fn() -> bool) {
@@ -295,17 +233,18 @@ fn spin(f: impl Fn() -> bool) {
 impl Engine {
     pub fn new(m: Model, mut opt: Options) -> Result<Engine, String> {
         if hip::gpu().rdna4() { crate::probe::matrix_units()?; } // rather no answer than a wrong one
-        let module = Module::load(hip::gpu().engine())?;
+        let module = Module::load(m.code())?;
         let (k, kt) = (Kernels::new(&module), Batched::new(&module));
         std::mem::forget(module);
         let (main, copy) = (Stream::new(), Stream::new());
         let mut v = Vram::new();
-        let zero = Scratch { st: 0, xa: 0, xr: 0, um: 0, us: 0, uu: 0, logits: 0, lat: 0, inter: 0, part: 0, proj: 0, conv: 0, o: 0, iq: 0, aq: 0, aiw: 0, list: 0, groups: 0, tasks: 0, score: 0, score_len: 0, dots: 0, apart: 0, abatch: 0,
-            route: v.get(2048), hid: v.get(VT * (KX * I + 12288) * 4), hist: v.get(ABATCH * 2048 * 4), meta: v.get(ABATCH * 16), cnt: v.get(ABATCH * 1024), red: v.get(2048), vocab: v.get(VT * VOCAB * 4), token: v.get(256),
-            join: v.get(VT * 2 * H * 4), res: v.get(VT * H * 4), na: v.get(VT * H * 4), nb: v.get(VT * H * 4), dh: v.get(H * 4), dkv: v.get(KV_POS * 1280),
-        };
-        let sc = zero.sized(&mut |n| v.get(n), 8, opt.ctx.min(m.ctx));
+        let zero = Scratch::fixed(&mut v);
+        let sc = zero.sized(&mut |n| v.get(n), VT, opt.ctx.min(m.ctx));
         main.zero(sc.hist, ABATCH * 2048 * 4);
+        if VOCAB < LOGITS { // rows past the vocabulary stay impossible
+            let none = vec![f32::NEG_INFINITY; LOGITS];
+            for t in 0..VT { main.copy_h2d(sc.vocab + (t * LOGITS * 4) as Ptr, none.as_ptr() as _, LOGITS * 4); main.sync(); }
+        }
         let state: [Ptr; RING] = std::array::from_fn(|_| v.get(STATE));
         for s in state { main.zero(s, STATE); }
         let table = v.get(ALL * 4);
@@ -319,7 +258,7 @@ impl Engine {
         // Big chunks read fastest, but their buffers push experts out of VRAM while a prompt is read: small cards take small ones.
         while opt.chunk > 256 && sc.size(opt.chunk) > arena_len / 3 { opt.chunk = (opt.chunk / 2).next_multiple_of(128); }
         let c = opt.chunk;
-        let (least, g) = (sc.size(c) + FEWEST * SLOT + 2 * KV_BLOCK, (1u64 << 30) as f64);
+        let (least, g) = (sc.size(c) + FEWEST * m.slot() + 2 * KV_BLOCK, (1u64 << 30) as f64);
         if arena_len < least {
             return Err(format!("{:.2} GiB of VRAM is left for experts and context, at least {:.2} is needed: the card has {:.1}, the model's other weights take {:.2}, working memory {:.2}, and {:.2} stay free for Windows and other programs.\nClose programs that use the graphics card, or lower --reserve at your own risk.",
                 room as f64 / g, least as f64 / g, total as f64 / g, m.vram as f64 / g, v.total as f64 / g, opt.reserve));
@@ -330,8 +269,8 @@ impl Engine {
         let co = |n: usize| hip::host_alloc(n, true);
         let mut prior = opt.profile.as_deref().and_then(read_profile).unwrap_or(vec![0.0; MOE * EXPERTS]);
         prior.resize(ALL, if m.draft.is_some() { 0.1 } else { -1.0 });
-        let n_slots = (arena_len - KV_BLOCK) / SLOT;
-        let mut cache = Cache { table: vec![-1; ALL], slots: vec![-1; n_slots], heat: vec![0.0; ALL], prior, stage: vec![vec![]; PARTS], staged: vec![vec![-1; STAGE]; PARTS] };
+        let n_slots = (arena_len - KV_BLOCK) / m.slot();
+        let mut cache = Cache { table: vec![-1; ALL], slots: vec![-1; n_slots], heat: vec![0.0; ALL], prior, stage: vec![vec![]; PARTS], staged: vec![vec![-1; STAGE]; PARTS], ahead: vec![] };
         for i in 0..PARTS * STAGE { cache.slots[i] = -2; cache.stage[i / STAGE].push(i as u32); }
         let svc = Arc::new(Service {
             line: Mutex::new(Timeline { gap: [0.0; MOE], reply: [0.0; MOE], cold: [0; MOE], n: 0, launch: 0.0, launches: 0, worst: vec![] }),
@@ -340,12 +279,12 @@ impl Engine {
         });
         let mut e = Engine {
             own, k, kt, small: sc, look: Lookup::default(), pace: [(1.0, 8.5), (1.6, 10.5)], rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
-            svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * 4096) as _, replies: co(MOE * VT * L * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
-            step: 0, ev: (0..8).map(|_| Event::new()).collect(), part_done: (0..MAX_PARTS).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..MAX_PARTS).map(|_| Event::new()).collect(),
-            h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * L * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * L * 4) as _,
+            svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
+            step: 0, ev: (0..8).map(|_| Event::new()).collect(), part_done: (0..MAX_PARTS).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..MAX_PARTS).map(|_| Event::new()).collect(), coming: vec![], ahead_ready: Event::new(), ahead_done: Event::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
+            h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * XI * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * XO * 4) as _,
             h_groups: co(1 << 20) as _, h_tasks: co(c * KX * 4 + 4096) as _, h_table: co(ALL * 4) as _, flag: co(4096) as _, flag_seq: 0,
-            h_adjust: std::ptr::null_mut(), adjust: [0; VT], free: 0, pictures: vec![], eyes: None,
-            cpu_part: vec![0.0; CPU_TASKS * L], cpu_lat: vec![0.0; c * L], opt, pcie: PCIE, times: [0.0; 6], m: Arc::new(m),
+            h_adjust: std::ptr::null_mut(), adjust: [0; VT], usual: 0..VOCAB as u32, pictures: vec![], eyes: None, placed: (0, 0, 0),
+            cpu_part: vec![0.0; CPU_TASKS * XO], cpu_lat: vec![0.0; c * XI], opt, pcie: 0.0, times: [0.0; 6], m: Arc::new(m),
         };
         // only ever copied: ordinary RAM will do if Windows allows no more page-locked RAM
         e.spare = (0..e.opt.checkpoints).map(|_| hip::try_host_alloc(STATE, false).unwrap_or_else(|_| Box::leak(vec![0u8; STATE].into_boxed_slice()).as_mut_ptr())).collect();
@@ -360,10 +299,9 @@ impl Engine {
     fn time_pcie(&self) -> f64 {
         let run = || { let t = Instant::now(); for i in 0..PARTS * STAGE { self.bring(i, self.slot(i)); } self.copy.sync(); t.elapsed().as_secs_f64() * 1e6 / (PARTS * STAGE) as f64 };
         let us = (0..4).map(|_| run()).fold(f64::MAX, f64::min); // the staging slots: nothing is kept there
-        if (90.0..180.0).contains(&us) { PCIE } else { us * 1.1 }
+        let usual = PCIE * self.m.slot() as f64;
+        if (usual * 0.7..usual * 1.4).contains(&us) { usual } else { us * 1.1 }
     }
-    pub fn pcie(&self) -> f64 { self.pcie }
-    pub fn vram_bytes(&self) -> usize { self.own }
     /// Tokens over which expert use is averaged.
     pub fn set_memory(&mut self, tokens: f32) { self.opt.memory = tokens; self.svc.memory.store(tokens.to_bits(), Relaxed); }
     pub fn trust(&self) -> String { self.trust.iter().map(|r| r.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ") }
@@ -444,10 +382,10 @@ impl Engine {
         self.main.copy_h2d(self.table, self.h_table as *const u8, c.table.len() * 4);
         self.main.sync();
     }
-    fn slot(&self, s: usize) -> Ptr { self.arena + (s * SLOT) as Ptr }
+    fn slot(&self, s: usize) -> Ptr { self.arena + (s * self.m.slot()) as Ptr }
     /// Queues the copy of an expert from RAM into VRAM.
     fn bring(&self, e: usize, to: Ptr) {
-        if e < self.m.locked { self.copy.copy_h2d(to, self.m.expert(e), SLOT); } else { self.ferry.copy_h2d(&self.copy, to, self.m.expert(e), SLOT); }
+        if e < self.m.locked { self.copy.copy_h2d(to, self.m.expert(e), self.m.size(e)); } else { self.ferry.copy_h2d(&self.copy, to, self.m.expert(e), self.m.size(e)); }
     }
 
     /// Makes room for KV up to `pos` positions (experts at that end of the arena give way), or hands it back.
@@ -455,14 +393,15 @@ impl Engine {
     /// The same with `extra` bytes between the experts and the KV for the buffers of a prompt.
     fn room(&mut self, pos: usize, extra: usize) {
         let blocks = pos.div_ceil(KV_POS).max(1);
-        let n = (self.arena_len - (blocks * KV_BLOCK + extra).min(self.arena_len)) / SLOT;
+        let n = (self.arena_len - (blocks * KV_BLOCK + extra).min(self.arena_len)) / self.m.slot();
         if n == self.n_slots { return; }
         self.n_slots = n;
         self.finish_swap();
-        // Both streams run dry first, and only then is the cache locked: passes still queued may need the service thread, which
+        // All streams run dry first, and only then is the cache locked: passes still queued may need the service thread, which
         // takes the lock at the end of every pass. The other way round, both waited for ever (issue 3).
         self.main.sync();
         self.copy.sync();
+        self.back.sync();
         let svc = self.svc.clone();
         let mut g = svc.cache.lock().unwrap();
         let c = &mut g.0;
@@ -474,7 +413,8 @@ impl Engine {
                         let (to, _) = c.coldest(n).expect("arena too small");
                         if c.slots[to] >= 0 { c.table[c.slots[to] as usize] = -1; }
                         c.slots[to] = -2;
-                        for (h, held) in c.stage.iter_mut().zip(&mut c.staged) { for (x, e) in h.iter_mut().zip(held) { if *x == s as u32 { (*x, *e) = (to as u32, -1); } } }
+                        for (x, e) in c.stage.iter_mut().flatten().zip(c.staged.iter_mut().flatten()) { if *x == s as u32 { (*x, *e) = (to as u32, -1); } }
+                        for x in &mut c.ahead { if *x == s as u32 { *x = to as u32; } }
                     }
                     e => c.table[e as usize] = -1,
                 }
@@ -484,7 +424,7 @@ impl Engine {
         self.push_table(c);
     }
     /// Room for experts if the context grew to `pos`; used to refuse contexts that cannot fit.
-    pub fn max_ctx(&self) -> usize { (((self.arena_len - FEWEST * SLOT - self.small.size(self.opt.chunk)) / KV_BLOCK) * KV_POS).min(self.opt.ctx).min(self.m.ctx) }
+    pub fn max_ctx(&self) -> usize { (((self.arena_len - FEWEST * self.m.slot() - self.small.size(self.opt.chunk)) / KV_BLOCK) * KV_POS).min(self.opt.ctx).min(self.m.ctx) }
 
     /// Between two tokens: keep the busiest experts in VRAM without ever stalling the GPU. A batch of swaps takes three steps:
     /// 1. the victims leave the GPU's table, in stream order; 2. once every token that could still use them has finished
@@ -549,111 +489,23 @@ impl Engine {
         self.publish();
     }
 
-    // ------------------------------------------------------------ shared launch helpers
-    fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) {
-        let (k, per, th) = match m.k { 768 => (self.kt.d_gemv_768, 16, 96), 1536 => (self.kt.d_gemv_1536, 8, 96), 3072 => (self.kt.d_gemv_3072, 4, 96), 4096 => (self.kt.d_gemv_4096, 4, 128), 6144 => (self.kt.d_gemv_6144, 4, 192), 12288 => (self.kt.d_gemv_12288, 4, 384), _ => unreachable!() };
-        self.main.launch(k[t - 1], (groups(m.n, per), 1), th, &Gemv { w: m.w, s: m.s, x, y, rows: m.n as i32 });
-    }
-    fn gemm(&self, m: &Mat, x: Ptr, y: Ptr, t: usize, act: bool) {
-        self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, (groups(t, 128), groups(m.n, 128)), 128, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32 });
-    }
-    /// Update the streams (if u1), then up to two normalized reads.
-    fn wide(&self, k: Kernel, t: usize, up: Option<(Ptr, Ptr, &WriteOp)>, o1: Option<(Ptr, &ReadOp)>, o2: Option<(Ptr, &ReadOp)>) {
-        let w = up.map_or(WriteOp::default(), |u| *u.2);
-        let (a, b) = (o1.map_or(ReadOp::default(), |x| *x.1), o2.map_or(ReadOp::default(), |x| *x.1));
-        self.main.launch(k, (t as u32, 1), 256, &Wide {
-            st: self.sc.st, u1: up.map_or(0, |u| u.0), u2: up.map_or(0, |u| u.1), n1: a.norm, o1: o1.map_or(0, |x| x.0), n2: b.norm, o2: o2.map_or(0, |x| x.0),
-            wr: w.wr, rt: w.rt, r1: a.r, r2: b.r, eps: self.m.eps,
-        });
-    }
-    /// The reads block `b` starts with: mixer input into xa and, for MoE blocks, router input into xr. Past the end: head input.
-    fn next_reads<'a>(&self, m: &'a Model, b: usize) -> (Option<(Ptr, &'a ReadOp)>, Option<(Ptr, &'a ReadOp)>) {
-        let Some(x) = m.blocks.get(b) else { return (Some((self.sc.xa, &m.head_read)), None) };
-        (Some((self.sc.xa, &x.aread)), if let Ffn::Moe(q) = &x.ffn { Some((self.sc.xr, &q.read)) } else { None })
-    }
-    /// Top-2048 indexer lists for `t` consecutive positions whose scores are in `score`.
-    fn top(&self, v: Ptr, out: Ptr, stride: usize, n0: usize, inc: usize, t: usize) {
-        let nmax = n0 + inc * (t - 1);
-        let mut a = Top { v, hist: self.sc.hist, meta: self.sc.meta, cnt: self.sc.cnt, out, stride: stride as i32, n0: n0 as i32, inc: inc as i32, level: 0 };
-        let g = (groups(nmax, 8192), t as u32);
-        for level in 0..3 {
-            a.level = level;
-            self.main.launch(self.k.t_hist, g, 256, &a);
-            self.main.launch(self.k.t_pick, (1, t as u32), 32, &a);
+    // ------------------------------------------------------------ draft head
+    /// Lists the pairs of the last pass for the draft head: each processed token's hidden state and the token after it.
+    fn new_pairs(&self, input: u32) -> usize {
+        let c = self.last_n;
+        unsafe {
+            for i in 1..c { *self.h_ids.add(i - 1) = word(self.tokens[self.tokens.len() - c + i]); }
+            *self.h_ids.add(c - 1) = input;
         }
-        self.main.launch(self.k.t_count, g, 256, &a);
-        self.main.launch(self.k.t_emit, g, 256, &a);
+        c
     }
-
+    fn guess_at(&self, i: usize) -> *mut u32 { unsafe { (self.outs as *mut u32).add(1024 + i * 16) } }
     // ------------------------------------------------------------ decode
     /// Queues one pass over `n` consecutive tokens (1 to VT), whose ids are at `ids` (GPU or page-locked memory), from
     /// position `pos` on. The weights are read once for all of them. With `sample`, draws the successor of every token.
     fn pass(&mut self, ids: Ptr, pos: usize, n: usize, sample: Option<(&Sampling, &[f32])>, want_logits: bool) {
-        let m = self.m.clone();
-        let (k, kt, s, sc) = (self.k, self.kt, self.main, &self.sc);
-        let (step, eps, i, tn) = (self.step, m.eps, n - 1, n as u32);
-        s.launch(k.d_embed, (tn, 1), 96, &Embed { table: m.embed_dev, ids, st: sc.st });
-        let (r1, r2) = self.next_reads(&m, 0);
-        self.wide(k.d_wide, n, None, r1, r2);
-        let mut gi = 0;
-        for (b, blk) in m.blocks.iter().enumerate() {
-            if let Ffn::Moe(q) = &blk.ffn {
-                s.launch(kt.d_router[i], (128 + 192, 1), 96, &Router { gate: q.gate, dw: q.down.w, ds: q.down.s, x: sc.xr, logits: sc.logits, lat: sc.lat });
-                s.launch(k.d_route, (tn, 1), 32, &RouteA {
-                    logits: sc.logits, bias: q.bias, lat: sc.lat, table: self.table + (q.mi * EXPERTS * 4) as Ptr, route: sc.route,
-                    mail: p(self.mails) + (q.mi * VT * 4096) as Ptr, seq: seq_of(step, q.mi), batch: tn,
-                });
-            }
-            match &blk.mixer {
-                Mixer::Gdp(g) => {
-                    self.gemv(&g.proj, sc.xa, sc.proj, n);
-                    s.launch(k.d_gdp, (24, 1), 256, &GdpA { x: sc.proj, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, out: sc.o, st: self.state, c: (gi * CONV) as Ptr, s: (32 * CONV + gi * SSM) as Ptr, ring: self.ring as i32, t: n as i32, eps });
-                    self.gemv(&g.out, sc.o, sc.um, n);
-                    gi += 1;
-                }
-                Mixer::Attn(a) => {
-                    self.gemv(&a.proj, sc.xa, sc.proj, n);
-                    let end = pos + n;
-                    let mut t = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32, pos: pos as i32, t: n as i32, chunk: 32, stride: end as i32, eps: 1e-6 };
-                    s.launch(k.d_attn_prep, (tn, 1), 256, &t);
-                    if end > TOPN {
-                        s.launch(k.d_idx_norm, (tn, 1), 256, &AttnA { x: sc.xa, nw: a.qw, nb: a.qb_b, y: sc.us, ..t });
-                        self.gemv(&a.qb, sc.us, sc.iq, n);
-                        s.launch(kt.d_idx_score[i], (groups(end, 128), 1), 32, &AttnA { x: sc.iq, ..t });
-                        self.top(sc.score, sc.list, end, pos + 1, 1, n);
-                        t.list = sc.list;
-                    }
-                    let g = groups(end.min(TOPN), 32);
-                    s.launch(k.a_dot, (g, tn), 32, &t);
-                    s.launch(k.a_soft, (16, tn), 256, &t);
-                    s.launch(k.a_val, (g, tn), 32, &t);
-                    s.launch(k.d_attn_sum, (16, tn), 256, &t);
-                    self.gemv(&a.out, sc.o, sc.um, n);
-                }
-            }
-            let (r1, r2) = self.next_reads(&m, b + 1);
-            let xf = sc.xr;
-            match &blk.ffn {
-                Ffn::None => self.wide(k.d_wide, n, Some((sc.um, 0, &blk.awrite)), r1, r2),
-                Ffn::Dense(up, down) => {
-                    self.wide(k.d_wide, n, Some((sc.um, 0, &blk.awrite)), Some((xf, &blk.fread)), None);
-                    s.launch(kt.d_gemv_3072_act[i], (groups(up.n, 4), 1), 96, &Gemv { w: up.w, s: up.s, x: xf, y: sc.hid, rows: up.n as i32 });
-                    self.gemv(down, sc.hid, sc.us, n);
-                    self.wide(k.d_wide, n, Some((sc.us, 0, &blk.fwrite)), r1, r2);
-                }
-                Ffn::Moe(q) => {
-                    self.wide(k.d_wide, n, Some((sc.um, 0, &blk.awrite)), Some((xf, &blk.fread)), None);
-                    let eh = sc.hid + (VT * I * 4) as Ptr;
-                    let f = FfnA { sw: q.s1.w, ss: q.s1.s, sx: xf, sy: sc.hid, arena: self.arena, route: sc.route, ex: sc.lat, ey: eh };
-                    s.launch(kt.d_ffn1[i], (1024 + groups(n * 640, 3), 1), 96, &f);
-                    s.launch(kt.d_ffn2[i], (768 + tn * 60, 1), 128, &FfnA { sw: q.s2.w, ss: q.s2.s, sx: sc.hid, sy: sc.us, ex: eh, ey: sc.part, ..f });
-                    let seq = seq_of(step, q.mi);
-                    s.launch(k.d_merge, (tn, 1), 256, &Merge { route: sc.route, part: sc.part, flag: p(self.reply_flags) + (q.mi * 64) as Ptr, cpu: p(self.replies) + (q.mi * VT * L * 4) as Ptr, norm: q.norm, out: sc.conv, seq, eps });
-                    self.gemv(&q.up, sc.conv, sc.uu, n);
-                    self.wide(k.d_wide, n, Some((sc.us, sc.uu, &blk.fwrite)), r1, r2);
-                }
-            }
-        }
+        let (m, k, s, sc, step) = (self.m.clone(), self.k, self.main, &self.sc, self.step);
+        self.graph(ids, pos, n);
         let lg = self.logits_at(step, n, 0);
         if want_logits || sample.is_some() { self.gemv(&m.head, sc.xa, lg, n); }
         if let Some((sp, us)) = sample {
@@ -667,7 +519,7 @@ impl Engine {
                 if self.adjust[t] > 0 { s.launch(k.s_adjust, (groups(self.adjust[t], 64), 1), 64, &Adjust { logits: lg, list: p(self.h_adjust) + (t * PENALIZED * 8) as Ptr, n: self.adjust[t] as i32, rep: sp.penalty.repeat }); }
                 s.launch(k.s_max, (64, 1), 256, &a);
                 match mode {
-                    0 => { s.launch(k.s_sum, (64, 1), 256, &a); self.top(lg, sc.list, VOCAB, VOCAB, 0, 1); }
+                    0 => { s.launch(k.s_sum, (64, 1), 256, &a); self.top(lg, sc.list, LOGITS, LOGITS, 0, 1); }
                     2 => s.launch(k.s_gum, (64, 1), 256, &a),
                     _ => {}
                 }
@@ -675,98 +527,13 @@ impl Engine {
             }
         }
         self.ring = (self.ring + n) % RING;
-        (self.last_h, self.last_n) = (self.sc.xa, n);
+        (self.last_h, self.last_n) = (self.for_draft(), n);
         self.step += 1;
         self.svc.target.store(seq_of(self.step, 0), Release);
         s.record(self.ev[(step % 8) as usize]); // hands the pass to the GPU
     }
-    /// Shows the draft head `n` new pairs: the tokens at `ids` and the hidden states (at `hs`) of the tokens before them.
-    /// Only writes its cache and leaves the block input in sc.res.
-    fn draft_in(&self, d: &Draft, ids: Ptr, hs: Ptr, n: usize, at: usize) {
-        let (k, s, sc, eps, tn) = (self.k, self.main, &self.sc, self.m.eps, n as u32);
-        s.launch(k.d_embed, (tn, 1), 96, &Embed { table: self.m.embed_dev, ids, st: sc.st });
-        let nm = Norm { x: sc.st, u1: 0, u2: 0, n1: d.e_norm, o1: sc.join, n2: 0, o2: 0, xs: 3 * H as i32, os: 2 * H as i32, eps };
-        s.launch(k.m_norm, (tn, 1), 256, &nm);
-        s.launch(k.m_norm, (tn, 1), 256, &Norm { x: hs, n1: d.h_norm, o1: sc.join + (H * 4) as Ptr, xs: H as i32, ..nm });
-        self.gemv(&d.join, sc.join, sc.res, n);
-        s.launch(k.m_norm, (tn, 1), 256, &Norm { x: sc.res, n1: d.attn_norm, o1: sc.na, n2: d.moe.read.norm, o2: sc.nb, xs: H as i32, os: H as i32, ..nm });
-        self.gemv(&d.attn.proj, sc.na, sc.proj, n);
-        let a = self.draft_attn(d, at, n);
-        s.launch(k.d_attn_prep, (tn, 1), 256, &a);
-    }
-    fn draft_attn(&self, d: &Draft, at: usize, n: usize) -> AttnA {
-        let sc = &self.sc;
-        AttnA { x: sc.proj, kv: sc.dkv + KV_BLOCK as Ptr, q: sc.aq, iw: sc.aiw, nw: d.attn.kw, nb: d.attn.kb, y: sc.o, score: 0, list: 0, dots: sc.dots, part: sc.apart, layer: 0, pos: (at % SEEN) as i32, t: n as i32, chunk: 32, stride: 0, eps: 1e-6 }
-    }
-    /// One guess: takes in `n` pairs, then puts the most likely token after the last one at `out` and into `host`.
-    /// The hidden state that led to it goes to sc.dh. Nothing here touches the model's own state.
-    fn draft_step(&self, d: &Draft, ids: Ptr, hs: Ptr, n: usize, at: usize, out: Ptr, host: Ptr, mail: Ptr) {
-        self.draft_in(d, ids, hs, n, at);
-        let (k, s, sc, eps) = (self.k, self.main, &self.sc, self.m.eps);
-        let row = |p: Ptr, w: usize| p + ((n - 1) * w * 4) as Ptr;
-        let keys = (at + n).min(SEEN);
-        let a = AttnA { q: row(sc.aq, 4096), pos: keys as i32 - 1, t: 1, ..self.draft_attn(d, 0, 1) };
-        let g = groups(keys, 32);
-        s.launch(k.a_dot, (g, 1), 32, &a);
-        s.launch(k.a_soft, (16, 1), 256, &a);
-        s.launch(k.a_val, (g, 1), 32, &a);
-        s.launch(k.d_attn_sum, (16, 1), 256, &a);
-        self.gemv(&d.attn.out, sc.o, sc.um, 1);
-        let q = &d.moe;
-        s.launch(self.kt.d_router[0], (128 + 192, 1), 96, &Router { gate: q.gate, dw: q.down.w, ds: q.down.s, x: row(sc.nb, H), logits: sc.logits, lat: sc.lat });
-        s.launch(k.d_route, (1, 1), 32, &RouteA { logits: sc.logits, bias: q.bias, lat: sc.lat, table: self.table + (MOE * EXPERTS * 4) as Ptr, route: sc.route, mail, seq: 0, batch: 1 });
-        let nm = Norm { x: row(sc.res, H), u1: sc.um, u2: 0, n1: d.ffn_norm, o1: sc.na, n2: 0, o2: 0, xs: H as i32, os: H as i32, eps };
-        s.launch(k.m_norm, (1, 1), 256, &nm);
-        let eh = sc.hid + (VT * I * 4) as Ptr;
-        let f = FfnA { sw: q.s1.w, ss: q.s1.s, sx: sc.na, sy: sc.hid, arena: self.arena, route: sc.route, ex: sc.lat, ey: eh };
-        s.launch(self.kt.d_ffn1[0], (1024 + groups(640, 3), 1), 96, &f);
-        s.launch(self.kt.d_ffn2[0], (768 + 60, 1), 128, &FfnA { sw: q.s2.w, ss: q.s2.s, sx: sc.hid, sy: sc.us, ex: eh, ey: sc.part, ..f });
-        s.launch(k.d_merge, (1, 1), 256, &Merge { route: sc.route, part: sc.part, flag: 0, cpu: 0, norm: q.norm, out: sc.conv, seq: 0, eps });
-        self.gemv(&q.up, sc.conv, sc.uu, 1);
-        s.launch(k.m_norm, (1, 1), 256, &Norm { u1: sc.us, u2: sc.uu, n1: d.norm, o1: sc.dh, ..nm });
-        self.gemv(&Mat { n: SHORT, ..self.m.head }, sc.dh, sc.vocab, 1);
-        s.launch(k.s_max, ((SHORT / 4096) as u32, 1), 256, &SampleA { logits: sc.vocab, red: sc.red, list: 0, token: 0, out: 0, seq: 0, mode: 1, top_k: 0, inv_temp: 1.0, top_p: 1.0, min_p: 0.0, u: 0.0 });
-        let ga = Guess { logits: sc.vocab, red: sc.red, token: out, host, n: (SHORT / 4096) as i32 };
-        s.launch(k.m_sum, ((SHORT / 4096) as u32, 1), 256, &ga);
-        s.launch(k.m_pick, (1, 1), 1, &ga);
-    }
-    /// Guesses up to `most` tokens after `input`, going on while the chance that all of them are right is good enough.
-    /// Returns where the pass finds [input, guesses], and the guesses with the draft head's own confidence.
-    fn draft(&mut self, input: u32, most: usize) -> (Ptr, Vec<(u32, f32)>) {
-        let m = self.m.clone();
-        let d = m.draft.as_ref().unwrap();
-        let c = self.new_pairs(input);
-        let gid = self.sc.token + 64;
-        self.main.launch(self.k.d_token, (1, 1), 1, &TokenA { token: gid, v: input });
-        let (mut out, mut all) = (vec![], 1.0);
-        for i in 0..most {
-            let (ids, hs, c, at) = if i == 0 { (p(self.h_ids), self.last_h, c, self.pairs) } else { (gid + (i * 4) as Ptr, self.sc.dh, 1, self.pairs + c + i - 1) };
-            let host = unsafe { &*(self.guess_at(i) as *const [AtomicU32; 2]) };
-            host[0].store(u32::MAX, Release);
-            self.draft_step(d, ids, hs, c, at, gid + (i * 4 + 4) as Ptr, p(self.guess_at(i)), p(self.mails) + ((MOE * VT + i) * 4096) as Ptr);
-            self.flush();
-            spin(|| host[0].load(Acquire) != u32::MAX);
-            let (tok, prob) = (host[0].load(Acquire), f32::from_bits(host[1].load(Acquire)));
-            all *= self.trust[i][bin(prob)];
-            if all < self.opt.bar && i > 0 { break; }
-            out.push((tok, prob));
-            if all < self.opt.bar * 1.6 { break; } // the next one would hardly pass
-        }
-        self.pairs += c;
-        (gid, out)
-    }
-    /// Lists the pairs of the last pass for the draft head: each processed token's hidden state and the token after it.
-    fn new_pairs(&self, input: u32) -> usize {
-        let c = self.last_n;
-        unsafe {
-            for i in 1..c { *self.h_ids.add(i - 1) = word(self.tokens[self.tokens.len() - c + i]); }
-            *self.h_ids.add(c - 1) = input;
-        }
-        c
-    }
-    fn guess_at(&self, i: usize) -> *mut u32 { unsafe { (self.outs as *mut u32).add(1024 + i * 16) } }
     /// Where the logits of token `t` of a pass go. Single tokens are run ahead, so they take turns.
-    fn logits_at(&self, step: u64, n: usize, t: usize) -> Ptr { self.sc.vocab + ((if n == 1 { step as usize % VT } else { t }) * VOCAB * 4) as Ptr }
+    fn logits_at(&self, step: u64, n: usize, t: usize) -> Ptr { self.sc.vocab + ((if n == 1 { step as usize % VT } else { t }) * LOGITS * 4) as Ptr }
     fn out_at(&self, step: u64, t: usize) -> *const Out { unsafe { (self.outs as *const u8).add((step as usize % 8 * VT + t) * 64) as *const Out } }
     /// Waits for the token drawn after token `t` of pass `step`. None: its nucleus is wider than the GPU's 2048 candidates.
     fn drawn(&self, step: u64, t: usize) -> Option<u32> {
@@ -805,7 +572,7 @@ impl Engine {
         let max = max.min(self.max_ctx().saturating_sub(self.tokens.len() + VT));
         if max == 0 { return; }
         self.adjust = [0; VT];
-        let mut repeats = Repeats::new(sp.penalty, self.free, self.tokens.iter().copied().chain([first]).collect());
+        let mut repeats = Repeats::new(sp.penalty, self.usual.clone(), self.tokens.iter().copied().chain([first]).collect());
         if repeats.is_some() && self.h_adjust.is_null() { self.h_adjust = hip::host_alloc(VT * PENALIZED * 8, true) as _; }
         let most = if self.opt.guess == 0 { 0 } else { self.opt.copy.clamp(self.opt.guess.min(DRAFTS), VT - 1) };
         if most > 0 { self.look.start(&self.tokens, first); }
@@ -870,7 +637,7 @@ let ms = (t0.elapsed().as_secs_f32() * 1000.0).min(40.0);
                     if self.pace[1].1 / self.pace[1].0 > self.pace[0].1 * 1.02 { self.rest = 60; self.pace[1] = (1.6, 10.5); } // slower than without
                     self.last_n = used;
                     { let mut g = self.svc.cache.lock().unwrap(); g.1.passes += 1; g.1.guesses += guess.len() as u64; g.1.right += used as u64 - 1;
-                        for i in 0..drafted { let ids = unsafe { std::ptr::read_volatile(&(*(self.mails as *const u8).add((MOE * VT + i) * 4096).cast::<Mail>()).ids) }; for e in ids { g.0.heat[MOE * EXPERTS + e as usize % EXPERTS] += DRAFT_WORTH / self.opt.memory; } } }
+                        for i in 0..drafted { let ids = unsafe { std::ptr::read_volatile(&(*(self.mails as *const u8).add((MOE * VT + i) * MAIL).cast::<Mail>()).ids) }; for e in ids { g.0.heat[MOE * EXPERTS + e as usize % EXPERTS] += DRAFT_WORTH / self.opt.memory; } } }
                     self.ring = (self.ring + RING - (n - used)) % RING;
                     on_gpu = false;
                     hold = false;
@@ -952,13 +719,6 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         if let Some(r) = rules { r.mask(&mut l); }
         pick(&l, sp, u)
     }
-    /// Before a pass with guesses from the text: the draft head still has to see the pairs of the last pass.
-    fn draft_catch_up(&mut self, input: u32) {
-        if self.last_n == 0 { return; }
-        let (m, c) = (self.m.clone(), self.new_pairs(input));
-        self.draft_in(m.draft.as_ref().unwrap(), p(self.h_ids), self.last_h, c, self.pairs);
-        self.pairs += c;
-    }
     fn wait_service(&self) { spin(|| self.svc.done.load(Acquire) == self.svc.target.load(Acquire)); }
     fn set_token(&self, t: u32) {
         self.main.launch(self.k.d_token, (1, 1), 1, &TokenA { token: self.sc.token, v: t });
@@ -986,55 +746,6 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         }
         self.wait_service();
         self.service(false);
-    }
-
-    /// Times every decode kernel: many launches back to back, so launch and barrier overhead is included once each.
-    pub fn profile(&mut self) {
-        let m = self.m.clone();
-        let (k, s, sc, eps) = (self.k, self.main, &self.sc, m.eps);
-        let (g, gb) = m.blocks.iter().find_map(|b| if let Mixer::Gdp(g) = &b.mixer { Some((*g, b)) } else { None }).unwrap();
-        let a = m.blocks.iter().find_map(|b| if let Mixer::Attn(a) = &b.mixer { Some(*a) } else { None }).unwrap();
-        let q = m.blocks.iter().find_map(|b| if let Ffn::Moe(q) = &b.ffn { Some(*q) } else { None }).unwrap();
-        let (du, dd) = m.blocks.iter().find_map(|b| if let Ffn::Dense(u, d) = &b.ffn { Some((*u, *d)) } else { None }).unwrap();
-        let route: [u32; 31] = std::array::from_fn(|i| if i == 0 || i >= 21 { 0 } else { 1 });
-        let mut route = route;
-        { let c = self.svc.cache.lock().unwrap(); let mut r = (0..c.0.slots.len()).filter(|&x| c.0.slots[x] >= 0); for x in &mut route[21..31] { *x = r.next().unwrap() as u32 * 37 % 4000 + 100; } }
-        s.copy_h2d(sc.route, route.as_ptr() as *const u8, 124);
-        s.sync();
-        let mut total = 0.0;
-        let mut t = |name: &str, per_token: usize, bytes: usize, f: &dyn Fn()| {
-            let n = 300;
-            f(); s.sync();
-            let t0 = Instant::now();
-            for _ in 0..n { f(); }
-            s.sync();
-            let us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
-            total += us * per_token as f64;
-            println!("{name:28} {us:8.1} us x {per_token:3} = {:7.0} us  {:5.0} GB/s", us * per_token as f64, bytes as f64 / us / 1000.0);
-        };
-        let f = FfnA { sw: q.s1.w, ss: q.s1.s, sx: sc.xr, sy: sc.hid, arena: self.arena, route: sc.route, ex: sc.lat, ey: sc.hid + 16384 };
-        let half = (cpu::W_NIB + cpu::W_SCL) * KX;
-        let at = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: 0, pos: 4095, t: 1, chunk: 32, stride: 4096, eps: 1e-6 };
-        t("wide", 69, 0, &|| self.wide(k.d_wide, 1, Some((sc.um, 0, &gb.awrite)), Some((sc.xa, &gb.aread)), Some((sc.xr, &gb.aread))));
-        t("router (gate + down)", 28, q.down.bytes() + 512 * H * 4, &|| s.launch(self.kt.d_router[0], (128 + 192, 1), 96, &Router { gate: q.gate, dw: q.down.w, ds: q.down.s, x: sc.xr, logits: sc.logits, lat: sc.lat }));
-        t("route + mail", 28, 0, &|| s.launch(k.d_route, (1, 1), 32, &RouteA { logits: sc.logits, bias: q.bias, lat: sc.lat, table: self.table, route: sc.route + 1024, mail: p(self.mails) + (MOE * VT * 4096 - 4096) as Ptr, seq: 0, batch: 1 }));
-        t("GDP projection", 32, g.proj.bytes(), &|| self.gemv(&g.proj, sc.xa, sc.proj, 1));
-        t("GDP recurrence", 32, 0, &|| s.launch(k.d_gdp, (24, 1), 256, &GdpA { x: sc.proj, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, out: sc.o, st: self.state, c: 0, s: (32 * CONV) as Ptr, ring: 0, t: 1, eps }));
-        t("GDP output", 32, g.out.bytes(), &|| self.gemv(&g.out, sc.o, sc.um, 1));
-        t("experts + shared, layer 1", 28, q.s1.bytes() + half, &|| s.launch(self.kt.d_ffn1[0], (1024 + 214, 1), 96, &f));
-        t("experts + shared, layer 2", 28, q.s2.bytes() + half, &|| s.launch(self.kt.d_ffn2[0], (768 + 60, 1), 128, &FfnA { sw: q.s2.w, ss: q.s2.s, sx: sc.hid, sy: sc.us, ex: sc.hid + 16384, ey: sc.part, ..f }));
-        t("merge", 28, 0, &|| s.launch(k.d_merge, (1, 1), 256, &Merge { route: sc.route, part: sc.part, flag: 0, cpu: 0, norm: q.norm, out: sc.conv, seq: 0, eps }));
-        t("latent up", 28, q.up.bytes(), &|| self.gemv(&q.up, sc.conv, sc.uu, 1));
-        t("attention projection", 8, a.proj.bytes(), &|| self.gemv(&a.proj, sc.xa, sc.proj, 1));
-        t("attention output", 8, a.out.bytes(), &|| self.gemv(&a.out, sc.o, sc.um, 1));
-        t("indexer score + top 2048", 8, 0, &|| { s.launch(self.kt.d_idx_score[0], (32, 1), 32, &AttnA { x: sc.iq, ..at }); self.top(sc.score, sc.list, 4096, 4096, 1, 1); });
-        t("dot + softmax + values", 8, 0, &|| { s.launch(k.a_dot, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.a_soft, (16, 1), 256, &at); s.launch(k.a_val, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.d_attn_sum, (16, 1), 256, &at); });
-        t("dense up", 4, du.bytes(), &|| s.launch(self.kt.d_gemv_3072_act[0], (groups(du.n, 4), 1), 96, &Gemv { w: du.w, s: du.s, x: sc.xr, y: sc.hid, rows: du.n as i32 }));
-        t("dense down", 4, dd.bytes(), &|| self.gemv(&dd, sc.hid, sc.us, 1));
-        t("output head", 1, m.head.bytes(), &|| self.gemv(&m.head, sc.xa, sc.vocab, 1));
-        if let Some(d) = &m.draft { t("draft head, one guess", 0, 0, &|| self.draft_step(d, p(self.h_ids), sc.xa, 1, 2048, sc.token + 68, p(self.guess_at(0)), p(self.mails) + (MOE * VT * 4096) as Ptr)); }
-        println!("sum {:.2} ms per token", total / 1000.0);
-        self.bandwidth();
     }
 
     /// Speed of whole tokens if every expert were in VRAM: the GPU's table points all experts at resident slots for the test.
@@ -1066,136 +777,14 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.reset();
     }
 
-    /// Times the prefill kernels on a full mixer pass (2048 tokens) or chunk.
-    pub fn profile_prefill(&mut self) {
-        self.reset();
-        self.prompt_room(2 * SUB);
-        let m = self.m.clone();
-        let (k, s, sc, eps) = (self.k, self.main, &self.sc, m.eps);
-        let (g, gb) = m.blocks.iter().find_map(|b| if let Mixer::Gdp(g) = &b.mixer { Some((*g, b)) } else { None }).unwrap();
-        let a = m.blocks.iter().find_map(|b| if let Mixer::Attn(a) = &b.mixer { Some(*a) } else { None }).unwrap();
-        let q = m.blocks.iter().find_map(|b| if let Ffn::Moe(q) = &b.ffn { Some(*q) } else { None }).unwrap();
-        let (du, dd) = m.blocks.iter().find_map(|b| if let Ffn::Dense(u, d) = &b.ffn { Some((*u, *d)) } else { None }).unwrap();
-        let n = SUB;
-        let mut total = 0.0;
-        // `times`: passes of 2048 tokens for a 4096-token prompt
-        let mut t = |name: &str, times: usize, macs: f64, f: &dyn Fn()| {
-            f(); s.sync();
-            let t0 = Instant::now();
-            for _ in 0..4 { f(); }
-            s.sync();
-            let us = t0.elapsed().as_secs_f64() * 1e6 / 4.0;
-            total += us * times as f64;
-            println!("{name:28} {us:8.0} us x {times:3} = {:7.1} ms  {:5.1} T mult-adds/s", us * times as f64 / 1000.0, macs / us / 1e6);
-        };
-        let mac = |m: &Mat| (m.k * m.n * n) as f64;
-        t("wide", 69 * 2, 0.0, &|| self.wide(k.p_wide, n, Some((sc.um, 0, &gb.awrite)), Some((sc.xa, &gb.aread)), Some((sc.xr, &gb.aread))));
-        t("gate", 56, (n * 512 * H * 2) as f64, &|| s.launch(k.p_gate, (groups(n, 128), 4), 128, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: n as i32 }));
-        t("latent down", 56, mac(&q.down), &|| self.gemm(&q.down, sc.xr, sc.lat, n, false));
-        t("route", 56, 0.0, &|| s.launch(k.p_route, (n as u32, 1), 32, &PRoute { logits: sc.logits, bias: q.bias, ids: p(self.h_route), wts: p(self.h_wts) }));
-        t("GDP projection", 64, mac(&g.proj), &|| self.gemm(&g.proj, sc.xa, sc.proj, n, false));
-        let z = (32 * CONV) as Ptr;
-        let x = PGdp { x: sc.proj, c: sc.conv, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, conv_in: self.state[1], conv_out: self.state[2], ssm_in: self.state[1] + z, ssm_out: self.state[2] + z, o: sc.o, t: n as i32, eps };
-        t("GDP convolution", 64, 0.0, &|| s.launch(k.p_conv, (66, n as u32), 256, &x));
-        t("GDP recurrence", 64, 0.0, &|| s.launch(k.p_gdp, (24, 16), 32, &x));
-        t("GDP norm", 64, 0.0, &|| s.launch(k.p_gdp_norm, (24, n as u32), 32, &x));
-        t("GDP output", 64, mac(&g.out), &|| self.gemm(&g.out, sc.o, sc.um, n, false));
-        t("attention, all of it", 16, 0.0, &|| self.attention(&a, sc.xa, sc.um, 2048, n));
-        t("shared expert 1", 56, mac(&q.s1), &|| self.gemm(&q.s1, sc.xr, sc.inter, n, true));
-        t("shared expert 2", 56, mac(&q.s2), &|| self.gemm(&q.s2, sc.inter, sc.us, n, false));
-        t("latent up", 56, mac(&q.up), &|| self.gemm(&q.up, sc.lat, sc.uu, n, false));
-        t("dense up", 8, mac(&du), &|| self.gemm(&du, sc.xr, sc.inter, n, true));
-        t("dense down", 8, mac(&dd), &|| self.gemm(&dd, sc.inter, sc.us, n, false));
-        // 160 experts with 128 tokens each = 20480 pairs = one chunk of 2048
-        for cap in [TASKS] {
-            let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap, batches: vec![] };
-            let mut i = 0u32;
-            for e in 0..160 { let v: Vec<u32> = (0..128).map(|_| { i += 1; (i - 1) % (n * KX) as u32 }).collect(); w.add(&v, self.slot(30 + e * 7), None); }
-            w.close(None);
-            s.copy_h2d(sc.groups, self.h_groups as *const u8, w.ng * 16);
-            s.copy_h2d(sc.tasks, self.h_tasks as *const u8, w.nt * 4);
-            s.sync();
-            {
-                let f2 = k.p_expert2;
-                t("routed experts", 56, w.nt as f64 * (2 * I * L) as f64, &|| for b in &w.batches {
-                    let x = ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part };
-                    s.launch(k.p_expert1, ((b.g1 - b.g0) as u32, 16), 128, &x);
-                    s.launch(f2, ((b.g1 - b.g0) as u32, 3), 128, &x);
-                });
-            }
-        }
-        t("merge", 56, 0.0, &|| s.launch(k.p_merge, (n as u32, 1), 256, &PMerge { wts: p(self.h_wts), on_gpu: p(self.h_on), part: sc.part, cpu: 0, norm: q.norm, out: sc.lat, eps }));
-        println!("sum {:.2} s for 4096 tokens = {:.0} tok/s", total / 1e6, 4096.0 / total * 1e6);
-        self.main.sync();
-        self.sc = self.small;
-        self.fit_kv(1);
-        self.reset();
-    }
-    /// Streaming speed over weights that do not fit the GPU's cache.
-    pub fn bandwidth(&self) {
-        let s = self.main;
-        let run = |name: &str, list: &[Mat]| {
-            let bytes: usize = list.iter().map(|m| m.bytes()).sum();
-            let mut best = f64::MAX;
-            for _ in 0..6 {
-                s.sync();
-                let t = Instant::now();
-                for m in list { self.gemv(m, self.sc.xa, self.sc.vocab, 1); }
-                s.record(self.ev[7]);
-                s.sync();
-                best = best.min(t.elapsed().as_secs_f64());
-            }
-            println!("{name:44} {:6.0} MB {:6.0} GB/s", bytes as f64 / 1e6, bytes as f64 / best / 1e9);
-        };
-        let mats: Vec<Mat> = self.m.blocks.iter().filter_map(|b| if let Mixer::Gdp(g) = &b.mixer { Some(g.proj) } else { None }).collect();
-        run("all GDP projections, one after another", &mats);
-        run("output head", &[self.m.head]);
-        let h = self.m.head;
-        let cut = |base: Ptr, n: usize| -> Vec<Mat> { (0..n).map(|i| { let w = base + (i * 18432 * 3264) as Ptr; Mat { w, s: w + (18432 * 3072) as Ptr, k: 3072, n: 18432 } }).collect() };
-        run("output head memory, as 14 matrices", &cut(h.w, 14));
-        for g in [0, self.arena_len / 4, self.arena_len / 2] { run(&format!("expert arena at {:.1} GiB, as 14 matrices", g as f64 / (1u64 << 30) as f64), &cut(self.arena + g as Ptr, 14)); }
-    }
     pub fn timeline(&self) {
         let l = self.svc.line.lock().unwrap();
-        let moe: Vec<usize> = self.m.blocks.iter().enumerate().filter(|b| matches!(b.1.ffn, Ffn::Moe(_))).map(|b| b.0).collect();
+        let moe = self.m.moe_blocks();
         let n = l.n.max(1) as f64;
         println!("launching a token takes the CPU {:.0} us; time from the previous MoE layer's mail to this one's (us), CPU answer time, cold experts:", l.launch * 1e6 / l.launches.max(1) as f64);
         for i in 0..MOE { println!("  block {:2} {:6.0} {:6.0} {:5.2}", moe[i], l.gap[i] * 1e6 / n, l.reply[i] * 1e6 / n, l.cold[i] as f64 / n); }
         println!("  slow moments (token, layer, reply ms, gap ms): {:?}", l.worst.iter().take(40).map(|w| (w.1, w.2, (w.0 * 1e3) as i32, (w.3 * 1e3) as i32)).collect::<Vec<_>>());
         println!("  total {:.0} us", l.gap.iter().sum::<f64>() * 1e6 / n);
-    }
-
-    /// After `feed`: scores every position for the last attention layer again and compares the GPU's choice of 2048 with a
-    /// plain sort, and the scores with ones computed here from the cached keys.
-    pub fn verify_indexer(&self) -> Result<String, String> {
-        let n = self.tokens.len();
-        if n <= TOPN { return Ok("context too short for the indexer".into()); }
-        let sc = &self.sc;
-        let a = self.m.blocks.iter().rev().find_map(|b| if let Mixer::Attn(a) = &b.mixer { Some(a) } else { None }).unwrap();
-        self.main.sync();
-        self.main.launch(self.kt.d_idx_score[0], (groups(n, 128), 1), 32, &AttnA { x: sc.iq, kv: self.kv_end, q: 0, iw: sc.aiw, nw: 0, nb: 0, y: 0, score: sc.score, list: 0, dots: 0, part: 0, layer: a.layer as i32, pos: n as i32 - 1, t: 1, chunk: 32, stride: n as i32, eps: 1e-6 });
-        self.top(sc.score, sc.list, n, n, 1, 1);
-        self.main.sync();
-        let get = |p: Ptr, bytes: usize| { let mut v = vec![0u32; bytes / 4]; self.main.copy_d2h(v.as_mut_ptr() as *mut u8, p, bytes); self.main.sync(); v };
-        let f = |v: Vec<u32>| v.into_iter().map(f32::from_bits).collect::<Vec<f32>>();
-        let score = f(get(sc.score, n * 4));
-        let list = get(sc.list, TOPN * 4);
-        let mut want: Vec<u32> = (0..n as u32).collect();
-        want.sort_by(|&x, &y| score[y as usize].total_cmp(&score[x as usize]).then(x.cmp(&y)));
-        want.truncate(TOPN);
-        want.sort();
-        if want != list { return Err(format!("the GPU's 2048 positions differ from a plain sort in {} places", want.iter().zip(&list).filter(|(a, b)| a != b).count())); }
-        let (q, w) = (f(get(sc.iq, 2048)), f(get(sc.aiw, 16)));
-        let mut worst = 0f32;
-        let step = (n / 400).max(1);
-        for j in (0..n).step_by(step) {
-            let at = self.kv_end - ((j / KV_POS + 1) * KV_BLOCK) as Ptr + (a.layer * KV_POS * 1280 + KV_POS * 1024 + j % KV_POS * 256) as Ptr;
-            let k: Vec<f32> = get(at, 256).iter().flat_map(|&x| [x as u16, (x >> 16) as u16]).map(crate::gguf::f16_to_f32).collect();
-            let s: f32 = (0..4).map(|h| w[h] * (0..128).map(|i| q[h * 128 + i] * k[i]).sum::<f32>().max(0.0)).sum();
-            worst = worst.max((s - score[j]).abs());
-        }
-        let top = score.iter().copied().fold(f32::MIN, f32::max);
-        Ok(format!("the 2048 chosen of {n} positions match a plain sort exactly (from {} to {}); scores recomputed on the CPU differ by at most {worst:.1e} (best score {top:.2})", list[0], list[TOPN - 1]))
     }
 
     fn start_service(&self) {
@@ -1204,9 +793,9 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         std::thread::Builder::new().name("cold experts".into()).spawn(move || {
             cpu::pin(0);
             let mut step = 0u64; // layers answered, as a sequence counter
-            let mut inter = vec![0f32; VT * KX * I];
-            let mut part = vec![0f32; VT * KX * L];
-            let mut lat = vec![[0f32; L]; VT];
+            let mut inter = vec![0f32; VT * KX * XM];
+            let mut part = vec![0f32; VT * KX * XO];
+            let mut lat = vec![[0f32; XI]; VT];
 
             let mut used: Vec<u32> = Vec::with_capacity(MOE * KX);
             let mut st = Stats::default();
@@ -1218,7 +807,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
                 let want = step as u32 + 1;
                 if want == svc.target.load(Acquire) { std::hint::spin_loop(); continue; }
                 let mi = (want as usize - 1) % MOE;
-                let mail = |t: usize| unsafe { &*((mails + (mi * VT + t) * 4096) as *const Mail) };
+                let mail = |t: usize| unsafe { &*((mails + (mi * VT + t) * MAIL) as *const Mail) };
                 let wait = |t: usize| { let mut n = 0u32; while (mail(t).seq.load(Acquire).wrapping_sub(want) as i32) < 0 { n += 1; if n > 4_000_000 { std::thread::yield_now(); } else { std::hint::spin_loop(); } } };
                 wait(0);
                 let now = Instant::now();
@@ -1240,7 +829,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
                 if nc > 0 {
                     let t0 = Instant::now();
                     let (ip, pp) = (inter.as_mut_ptr() as usize, part.as_mut_ptr() as usize);
-                    let per = 16;
+                    let (per, pieces) = (16, maths::PIECES);
                     // Tokens that share an expert share one read of it from RAM: `of[u]` lists the entries of expert u.
                     let mut of = [(0usize, [0usize; VT], 0usize); VT * KX];
                     let mut nu = 0;
@@ -1255,16 +844,16 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
                     let (cold, lat, of) = (&cold, &lat, &of);
                     pool.run(nu * per, &|j| unsafe {
                         let (o, q) = (&of[j / per], j % per);
-                        for &e in &o.1[..o.2] { cpu::layer1(m.expert(o.0), lat[cold[e].2].as_ptr(), q * I / per, (q + 1) * I / per, (ip as *mut f32).add(e * I)); }
+                        for &e in &o.1[..o.2] { maths::layer1(m.weights(o.0), lat[cold[e].2].as_ptr(), q * XM / per, (q + 1) * XM / per, (ip as *mut f32).add(e * XM)); }
                     });
-                    pool.run(nu * cpu::PIECES, &|j| unsafe {
-                        let (o, q) = (&of[j / cpu::PIECES], j % cpu::PIECES);
-                        for &e in &o.1[..o.2] { cpu::layer2(m.expert(o.0), (ip as *const f32).add(e * I), q, (pp as *mut f32).add(e * L)); }
+                    pool.run(nu * pieces, &|j| unsafe {
+                        let (o, q) = (&of[j / pieces], j % pieces);
+                        for &e in &o.1[..o.2] { maths::layer2(m.weights(o.0), (ip as *const f32).add(e * XM), q, (pp as *mut f32).add(e * XO)); }
                     });
                     for t in 0..batch {
-                        let mut sum = [0f32; L];
-                        for e in 0..nc { if cold[e].2 == t { unsafe { cpu::axpy(cold[e].1, part.as_ptr().add(e * L), sum.as_mut_ptr(), L) }; } }
-                        unsafe { std::ptr::copy_nonoverlapping(sum.as_ptr(), (replies + (mi * VT + t) * L * 4) as *mut f32, L); }
+                        let mut sum = [0f32; XO];
+                        for e in 0..nc { if cold[e].2 == t { unsafe { cpu::axpy(cold[e].1, part.as_ptr().add(e * XO), sum.as_mut_ptr(), XO) }; } }
+                        unsafe { std::ptr::copy_nonoverlapping(sum.as_ptr(), (replies + (mi * VT + t) * XO * 4) as *mut f32, XO); }
                     }
                     unsafe { (*((flags + mi * 64) as *const AtomicU32)).store(want, Release); }
                     st.cpu_us += t0.elapsed().as_micros() as u64;
@@ -1315,6 +904,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             self.last_n = 0;
             self.tokens.truncate(pos);
         }
+        self.turned();
         let reused = self.tokens.len();
         let rest = &ids[reused..want];
         for (at, p) in self.pictures.clone() { if at < want && at + p.tokens() > reused && p.seen().is_none() && !self.cancel.load(Relaxed) { self.read_picture(&p); } }
@@ -1326,7 +916,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
     /// Loads the picture reader into RAM if it is not there yet. Needed before a prompt with these pictures (and their places).
     pub fn open_eyes(&mut self, file: Option<&std::path::Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String> {
         for (at, p) in pictures {
-            if Eyes::room(p) + at.div_ceil(KV_POS).max(1) * KV_BLOCK + FEWEST * SLOT > self.arena_len { return Err("this picture needs more VRAM than this graphics card can spare: send a smaller one".into()); }
+            if Eyes::room(p) + at.div_ceil(KV_POS).max(1) * KV_BLOCK + FEWEST * self.m.slot() > self.arena_len { return Err("this picture needs more VRAM than this graphics card can spare: send a smaller one".into()); }
         }
         if self.eyes.is_none() { self.eyes = Some(Eyes::load(file.ok_or("there is no picture reader")?)?); }
         Ok(())
@@ -1337,22 +927,6 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.main.sync();
         self.room(pos, size);
         self.eyes.as_ref().expect("open_eyes comes first").read(p, self.kv_end - (pos.div_ceil(KV_POS).max(1) * KV_BLOCK + size) as Ptr, self.main, self.copy, &self.ferry);
-    }
-    /// Puts what the picture reader saw where the embeddings of the pictures' tokens would be, in a chunk from `pos` on.
-    fn place_pictures(&self, pos: usize, t: usize) {
-        let rows = t.next_multiple_of(SUB).min(self.opt.chunk) / 2; // fit into sc.um
-        for (at, p) in &self.pictures {
-            let (mut i, end) = (pos.max(*at), (pos + t).min(at + p.tokens()));
-            while i < end {
-                let n = rows.min(end - i);
-                let seen = &p.seen().expect("read before the prompt")[(i - at) * H..];
-                self.main.sync(); // the piece before has left sc.um
-                self.main.copy_h2d(self.sc.um, seen.as_ptr() as _, n * H * 4);
-                #[repr(C)] #[derive(Clone, Copy)] struct Put { x: Ptr, st: Ptr }
-                self.main.launch(self.k.v_put, (n as u32, 1), 256, &Put { x: self.sc.um, st: self.sc.st + ((i - pos) * 3 * H * 4) as Ptr });
-                i += n;
-            }
-        }
     }
     /// Keeps a checkpoint at this position of the next prompt: a point where other conversations are likely to branch off.
     pub fn split_at(&mut self, pos: usize) { if pos >= 1024 { self.splits.push(pos); } }
@@ -1410,6 +984,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             self.marks.push(Checkpoint { pos: *pos, buf, base: *base });
         }
         self.tokens = p.tokens;
+        self.restored();
         (self.pairs, self.last_n) = (0, 0); // the draft head starts afresh: that costs a few guesses, no correctness
     }
     pub fn reset(&mut self) {
@@ -1417,6 +992,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.main.zero(self.state[self.ring], STATE);
         self.main.sync();
         self.tokens.clear();
+        self.turned();
         (self.pairs, self.last_n) = (0, 0);
         while let Some(m) = self.marks.pop() { self.spare.push(m.buf); }
     }
@@ -1447,9 +1023,16 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.flag_seq
     }
     fn flush(&self) { self.main.record(self.ev[7]); }
+    /// After the router: the experts' inputs of `t` tokens (sc.lat) to RAM beside the main queue. The CPU waits for them in
+    /// `experts`; nothing writes sc.lat before the layer has taken the CPU's results.
+    fn lat_to_ram(&self, t: usize) {
+        self.main.record(self.lat_ready);
+        self.back.wait_event(self.lat_ready);
+        self.back.copy_d2h(self.h_lat as *mut u8, self.sc.lat, t * XI * 2);
+        self.back.record(self.lat_copied);
+    }
 
-    /// Prefill that also returns the logits of every position from `from` on (for checks; slow).
-    pub fn prefill_logits(&mut self, ids: &[u32], from: usize, f: &mut dyn FnMut(&[f32])) { self.prefill(ids, Some((from, f))); }
+    /// Reads tokens in chunks; `logits` also gets the logits of every position from the given one on (for checks; slow).
     pub fn prefill(&mut self, ids: &[u32], mut logits: Option<(usize, &mut dyn FnMut(&[f32]))>) {
         self.wait_service();
         let t0 = Instant::now();
@@ -1461,14 +1044,17 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             let t = (ids.len() - at).min(self.opt.chunk).min(split.unwrap_or(usize::MAX));
             self.ring_of(PARTS); // gives the borrowed slots back first: the room for this chunk may come out of them
             self.prompt_room(t);
-            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).clamp(PARTS, MAX_PARTS)); // at most an eighth of the experts in VRAM
+            // at most an eighth of the experts in VRAM, and no more than a layer streams
+            let streamed = self.missing().saturating_sub(self.svc.cache.lock().unwrap().0.ahead.len());
+            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, MAX_PARTS));
             if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
             self.last_chunk = at + t == ids.len();
+            { let svc = self.svc.clone(); let g = svc.cache.lock().unwrap(); self.fetch_ahead(&g.0, 0); }
             self.chunk(&ids[at..at + t]);
             if let Some((from, f)) = logits.as_mut().filter(|l| l.0 < at + t) {
                 // FP32 head reads of all tokens, then the decode head one token at a time
                 let m = self.m.clone();
-                self.wide(self.k.d_wide, t, None, Some((self.sc.xa, &m.head_read)), None);
+                self.hidden(t);
                 for i in from.saturating_sub(at)..t {
                     self.gemv(&m.head, self.sc.xa + (i * H * 4) as Ptr, self.sc.vocab, 1);
                     let l = self.read_logits(self.sc.vocab);
@@ -1476,30 +1062,16 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
                 }
             }
             self.last_n = 0;
-            if let Some(d) = &self.m.clone().draft {
-                // the draft head sees the last SEEN pairs of the prompt
-                self.wide(self.k.d_wide, t, None, Some((self.sc.xa, &self.m.head_read)), None);
-                let st = ids.len().saturating_sub(SEEN).max(at) - at;
-                for i in (st..t.saturating_sub(1)).step_by(VT) {
-                    let n = VT.min(t - 1 - i);
-                    self.draft_in(d, p(self.h_ids) + (i * 4 + 4) as Ptr, self.sc.xa + (i * H * 4) as Ptr, n, self.pairs);
-                    self.pairs += n;
-                }
-                if at + t == ids.len() {
-                    let r = &self.m.head_read;
-                    self.main.launch(self.k.d_wide, (1, 1), 256, &Wide { st: self.sc.st + ((t - 1) * 3 * H * 4) as Ptr, u1: 0, u2: 0, n1: r.norm, o1: self.small.xa, n2: 0, o2: 0, wr: [0.0; 3], rt: [0.0; 3], r1: r.r, r2: [0.0; 3], eps: self.m.eps });
-                    (self.last_h, self.last_n) = (self.small.xa, 1);
-                }
-                self.main.sync();
-            }
+            self.prompt_pairs(ids, at, t);
             self.tokens.extend_from_slice(&ids[at..at + t]);
             at += t;
             if at < ids.len() { self.mark(split == Some(t)); }
         }
         self.main.sync();
         self.copy.sync();
+        self.back.sync();
         self.sc = self.small;
-        self.ring_of(PARTS);
+        self.set_ahead(0);
         self.fit_kv(self.tokens.len() + 1);
         self.rebalance((ids.len() / 16).min(1200));
         self.times[5] += t0.elapsed().as_secs_f64();
@@ -1513,125 +1085,43 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.room(pos, size);
         let mut at = self.kv_end - (pos.div_ceil(KV_POS).max(1) * KV_BLOCK + size) as Ptr;
         self.sc = self.small.sized(&mut |n| { let p = at; at += n.next_multiple_of(4096) as Ptr; p }, c, 0);
+        self.set_ahead((t / AHEAD_TOKENS).min(self.missing() * 4 / 3).min(self.n_slots / 8));
     }
-    fn chunk(&mut self, ids: &[u32]) {
-        let m = self.m.clone();
-        let t = ids.len();
-        let pos = self.tokens.len();
-        let k = self.k;
-        let s = self.main;
-        let eps = m.eps;
-        for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }
-        s.launch(k.d_embed, (t as u32, 1), 96, &Embed { table: m.embed_dev, ids: p(self.h_ids), st: self.sc.st });
-        self.place_pictures(pos, t);
-        let (r1, r2) = self.next_reads(&m, 0);
-        self.wide(k.p_wide, t, None, r1, r2);
-        let ring0 = self.ring;
-        let subs = t.div_ceil(SUB);
-        let mut gi = 0;
-        for (b, blk) in m.blocks.iter().enumerate() {
-            let mut seq = 0;
-            if let Ffn::Moe(q) = &blk.ffn {
-                let sc = &self.sc;
-                s.launch(k.p_gate, (groups(t, 128), 4), 128, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: t as i32 });
-                self.gemm(&q.down, sc.xr, sc.lat, t, false);
-                s.launch(k.p_route, (t as u32, 1), 32, &PRoute { logits: sc.logits, bias: q.bias, ids: p(self.h_route), wts: p(self.h_wts) });
-                s.copy_d2h(self.h_lat as *mut u8, sc.lat, t * L * 2);
-                seq = self.signal();
-                self.flush();
-            }
-            let sc = &self.sc;
-            for j in 0..subs {
-                let (o, n) = (j * SUB, SUB.min(t - j * SUB));
-                let x = sc.xa + (o * H * 2) as Ptr;
-                let um = sc.um + (o * H * 2) as Ptr;
-                match &blk.mixer {
-                    Mixer::Gdp(g) => {
-                        self.gemm(&g.proj, x, sc.proj, n, false);
-                        let (from, to) = (self.state[(ring0 + j) % RING], self.state[(ring0 + j + 1) % RING]);
-                        let (c, z) = ((gi * CONV) as Ptr, (32 * CONV + gi * SSM) as Ptr);
-                        let a = PGdp { x: sc.proj, c: sc.conv, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, conv_in: from + c, conv_out: to + c, ssm_in: from + z, ssm_out: to + z, o: sc.o, t: n as i32, eps };
-                        s.launch(k.p_conv, (66, n as u32), 256, &a);
-                        s.launch(k.p_gdp, (24, 16), 32, &a);
-                        s.launch(k.p_gdp_norm, (24, n as u32), 32, &a);
-                        self.gemm(&g.out, sc.o, um, n, false);
-                    }
-                    Mixer::Attn(a) => self.attention(a, x, um, pos + o, n),
-                }
-            }
-            if matches!(blk.mixer, Mixer::Gdp(_)) { gi += 1; }
-            let (r1, r2) = self.next_reads(&m, b + 1);
-            let sc = &self.sc;
-            let xf = sc.xr;
-            match &blk.ffn {
-                Ffn::None => self.wide(k.p_wide, t, Some((sc.um, 0, &blk.awrite)), r1, r2),
-                Ffn::Dense(up, down) => {
-                    self.wide(k.p_wide, t, Some((sc.um, 0, &blk.awrite)), Some((xf, &blk.fread)), None);
-                    for o in (0..t).step_by(SUB) {
-                        let n = SUB.min(t - o);
-                        self.gemm(up, xf + (o * H * 2) as Ptr, sc.inter, n, true);
-                        self.gemm(down, sc.inter, sc.us + (o * H * 2) as Ptr, n, false);
-                    }
-                    self.wide(k.p_wide, t, Some((sc.us, 0, &blk.fwrite)), r1, r2);
-                }
-                Ffn::Moe(q) => {
-                    self.wide(k.p_wide, t, Some((sc.um, 0, &blk.awrite)), Some((xf, &blk.fread)), None);
-                    for o in (0..t).step_by(TASKS) {
-                        let n = TASKS.min(t - o);
-                        self.gemm(&q.s1, xf + (o * H * 2) as Ptr, sc.inter, n, true);
-                        self.gemm(&q.s2, sc.inter, sc.us + (o * H * 2) as Ptr, n, false);
-                    }
-                    self.flush();
-                    let cpu = self.experts(q, t, seq);
-                    let sc = &self.sc;
-                    s.launch(k.p_merge, (t as u32, 1), 256, &PMerge { wts: p(self.h_wts), on_gpu: p(self.h_on), part: sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, norm: q.norm, out: sc.lat, eps });
-                    self.gemm(&q.up, sc.lat, sc.uu, t, false);
-                    self.wide(k.p_wide, t, Some((sc.us, sc.uu, &blk.fwrite)), r1, r2);
-                }
-            }
-            if b % 8 == 7 { self.flush(); }
-        }
-        self.ring = (ring0 + subs) % RING;
-        let t1 = Instant::now();
-        s.sync();
-        self.times[4] += t1.elapsed().as_secs_f64();
+    /// How many experts of a layer are not in VRAM, on average.
+    fn missing(&self) -> usize { (MOE * EXPERTS).saturating_sub(self.n_slots).div_ceil(MOE) }
+    /// Sets how many slots are kept for experts fetched ahead; the idlest experts give way. Only with both streams idle.
+    fn set_ahead(&mut self, n: usize) {
+        self.coming.clear();
         let svc = self.svc.clone();
-        let g = svc.cache.lock().unwrap();
-        self.push_table(&g.0);
-    }
-
-    fn attention(&self, a: &Attn, x: Ptr, um: Ptr, pos: usize, n: usize) {
-        let (k, s, sc) = (self.k, self.main, &self.sc);
-        self.gemm(&a.proj, x, sc.proj, n, false);
-        let end = pos + n;
-        let base = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32, pos: pos as i32, t: n as i32, chunk: 64, stride: end as i32, eps: 1e-6 };
-        s.launch(k.p_attn_prep, (n as u32, 1), 256, &base);
-        if end > TOPN {
-            s.launch(k.p_idx_norm, (n as u32, 1), 256, &AttnA { x, nw: a.qw, nb: a.qb_b, y: um, ..base }); // um is free until the output
-            self.gemm(&a.qb, um, sc.iq, n, false);
+        let mut g = svc.cache.lock().unwrap();
+        let c = &mut g.0;
+        if n == c.ahead.len() { return; }
+        self.copy.sync();
+        while c.ahead.len() > n { let s = c.ahead.pop().unwrap(); c.slots[s as usize] = -1; }
+        while c.ahead.len() < n {
+            let Some((s, _)) = c.idlest() else { break };
+            if c.slots[s] >= 0 { let old = c.slots[s] as usize; c.table[old] = -1; }
+            c.slots[s] = -2;
+            c.ahead.push(s as u32);
         }
-        let batch = sc.abatch.min(sc.score_len / end).max(1);
-        for o in (0..n).step_by(batch) {
-            let c = batch.min(n - o);
-            let last = pos + o + c;
-            let off = |b: Ptr, per: usize| b + (o * per) as Ptr;
-            let mut t = AttnA { q: off(sc.aq, 4096 * 4), iw: off(sc.aiw, 16), y: off(sc.o, 4096 * 2), pos: (pos + o) as i32, t: c as i32, ..base };
-            if last > TOPN {
-                s.launch(k.p_idx_score, (groups(last, 128), c as u32), 32, &AttnA { x: off(sc.iq, 1024), ..t });
-                self.top(sc.score, sc.list, end, pos + o + 1, 1, c);
-                t.list = sc.list;
-            }
-            let g = (groups(last.min(TOPN), 64), c as u32);
-            s.launch(k.a_dot, g, 32, &t);
-            s.launch(k.a_soft, (16, c as u32), 256, &t);
-            s.launch(k.a_val, g, 32, &t);
-            s.launch(k.p_attn_sum, (16, c as u32), 256, &t);
-        }
-        self.gemm(&a.out, sc.o, um, n, false);
+        self.push_table(c);
     }
-
+    /// While the GPU is busy with what comes before layer `mi`'s experts: brings in the busiest ones that are missing. In a long
+    /// prompt nearly every expert is needed, so it does not matter that nobody has asked for them yet.
+    fn fetch_ahead(&mut self, c: &Cache, mi: usize) {
+        self.coming.clear();
+        if c.ahead.is_empty() { return; }
+        let lay = mi * EXPERTS;
+        let mut want: Vec<usize> = (lay..lay + EXPERTS).filter(|&e| c.table[e] == -1).collect();
+        want.sort_by(|&a, &b| c.score(b).total_cmp(&c.score(a)));
+        want.truncate(c.ahead.len());
+        self.copy.wait_event(self.ahead_done);
+        for (&e, &s) in want.iter().zip(&c.ahead) { self.bring(e, self.slot(s as usize)); }
+        self.copy.record(self.ahead_ready);
+        self.coming = want;
+    }
     /// Routed experts of one layer pass. Returns whether the CPU computed any.
-    fn experts(&mut self, q: &Moe, t: usize, seq: u32) -> bool {
+    fn experts(&mut self, mi: usize, t: usize, seq: u32) -> bool {
         let t0 = Instant::now();
         let fl = self.flag as usize;
         spin(|| unsafe { (*(fl as *const AtomicU32)).load(Acquire) } == seq);
@@ -1649,7 +1139,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         let svc = self.svc.clone();
         let mut g = svc.cache.lock().unwrap();
         let (c, st) = &mut *g;
-        let lay = q.mi * EXPERTS;
+        let lay = mi * EXPERTS;
         let keep = (1.0 - 1.0 / 160.0f32).powi(t as i32);
         for e in 0..EXPERTS { c.heat[lay + e] = c.heat[lay + e] * keep + (1.0 - keep) * count(e) as f32 / t as f32; }
         if self.last_chunk {
@@ -1660,9 +1150,11 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             for x in (t.saturating_sub(2000)..t).rev() { for &e in &route[x * KX..(x + 1) * KX] { c.heat[lay + e as usize] += w; } w *= d; }
         }
         let (mut hot, mut cold): (Vec<usize>, Vec<usize>) = (0..EXPERTS).filter(|&e| count(e) > 0).partition(|&e| c.table[lay + e] >= 0);
+        let coming = std::mem::take(&mut self.coming);
+        cold.retain(|&e| !coming.contains(&(lay + e)));
         // Missing experts: the CPU takes the least used ones, PCIe the rest, so that both finish together.
         cold.sort_by_key(|&e| count(e));
-        let (pcie, read, per) = (self.pcie, 35.0, 1.6); // microseconds: one transfer; one expert from RAM; one token of one expert
+        let (pcie, (read, per)) = (self.pcie, self.m.cost()); // microseconds: one transfer; one expert from RAM; one token of one expert
         let mut n_cpu = 0;
         let (mut us, mut taken) = (0.0, 0);
         while n_cpu < cold.len() {
@@ -1684,6 +1176,8 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         let of = |e: usize| &tasks[start[e] as usize..start[e + 1] as usize];
         for &e in &hot { w.add(of(e), self.slot(c.table[lay + e] as usize), None); }
         w.close(None);
+        for (j, &e) in coming.iter().enumerate() { w.add(of(e - lay), self.slot(c.ahead[j] as usize), Some(usize::MAX)); }
+        w.close(Some(usize::MAX));
         let parts: Vec<&[usize]> = stream.chunks(STAGE).collect();
         for (i, part) in parts.iter().enumerate() {
             for (j, &e) in part.iter().enumerate() { w.add(of(e), self.slot(c.stage[i % ring][j] as usize), Some(i)); }
@@ -1693,13 +1187,21 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
         main.launch(k.d_copy, (groups(w.ng * 16, 4096), 1), 256, &Cp { dst: self.sc.groups, src: p(self.h_groups) });
         main.launch(k.d_copy, (groups(w.nt * 4, 4096), 1), 256, &Cp { dst: self.sc.tasks, src: p(self.h_tasks) });
+        self.stamp();
         let go = |b: &Batch| {
-            let x = ExpertA { groups: self.sc.groups + (b.g0 * 16) as Ptr, tasks: self.sc.tasks + (b.t0 * 4) as Ptr, lat: self.sc.lat, inter: self.sc.inter, part: self.sc.part };
-            main.launch(k.p_expert1, ((b.g1 - b.g0) as u32, 16), 128, &x);
-            main.launch(k.p_expert2, ((b.g1 - b.g0) as u32, 3), 128, &x);
+            let x = self.expert_args(mi, b);
+            main.launch(k.p_expert1, ((b.g1 - b.g0) as u32, XG.0), XT.1, &x);
+            main.launch(k.p_expert2, ((b.g1 - b.g0) as u32, XG.1), XT.1, &x);
         };
         for b in w.batches.iter().filter(|b| b.part.is_none()) { go(b); }
+        self.stamp();
         self.flush();
+        if !coming.is_empty() {
+            main.wait_event(self.ahead_ready);
+            for b in w.batches.iter().filter(|b| b.part == Some(usize::MAX)) { go(b); }
+            self.flush();
+        }
+        self.stamp();
         for (i, part) in parts.iter().enumerate() {
             let h = i % ring;
             #[cfg(target_os = "linux")]
@@ -1712,6 +1214,33 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             for b in w.batches.iter().filter(|b| b.part == Some(i)) { go(b); }
             main.record(self.part_done[h]);
         }
+        // Streamed experts are in VRAM now. A busy one stays: it takes over its stage slot, and the slot of the idlest
+        // resident expert becomes the new stage slot. Only the last round of the ring is still there.
+        let mut idle: Vec<(f32, usize)> = c.resident().map(|(s, v)| (v, s)).collect();
+        let n_last = parts.len().saturating_sub(ring);
+        let cand: usize = parts[n_last..].iter().map(|x| x.len()).sum::<usize>() + coming.len();
+        if cand > 0 && idle.len() > cand {
+            idle.select_nth_unstable_by(cand, |a, b| a.0.total_cmp(&b.0));
+            idle.truncate(cand);
+            idle.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut cs: Vec<(f32, usize, usize, usize)> = vec![];
+            for (i, part) in parts.iter().enumerate().skip(n_last) { for (j, &e) in part.iter().enumerate() { cs.push((c.score(lay + e), lay + e, i % ring, j)); } }
+            for (j, &e) in coming.iter().enumerate() { cs.push((c.score(e), e, ring, j)); }
+            cs.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for ((score, e, h, j), (low, s)) in cs.into_iter().zip(idle) {
+                if score < low * 1.1 + 0.002 { break; }
+                if c.slots[s] >= 0 { let old = c.slots[s] as usize; c.table[old] = -1; }
+                let place = if h == ring { &mut c.ahead[j] } else { c.staged[h][j] = -1; &mut c.stage[h][j] };
+                let mine = std::mem::replace(place, s as u32) as usize;
+                c.slots[mine] = e as i32;
+                c.table[e] = mine as i32;
+                c.slots[s] = -2;
+                st.swaps += 1;
+            }
+        }
+        main.record(self.ahead_done);
+        if mi + 1 < MOE { self.fetch_ahead(c, mi + 1); }
+
         let t2 = Instant::now();
 
         // The CPU's share, largest first
@@ -1723,71 +1252,80 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             let wts = self.h_wts as usize;
             let m = &self.m;
             self.pool.hot(true);
+            self.lat_copied.wait();
             self.pool.run(t.div_ceil(64), &|j| unsafe {
                 let (a, b) = (j * 64, ((j + 1) * 64).min(t));
-                cpu::half_to_f32((hl as *const u16).add(a * L), (cl as *mut f32).add(a * L), (b - a) * L);
+                cpu::half_to_f32((hl as *const u16).add(a * XI), (cl as *mut f32).add(a * XI), (b - a) * XI);
             });
             self.pool.run(cold.len(), &|j| unsafe {
                 thread_local! { static TMP: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) }; }
                 let e = cold[cold.len() - 1 - j];
                 for part in of(e).chunks(32) {
-                    let x: Vec<*const f32> = part.iter().map(|&i| (cl as *const f32).add(i as usize / KX * L)).collect();
-                    let y: Vec<*mut f32> = part.iter().map(|&i| (cp as *mut f32).add(at[i as usize] as usize * L)).collect();
-                    TMP.with(|tmp| cpu::expert(m.expert(lay + e), &x, &y, &mut tmp.borrow_mut()));
+                    let x: Vec<*const f32> = part.iter().map(|&i| (cl as *const f32).add(i as usize / KX * XI)).collect();
+                    let y: Vec<*mut f32> = part.iter().map(|&i| (cp as *mut f32).add(at[i as usize] as usize * XO)).collect();
+                    TMP.with(|tmp| maths::expert(m.weights(lay + e), &x, &y, &mut tmp.borrow_mut()));
                 }
             });
             self.pool.run(t.div_ceil(32), &|j| unsafe {
-                let mut sum = [0f32; L];
+                let mut sum = [0f32; XO];
                 for x in j * 32..((j + 1) * 32).min(t) {
+                    if at[x * KX..(x + 1) * KX].iter().all(|&n| n == u32::MAX) { continue; } // the GPU does not read this row
                     sum.fill(0.0);
                     for i in x * KX..(x + 1) * KX {
-                        if at[i] != u32::MAX { cpu::axpy(*(wts as *const f32).add(i), (cp as *const f32).add(at[i] as usize * L), sum.as_mut_ptr(), L); }
+                        if at[i] != u32::MAX { cpu::axpy(*(wts as *const f32).add(i), (cp as *const f32).add(at[i] as usize * XO), sum.as_mut_ptr(), XO); }
                     }
-                    std::ptr::copy_nonoverlapping(sum.as_ptr(), (hc as *mut f32).add(x * L), L);
+                    std::ptr::copy_nonoverlapping(sum.as_ptr(), (hc as *mut f32).add(x * XO), XO);
                 }
             });
             self.pool.hot(false);
         }
 
-        // Streamed experts are in VRAM now. A busy one stays: it takes over its stage slot, and the slot of the idlest
-        // resident expert becomes the new stage slot. Only the last round of the ring is still there.
-        let mut idle: Vec<(f32, usize)> = c.resident().map(|(s, v)| (v, s)).collect();
-        let n_last = parts.len().saturating_sub(ring);
-        let cand: usize = parts[n_last..].iter().map(|x| x.len()).sum();
-        if cand > 0 && idle.len() > cand {
-            idle.select_nth_unstable_by(cand, |a, b| a.0.total_cmp(&b.0));
-            idle.truncate(cand);
-            idle.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut cs: Vec<(f32, usize, usize, usize)> = vec![];
-            for (i, part) in parts.iter().enumerate().skip(n_last) { for (j, &e) in part.iter().enumerate() { cs.push((c.score(lay + e), lay + e, i % ring, j)); } }
-            cs.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for ((score, e, h, j), (low, s)) in cs.into_iter().zip(idle) {
-                if score < low * 1.1 + 0.002 { break; }
-                if c.slots[s] >= 0 { let old = c.slots[s] as usize; c.table[old] = -1; }
-                let mine = c.stage[h][j] as usize;
-                c.slots[mine] = e as i32;
-                c.table[e] = mine as i32;
-                c.slots[s] = -2;
-                c.stage[h][j] = s as u32;
-                c.staged[h][j] = -1;
-                st.swaps += 1;
-            }
-        }
         let t3 = Instant::now();
         for (i, d) in [t1 - t0, t2 - t1, t3 - t2].iter().enumerate() { self.times[i] += d.as_secs_f64(); }
         !cold.is_empty()
     }
 }
 
+impl crate::run::Engine for Engine {
+    fn prepare(&mut self, ids: &[u32]) -> (usize, usize) { Engine::prepare(self, ids) }
+    fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) { Engine::generate(self, first, max, sp, rules, f) }
+    fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>) { Engine::feed(self, ids, n, logits) }
+    fn prefill(&mut self, ids: &[u32]) { Engine::prefill(self, ids, None) }
+    fn prefill_logits(&mut self, ids: &[u32], from: usize, f: &mut dyn FnMut(&[f32])) { Engine::prefill(self, ids, Some((from, f))) }
+    fn reset(&mut self) { Engine::reset(self) }
+    fn switch_to(&mut self, ids: &[u32]) -> bool { Engine::switch_to(self, ids) }
+    fn split_at(&mut self, pos: usize) { Engine::split_at(self, pos) }
+    fn open_eyes(&mut self, file: Option<&std::path::Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String> { Engine::open_eyes(self, file, pictures) }
+    fn set_pictures(&mut self, p: Vec<(usize, Arc<Picture>)>) { self.pictures = p; }
+    fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; }
+    fn set_usual(&mut self, usual: std::ops::Range<u32>) { self.usual = usual; }
+    fn set_memory(&mut self, tokens: f32) { Engine::set_memory(self, tokens) }
+    fn tokens(&self) -> &[u32] { &self.tokens }
+    fn opt(&mut self) -> &mut Options { &mut self.opt }
+    fn times(&mut self) -> &mut [f64; 6] { &mut self.times }
+    fn stats(&self) -> Stats { Engine::stats(self) }
+    fn trust(&self) -> String { Engine::trust(self) }
+    fn pcie(&self) -> f64 { self.pcie }
+    fn max_ctx(&self) -> usize { Engine::max_ctx(self) }
+    fn vram_bytes(&self) -> usize { self.own }
+    fn vram_experts(&self) -> usize { Engine::vram_experts(self) }
+    fn all_experts(&self) -> usize { MOE * EXPERTS }
+    fn lookups(&self) -> usize { MOE * KX }
+    fn widest(&self) -> usize { VT }
+    fn verify_indexer(&self) -> Result<String, String> { Engine::verify_indexer(self) }
+    fn profile(&mut self) { self.all_hot(); self.profile_decode(); self.profile_prefill(); }
+    fn timeline(&self) { Engine::timeline(self) }
+}
+
 struct Batch { g0: usize, g1: usize, t0: usize, part: Option<usize> }
-/// Work lists for p_expert1/2: groups of up to 64 tokens of one expert, in batches whose activations fit the scratch buffer.
+/// Work lists for p_expert1/2: groups of up to XT.0 tokens of one expert, in batches whose activations fit the scratch buffer.
 struct Lists { hg: *mut Group, ht: *mut u32, ng: usize, nt: usize, g0: usize, t0: usize, cap: usize, batches: Vec<Batch> }
 impl Lists {
     fn add(&mut self, mut tasks: &[u32], at: Ptr, part: Option<usize>) {
         while !tasks.is_empty() {
             let room = self.cap - (self.nt - self.t0);
             if room == 0 { self.close(part); continue; }
-            let n = tasks.len().min(64).min(room);
+            let n = tasks.len().min(XT.0).min(room);
             unsafe {
                 *self.hg.add(self.ng) = Group { expert: at, off: (self.nt - self.t0) as u32, cnt: n as u32 };
                 std::ptr::copy_nonoverlapping(tasks.as_ptr(), self.ht.add(self.nt), n);
@@ -1891,8 +1429,8 @@ mod tests {
     fn lists(r: &Repeats) -> Vec<[u32; 2]> { let mut v = vec![[0; 2]; 100]; let n = r.list(&mut v); v.truncate(n); v.sort(); v }
     #[test] fn penalties_follow_the_text() {
         let p = Penalty { repeat: 1.2, window: 3, frequency: 0.5, presence: 0.25 };
-        assert!(Repeats::new(Penalty::default(), 1000, vec![5000]).is_none());
-        let mut r = Repeats::new(p, 1000, vec![5000, 5001, 5002, 4]).unwrap();
+        assert!(Repeats::new(Penalty::default(), 1000..9000, vec![5000]).is_none());
+        let mut r = Repeats::new(p, 1000..9000, vec![5000, 5001, 5002, 4]).unwrap();
         let near = |t: u32| t | 1 << 31;
         assert_eq!(lists(&r), vec![[near(5001), 0], [near(5002), 0]]); // 4 is a control token, 5000 too long ago
         let start = lists(&r);

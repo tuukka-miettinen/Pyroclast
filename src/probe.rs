@@ -66,7 +66,7 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
     // The engine also registers OS-allocated expert memory. Check that this
     // runtime provides the unified addresses that its direct GPU reads require.
     let each = 16 << 20;
-    let registered = crate::model::big_host(2 * each)?;
+    let registered = crate::mem::big_host(2 * each)?;
     let addresses = (0..2).map(|i| host_register(unsafe { registered.add(i*each) }, each)).collect::<Result<Vec<_>, _>>()?;
     let mut mapped_ok = true;
     for (i, &address) in addresses.iter().enumerate() {
@@ -165,7 +165,7 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
     }
 
     // --- the engine's decode kernels on the same memory: (kernel, threads, columns, rows per group, bytes per 32 weights) ---
-    let em = Module::load(gpu().engine())?;
+    let em = Module::load(gpu().nemochonk())?;
     verify_expert(&em, &s)?;
     let all = ((wb + sb) * mats) as usize;
     for (name, th, k, per, bb) in [("d_gemv_768_t1", 96, 768, 16, 34), ("d_gemv_768_t4", 96, 768, 16, 34), ("d_gemv_1536_t1", 96, 1536, 8, 34), ("d_gemv_1536_t4", 96, 1536, 8, 34),
@@ -226,7 +226,7 @@ fn us(d: std::time::Duration) -> f64 { d.as_secs_f64() * 1e6 }
 
 /// Compare the selected CPU backend with both nonzero MXFP4 GPU expert layers.
 fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
-    use crate::cpu::{self, I, L, SLOT, W_NIB, W_SCL};
+    use crate::nemochonk::experts::{self, I, L, SLOT, W_NIB, W_SCL};
     let mut weights = vec![0u8; SLOT];
     let mut rng = 0x6d2b79f5u32;
     for offset in [0, W_NIB + W_SCL] {
@@ -235,7 +235,7 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
     }
     let mut raw = vec![0u8; W_NIB + W_SCL];
     for b in 0..W_SCL { raw[b*17] = weights[2*W_NIB+W_SCL+b]; raw[b*17+1..b*17+17].copy_from_slice(&weights[W_NIB+W_SCL+b*16..W_NIB+W_SCL+b*16+16]); }
-    unsafe { cpu::pack2(raw.as_ptr(), weights.as_mut_ptr().add(W_NIB+W_SCL)); }
+    unsafe { experts::pack2(raw.as_ptr(), weights.as_mut_ptr().add(W_NIB+W_SCL)); }
     let input: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
     let (w, x, mid, out) = (malloc(SLOT), malloc(L * 4), malloc(I * 4), malloc(L * 4));
     stream.copy_h2d(w, weights.as_ptr(), SLOT);
@@ -251,8 +251,8 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
     for p in [w, x, mid, out] { free_(p); }
     let (mut cpu_mid, mut cpu_out) = (vec![0.0f32; I], vec![0.0f32; L]);
     unsafe {
-        cpu::layer1(weights.as_ptr(), input.as_ptr(), 0, I, cpu_mid.as_mut_ptr());
-        for q in 0..cpu::PIECES { cpu::layer2(weights.as_ptr(), cpu_mid.as_ptr(), q, cpu_out.as_mut_ptr()); }
+        experts::layer1(weights.as_ptr(), input.as_ptr(), 0, I, cpu_mid.as_mut_ptr());
+        for q in 0..experts::PIECES { experts::layer2(weights.as_ptr(), cpu_mid.as_ptr(), q, cpu_out.as_mut_ptr()); }
     }
     let error = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(&a, &b)| {
         if a.is_finite() && b.is_finite() { (a - b).abs() / (1.0 + b.abs()) } else { f32::INFINITY }

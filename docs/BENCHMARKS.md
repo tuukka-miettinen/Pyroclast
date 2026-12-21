@@ -3,7 +3,62 @@
 Measured numbers only, each with the machine and settings it was measured with. A number without
 a run behind it does not go in this file or in the README.
 
-## Side by side with Avalon-TP on the same PC
+## Qwen4 35B-A3B: side by side with Avalon on the same PC
+
+2026-12-21, BetterBench v26.12.2.2 `--quick`, one engine after the other on the RX 7900 XTX / Ryzen 9 9950X3D PC, same model files,
+context 524,288. [Settings, caveats and raw results](bench-results/2026-12-21-betterbench-qwen4-4bit-8bit/README.md).
+
+4-bit (UD-Q4_K_XL). Writing, tokens per second (median of 5 passes):
+
+| Task | Pyroclast | Avalon | Pyroclast against<br>Avalon |
+| --- | ---: | ---: | ---: |
+| Math | 320.4 | 177.4 | 1.81x |
+| File edit | 306.5 | 162.1 | 1.89x |
+| JSON | 300.7 | 173.8 | 1.73x |
+| Reasoning | 284.0 | 139.6 | 2.03x |
+| Summary | 278.6 | 165.9 | 1.68x |
+| Code | 257.9 | 164.7 | 1.57x |
+| Chat | 223.4 | 133.4 | 1.67x |
+| Prose | 221.9 | 137.5 | 1.61x |
+| **Weighted average** | **271.1** | **156.8** | **1.73x** |
+
+Reading, prompt tokens per second (`prompt_tokens / TTFT`, median of 8, cold cache):
+
+| Prompt | Pyroclast | Avalon | Pyroclast against<br>Avalon |
+| --- | ---: | ---: | ---: |
+| 2K tokens | 5,463 | 1,598 | 3.42x |
+| 8K tokens | 6,474 | 4,693 | 1.38x |
+| 16K tokens | 6,743 | 4,388 | 1.54x |
+| 32K tokens | 6,664 | 5,271 | 1.26x |
+
+8-bit (UD-Q8_K_XL). Writing:
+
+| Task | Pyroclast | Avalon | Pyroclast against<br>Avalon |
+| --- | ---: | ---: | ---: |
+| Summary | 211.3 | 119.9 | 1.76x |
+| Math | 209.7 | 136.6 | 1.54x |
+| File edit | 195.0 | 126.6 | 1.54x |
+| Code | 193.1 | 126.3 | 1.53x |
+| JSON | 184.0 | 129.2 | 1.42x |
+| Reasoning | 182.3 | 122.8 | 1.48x |
+| Chat | 166.5 | 106.2 | 1.57x |
+| Prose | 162.1 | 106.6 | 1.52x |
+| **Weighted average** | **186.9** | **122.5** | **1.53x** |
+
+Reading:
+
+| Prompt | Pyroclast | Avalon | Pyroclast against<br>Avalon |
+| --- | ---: | ---: | ---: |
+| 2K tokens | 4,859 | 956 | 5.08x |
+| 8K tokens | 5,863 | 3,174 | 1.85x |
+| 16K tokens | 6,288 | 5,787 | 1.09x |
+| 32K tokens | 6,268 | 6,354 | 0.99x |
+
+[The run before that](bench-results/2026-12-21-betterbench-qwen4/README.md), 8-bit only, with an older version: writing 172.0 tok/s, reading 4,435 to 5,680 tok/s.
+
+Everything below was measured with NemoChonk.
+
+## NemoChonk Nano 95B: side by side with Avalon-TP on the same PC
 
 2026-12-20, BetterBench v26.12.2.2 `--quick`, both engines one after the other on the RX 7900 XTX / Ryzen 9 9950X3D PC, same model file,
 context 262,144, low reasoning effort. Pyroclast wrote about 1.7 times as fast and read 2.1 to 4.4 times as fast.
@@ -234,7 +289,7 @@ For engine-internal checks without HTTP there is also `pyroclast bench [--pp N] 
 
 ## Limits
 
-- One machine, one GPU, one model, one build. Numbers from another computer are another run, not a
+- One machine, one GPU, one build per run. Numbers from another computer are another run, not a
   correction to this table.
 - Greedy sampling at temperature 0: real chats at temperature 0.7 write different text and guess at
   different rates.

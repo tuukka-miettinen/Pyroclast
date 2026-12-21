@@ -1,0 +1,49 @@
+experts of kind 0
+  decode, first half                           off by 1.8e-7
+  decode, second half                          off by 7.2e-8
+  decode, first half                           off by 1.8e-7
+  decode, second half                          off by 7.2e-8
+  decode, shared expert 2                      off by 6.5e-8
+  prompt, first half (f16 weights and results) off by 3.4e-4
+  prompt, second half                          off by 4.8e-5
+  processor                                    off by 8.2e-8
+experts of kind 1
+  decode, first half                           off by 1.5e-7
+  decode, second half                          off by 1.8e-7
+  decode, first half                           off by 1.5e-7
+  decode, second half                          off by 1.8e-7
+  decode, shared expert 2                      off by 6.5e-8
+  prompt, first half (f16 weights and results) off by 3.3e-4
+  prompt, second half                          off by 5.5e-5
+  processor                                    off by 4.9e-7
+experts of kind 2
+  decode, first half                           off by 1.2e-7
+  decode, second half                          off by 2.6e-7
+  decode, first half                           off by 1.2e-7
+  decode, second half                          off by 2.6e-7
+  decode, shared expert 2                      off by 6.5e-8
+  prompt, first half (f16 weights and results) off by 3.4e-4
+  prompt, second half                          off by 4.4e-4
+  processor                                    off by 3.0e-7
+experts of kind 3
+  decode, first half                           off by 1.3e-7
+  decode, second half                          off by 2.3e-7
+  decode, first half                           off by 1.3e-7
+  decode, second half                          off by 2.3e-7
+  decode, shared expert 2                      off by 6.5e-8
+  prompt, first half (f16 weights and results) off by 3.3e-4
+  prompt, second half                          off by 4.4e-4
+  processor                                    off by 3.2e-7
+8-bit weights that are f16 in the 8-bit file
+  decode, shared expert 1                      off by 1.4e-7
+  prompt, shared expert 1                      off by 3.8e-4
+  decode, attention's projection, token 1 of 1 off by 1.0e-7
+  decode, attention's projection, token 2 of 2 off by 1.1e-7
+  decode, attention's projection, token 3 of 3 off by 1.1e-7
+  decode, attention's projection, token 4 of 4 off by 1.1e-7
+  output head, token 1 of 1 (489 us)           off by 7.9e-8
+  output head, token 2 of 2 (495 us)           off by 7.8e-8
+  output head, token 3 of 3 (505 us)           off by 7.6e-8
+  output head, token 4 of 4 (528 us)           off by 7.7e-8
+kq-test: PASS
+Warning: Resource leak detected by SharedSignalPool, 342 Signals leaked.

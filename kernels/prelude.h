@@ -37,6 +37,7 @@ typedef __bf16 bf16x8 __attribute__((ext_vector_type(8)));
 extern "C" __attribute__((device)) float __ocml_tanh_f32(float);
 extern "C" __attribute__((device)) float __ocml_log1p_f32(float);
 extern "C" __attribute__((device)) float __ocml_exp_f32(float);
+extern "C" __attribute__((device)) double __ocml_exp_f64(double);
 extern "C" __attribute__((device)) float __ocml_log_f32(float);
 extern "C" __attribute__((device)) float __ocml_erfc_f32(float);
 

@@ -1,15 +1,17 @@
-// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B on one Radeon (RDNA 3 or RDNA 4) and a Ryzen.
+// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B and Qwen4 35B-A3B on one Radeon (RDNA 3 or RDNA 4) and a Ryzen.
 mod cpu;
-mod engine;
 mod gguf;
 mod grammar;
 mod hip;
 mod json;
-mod model;
+mod mem;
+mod nemochonk;
 mod picture;
 mod platform;
 mod probe;
 mod prompt;
+mod qwen4;
+mod run;
 mod server;
 mod tok;
 mod unicode;
@@ -19,13 +21,13 @@ mod win;
 #[path = "linux_vram.rs"]
 mod win;
 
-use engine::{Engine, Options, Penalty, Sampling};
+use run::{Engine, Options, Penalty, Sampling, Stats};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
-const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC, with one Radeon (RDNA 3 or RDNA 4)
+const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC, with one Radeon (RDNA 3 or RDNA 4)
 
   pyroclast serve [--port 8083,8082] [--park 8] [--tailscale on|off] [--allow-host HOST]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
@@ -39,7 +41,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC, with one Radeon 
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast probe                                                    hardware checks, no model needed
 
-Common: --model DIR  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
+Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)
 Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
@@ -68,22 +70,32 @@ impl Args {
 }
 
 fn model_dir(a: &Args) -> Result<PathBuf, String> {
-    if let Some(m) = a.str("model") { return Ok(m.into()); }
-    const NAME: &str = "NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE";
+    let (name, file) = match a.str("model").unwrap_or("nemochonk") {
+        "nemochonk" => ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE", ""),
+        // the draft head lies in the same folder, so the first part of the model itself is named
+        "qwen4" => ("Qwen4-35B-A3B-GGUF/UD-Q8_K_XL", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"),
+        "qwen4-4bit" => ("Qwen4-35B-A3B-GGUF/UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+        m => return Ok(m.into()),
+    };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors().map(|d| d.join("models").join(NAME)).find(|d| d.is_dir()).ok_or_else(|| format!("no models\\{NAME} folder found: use --model DIR"))
+    let d = exe.ancestors().map(|d| d.join("models").join(name)).find(|d| d.is_dir()).ok_or_else(|| format!("no models\\{name} folder found: use --model DIR"))?;
+    Ok(if file.is_empty() { d } else { d.join(file) })
 }
 
 fn gpu_wanted(a: &Args) -> Result<Option<usize>, String> { a.str("gpu").map(|_| a.num("gpu", 0)).transpose() }
 
-/// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, or --eyes FILE.
+/// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, for Qwen4 mmproj-*.gguf beside the model or one folder up, or --eyes FILE.
 fn eyes_file(a: &Args) -> Option<PathBuf> {
     match a.str("eyes") { Some("off") => return None, Some(f) => return Some(f.into()), None => {} }
-    let dir = model_dir(a).ok()?.parent()?.join("NemoChonk-llama");
-    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mmproj-NemoChonk") && n.ends_with(".gguf") }))
+    let model = model_dir(a).ok()?;
+    let dir = if model.is_dir() { model } else { model.parent()?.to_path_buf() };
+    let find = |dir: PathBuf, kind: picture::Kind| std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path())
+        .find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mmproj-") && n.ends_with(".gguf") }) && gguf::Gguf::open(p).is_ok_and(|g| picture::Kind::of(&g) == Some(kind)));
+    let up = dir.parent()?.to_path_buf();
+    find(up.join("NemoChonk-llama"), picture::Kind::Nemo).or_else(|| find(dir, picture::Kind::Qwen)).or_else(|| find(up, picture::Kind::Qwen))
 }
 
-fn load(a: &Args) -> Result<(Engine, tok::Tokenizer), String> {
+fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let t0 = Instant::now();
     let g = gguf::Gguf::open(&model_dir(a)?)?;
     let tk = tok::Tokenizer::load(&g)?;
@@ -98,30 +110,42 @@ fn load(a: &Args) -> Result<(Engine, tok::Tokenizer), String> {
     let (least, more) = if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
     let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
     eprintln!("Pyroclast on {} ({}, {}, {card:.0} GiB) | CPU {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::backend());
-    // the draft head lies next to the model: models\NemoChonk-MTP
-    let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
-    let dg = dir.map(|d| gguf::Gguf::open(&d)).transpose()?;
-    let m = model::Model::load(&g, dg.as_ref(), 16)?;
-    let vram = m.vram;
+    let qwen = tk.family == tok::Family::Qwen;
+    enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model) }
+    let (m, vram) = if qwen {
+        // the draft head lies next to the model: mtp-*.gguf
+        let file = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => std::fs::read_dir(&g.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mtp-") && n.ends_with(".gguf") }))) };
+        let dg = file.map(|f| gguf::Gguf::open(&f)).transpose()?;
+        // or it is part of the file
+        let own = dg.is_none() && a.str("draft") != Some("off") && g.tensors.contains_key("blk.40.nextn.eh_proj.weight");
+        let m = qwen4::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16)?; let v = m.vram; (Loaded::Q(m), v) } else {
+        // the draft head lies next to the model: models\NemoChonk-MTP
+        let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
+        let dg = dir.map(|d| gguf::Gguf::open(&d)).transpose()?;
+        let m = nemochonk::model::Model::load(&g, dg.as_ref(), 16)?;
+        let v = m.vram;
+        (Loaded::N(m), v)
+    };
     let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid).unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
     let opt = Options {
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", platform::physical_cores())?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
-        swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join("nemochonk.eprof")),
+        swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
     };
-    let mut e = Engine::new(m, opt)?;
-    e.free = tk.specials();
+    let chunk = opt.chunk;
+    let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt)?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt)?) };
+    e.set_usual(tk.usual());
     show("with the engine", e.vram_bytes());
-    eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), model::MOE * model::EXPERTS, e.max_ctx(), e.opt.chunk, e.pcie());
+    eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), e.all_experts(), e.max_ctx(), e.opt().chunk.min(chunk), e.pcie());
     Ok((e, tk))
 }
 
-fn report(e: &Engine, before: engine::Stats, n: usize, secs: f64) -> String {
-    let s = e.stats();
+fn report(e: &dyn Engine, before: Stats, n: usize, secs: f64) -> String {
+    let (s, per) = (e.stats(), e.lookups() as f64);
     let (l, c) = (s.lookups - before.lookups, s.cold - before.cold);
     format!("{:.1} tok/s, {:.1}% of experts in VRAM, {:.1} cold per token, CPU {:.2} ms per token, {} swaps", n as f64 / secs, 100.0 * (1.0 - c as f64 / l.max(1) as f64),
-        c as f64 / (l.max(1) as f64 / 280.0), (s.cpu_us - before.cpu_us) as f64 / 1000.0 / (l.max(1) as f64 / 280.0), s.swaps - before.swaps)
+        c as f64 / (l.max(1) as f64 / per), (s.cpu_us - before.cpu_us) as f64 / 1000.0 / (l.max(1) as f64 / per), s.swaps - before.swaps)
         + &format!(", {:.2} tokens per pass ({} of {} guesses right)", n as f64 / (s.passes - before.passes).max(1) as f64, s.right - before.right, s.guesses - before.guesses)
 }
 
@@ -130,20 +154,33 @@ fn chat(a: &Args) -> Result<(), String> {
     if let Some(f) = a.str("file") { text = format!("{}\n\n{text}", std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?); }
     let sp = a.sampling()?;
     let (mut e, tk) = load(a)?;
-    let mut ids = vec![tok::BOS];
-    if let Some(s) = a.str("system") { ids.push(tok::SYS); ids.extend(tk.encode(s)); ids.push(tok::SYS_END); }
-    let eff = a.str("effort").unwrap_or("low");
-    if eff != "none" { ids.push(tok::SETTINGS); ids.extend(tk.encode(&format!("{{\"reasoning_effort\": \"{eff}\"}}"))); ids.push(tok::SETTINGS_END); }
-    ids.push(tok::INST);
-    if let Some(f) = a.str("picture") {
-        let p = std::sync::Arc::new(picture::Picture::new(1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?));
-        e.pictures = vec![(ids.len(), p.clone())];
-        e.open_eyes(eyes_file(a).as_deref(), &e.pictures.clone())?;
-        ids.extend(p.ids());
-        ids.push(tok::IMG_END);
-    }
-    ids.extend(tk.encode(&text)); ids.push(tok::INST_END);
-    if eff == "none" { ids.extend([tok::THINK, tok::THINK_END]); }
+    let ids = if tk.family == tok::Family::Qwen {
+        let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Qwen, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
+        let (ids, at) = prompt::qwen_chat(&tk, a.str("system"), a.str("effort").unwrap_or("high"), &text, pic.as_deref())?;
+        if let Some(p) = pic {
+            let all = vec![(at, p)];
+            e.open_eyes(eyes_file(a).as_deref(), &all)?;
+            e.set_pictures(all);
+        }
+        ids
+    } else {
+        let mut ids = vec![tok::BOS];
+        if let Some(s) = a.str("system") { ids.push(tok::SYS); ids.extend(tk.encode(s)); ids.push(tok::SYS_END); }
+        let eff = a.str("effort").unwrap_or("low");
+        if eff != "none" { ids.push(tok::SETTINGS); ids.extend(tk.encode(&format!("{{\"reasoning_effort\": \"{eff}\"}}"))); ids.push(tok::SETTINGS_END); }
+        ids.push(tok::INST);
+        if let Some(f) = a.str("picture") {
+            let p = std::sync::Arc::new(picture::Picture::new(picture::Kind::Nemo, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?);
+            let all = vec![(ids.len(), p.clone())];
+            e.open_eyes(eyes_file(a).as_deref(), &all)?;
+            e.set_pictures(all);
+            ids.extend(p.ids());
+            ids.push(tok::IMG_END);
+        }
+        ids.extend(tk.encode(&text)); ids.push(tok::INST_END);
+        if eff == "none" { ids.extend([tok::THINK, tok::THINK_END]); }
+        ids
+    };
     let t = Instant::now();
     e.prepare(&ids);
     let tp = t.elapsed().as_secs_f64();
@@ -153,26 +190,29 @@ fn chat(a: &Args) -> Result<(), String> {
     e.generate(*ids.last().unwrap(), a.num("n", 2048)?, &sp, None, &mut |id| {
         if n == 0 { first = t.elapsed().as_secs_f64(); }
         n += 1;
-        if id == tok::EOS { return false; }
+        if id == tk.c.eos { return false; }
         let mut o = std::io::stdout().lock();
         let _ = o.write_all(tk.bytes(id));
         let _ = o.flush();
         true
     });
     let dt = t.elapsed().as_secs_f64() - first;
-    eprintln!("\n\nread {} tokens in {tp:.2} s | wrote {n}: {}", ids.len(), report(&e, before, n.saturating_sub(1), dt));
+    eprintln!("\n\nread {} tokens in {tp:.2} s | wrote {n}: {}", ids.len(), report(&*e, before, n.saturating_sub(1), dt));
     if a.str("verify").is_some() {
         let mut all = ids.clone();
-        all.extend_from_slice(&e.tokens[ids.len()..].iter().take(12).copied().collect::<Vec<_>>());
-        println!("\n\n{}", both_paths(&mut e, &all, ids.len() - 1));
+        all.extend(e.tokens()[ids.len()..].iter().take(12));
+        println!("\n\n{}", both_paths(&mut *e, &all, ids.len() - 1));
     }
     if let Some(f) = a.str("save-ids") {
-        let all: Vec<String> = ids.iter().chain(&e.tokens[ids.len().min(e.tokens.len())..]).map(|x| x.to_string()).collect();
+        let all: Vec<String> = ids.iter().chain(&e.tokens()[ids.len().min(e.tokens().len())..]).map(|x| x.to_string()).collect();
         std::fs::write(f, all.join("\n")).map_err(|e| format!("{f}: {e}"))?;
         eprintln!("{} prompt tokens + {} answer tokens saved to {f}", ids.len(), all.len() - ids.len());
     }
     Ok(())
 }
+
+/// Real text for tests: this program's own source code.
+const SAMPLE: [&str; 5] = [include_str!("engine.rs"), include_str!("nemochonk/graph.rs"), include_str!("nemochonk/model.rs"), include_str!("server.rs"), include_str!("grammar.rs")];
 
 fn bench(a: &Args) -> Result<(), String> {
     let (pp, tg, rounds) = (a.num("pp", 4096usize)?, a.num("tg", 256usize)?, a.num("rounds", 3usize)?);
@@ -181,37 +221,54 @@ fn bench(a: &Args) -> Result<(), String> {
     sp.seed = a.num("seed", 1)?;
     let (mut e, tk) = load(a)?;
     // Real text, so that expert choice is realistic: a file, or this program's own source code.
-    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => [include_str!("engine.rs"), include_str!("model.rs"), include_str!("tok.rs")].concat() };
+    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
     let mut ids = tk.encode(&text);
     while ids.len() < pp * rounds { ids.extend_from_within(..); }
     for r in 0..rounds {
-        let mut p = vec![tok::BOS];
+        let mut p = vec![tk.first()];
         p.extend(&ids[r * pp..(r + 1) * pp]);
         e.reset();
-        e.times = [0.0; 6];
+        *e.times() = [0.0; 6];
         let t = Instant::now();
         e.prepare(&p);
         let s = t.elapsed().as_secs_f64();
-        println!("round {}: read {pp} tokens in {s:.3} s = {:.0} tok/s  (waiting {:.2}, planning {:.2}, CPU {:.2}, end {:.2} s)", r + 1, pp as f64 / s, e.times[0], e.times[1], e.times[2], e.times[4]);
+        let x = *e.times();
+        println!("round {}: read {pp} tokens in {s:.3} s = {:.0} tok/s  (waiting {:.2}, planning {:.2}, CPU {:.2}, end {:.2} s)", r + 1, pp as f64 / s, x[0], x[1], x[2], x[4]);
         if tg == 0 { continue; }
         let before = e.stats();
         let (mut n, mut first) = (0, 0.0);
         let t = Instant::now();
         let mut out = vec![];
         e.generate(p[pp], tg, &sp, None, &mut |x| { n += 1; out.push(x); if n == 1 { first = t.elapsed().as_secs_f64(); } true });
-        println!("         wrote {n} tokens: {}", report(&e, before, n - 1, t.elapsed().as_secs_f64() - first));
+        println!("         wrote {n} tokens: {}", report(&*e, before, n - 1, t.elapsed().as_secs_f64() - first));
         if let Some(f) = a.str("save") { std::fs::write(format!("{f}.{r}"), out.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?; }
     }
     if a.str("timeline").is_some() { e.timeline(); }
     Ok(())
 }
 
+/// For checks: --picture FILE stands where `ids` have stand-ins for it already, or else after the 30th token.
+fn with_picture(a: &Args, e: &mut dyn run::Engine, tk: &tok::Tokenizer, ids: &mut Vec<u32>) -> Result<(), String> {
+    let Some(f) = a.str("picture") else { return Ok(()) };
+    let kind = if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo };
+    let p = std::sync::Arc::new(picture::Picture::new(kind, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?);
+    let at = ids.iter().position(|i| i >> 31 == 1).unwrap_or_else(|| { let at = ids.len().min(30); ids.splice(at..at, p.ids()); at });
+    let all = vec![(at, p.clone())];
+    e.open_eyes(eyes_file(a).as_deref(), &all)?;
+    e.set_pictures(all);
+    e.prepare(&ids[..(at + p.tokens() + 1).min(ids.len())]); // reads the picture
+    e.reset();
+    eprintln!("picture: tokens {at} to {}", at + p.tokens() - 1);
+    Ok(())
+}
+
 fn logits(a: &Args) -> Result<(), String> {
     let f = a.str("ids").ok_or("--ids FILE is needed")?;
-    let ids: Vec<u32> = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?.split([',', '\n', '\r', ' ']).filter(|x| !x.is_empty()).map(|x| x.parse().map_err(|_| format!("bad id {x}"))).collect::<Result<_, _>>()?;
+    let mut ids: Vec<u32> = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?.split([',', '\n', '\r', ' ']).filter(|x| !x.is_empty()).map(|x| x.parse().map_err(|_| format!("bad id {x}"))).collect::<Result<_, _>>()?;
     let from: usize = a.num("from", 0)?;
     let out = a.str("out").ok_or("--out FILE is needed")?;
-    let (mut e, _) = load(a)?;
+    let (mut e, tk) = load(a)?;
+    with_picture(a, &mut *e, &tk, &mut ids)?;
     for mode in ["decode", "prefill"] {
         if a.str("mode").is_some_and(|m| m != mode) { continue; }
         let f = format!("{out}.{mode}");
@@ -220,8 +277,8 @@ fn logits(a: &Args) -> Result<(), String> {
         let mut sink = |l: &[f32]| { let b = unsafe { std::slice::from_raw_parts(l.as_ptr() as *const u8, l.len() * 4) }; w.write_all(b).expect("writing logits"); n += 1; };
         e.reset();
         if mode == "prefill" { e.prefill_logits(&ids, from, &mut sink); }
-        else { if from > 0 { e.prefill(&ids[..from], None); } e.feed(&ids[from..], 1, Some(&mut sink)); }
-        eprintln!("{n} rows of {} logits in {f}", model::VOCAB);
+        else { if from > 0 { e.prefill(&ids[..from]); } e.feed(&ids[from..], 1, Some(&mut sink)); }
+        eprintln!("{n} rows of {} logits in {f}", tk.len());
     }
     Ok(())
 }
@@ -239,13 +296,13 @@ fn kl(a: &[f32], b: &[f32]) -> (f64, bool) {
 }
 
 /// Runs ids[from..] through both paths from the same checkpoint: decode (one by one) and prefill (as a block).
-fn both_paths(e: &mut Engine, ids: &[u32], from: usize) -> String {
+fn both_paths(e: &mut dyn Engine, ids: &[u32], from: usize) -> String {
     let (mut x, mut y) = (vec![], vec![]);
     let n = ids.len() - from;
     e.prepare(&ids[..from + 1]);
     e.feed(&ids[from..], 1, Some(&mut |l| y.push(l.to_vec())));
     let mut sizes = vec![];
-    for t in [2, 3, 4, 5, 6, 7, engine::VT] {
+    for t in 2..=e.widest() {
         let mut z = vec![];
         e.prepare(&ids[..from + 1]);
         e.feed(&ids[from..], t, Some(&mut |l| z.push(l.to_vec())));
@@ -259,17 +316,18 @@ fn both_paths(e: &mut Engine, ids: &[u32], from: usize) -> String {
     format!("position {from:6}: mean KL {:.6}, worst {:.6}, same best token {}/{n}\n  identical to the last bit, by tokens per pass: {}\n  indexer: {ix}", r.iter().map(|x| x.0).sum::<f64>() / n as f64, r.iter().map(|x| x.0).fold(0.0, f64::max), r.iter().filter(|x| x.1).count(), sizes.join(", "))
 }
 fn check(a: &Args) -> Result<(), String> {
-    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => [include_str!("engine.rs"), include_str!("model.rs")].concat() };
+    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
     let at = a.str("at").unwrap_or("1,60,1500,2040,2200,3000,5000");
     let n: usize = a.num("n", 12)?;
     let (mut e, tk) = load(a)?;
-    let mut ids = vec![tok::BOS];
+    let mut ids = vec![tk.first()];
     ids.extend(tk.encode(&text));
+    with_picture(a, &mut *e, &tk, &mut ids)?;
     for f in at.split(',') {
         let from: usize = f.trim().parse().map_err(|_| format!("--at: '{f}' is not a position"))?;
         while ids.len() < from + n { ids.extend_from_within(1..); }
         e.reset();
-        println!("{}", both_paths(&mut e, &ids[..from + n], from));
+        println!("{}", both_paths(&mut *e, &ids[..from + n], from));
     }
     Ok(())
 }
@@ -277,24 +335,24 @@ fn check(a: &Args) -> Result<(), String> {
 /// Does guessing change the text? Writes the same continuation again and again from one saved state: without guesses, without
 /// guesses once more (the control), and with guesses.
 fn same(a: &Args) -> Result<(), String> {
-    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => [include_str!("engine.rs"), include_str!("model.rs")].concat() };
+    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
     let (at, n, swaps): (String, usize, usize) = (a.str("at").unwrap_or("900,5000").into(), a.num("n", 200)?, a.num("swaps", 0)?);
     let (mut e, tk) = load(a)?;
-    let ids = tk.encode(&text);
+    let (ids, start) = (tk.encode(&text), tk.first());
     // --json any: the text must be a JSON object, which the model has no mind to write here, so the rules get much to do
     let words = a.str("json").map(|_| std::sync::Arc::new(grammar::Words::new(std::sync::Arc::new(tk))));
     for f in at.split(',') {
         let from: usize = f.trim().parse().map_err(|_| format!("--at: '{f}' is not a position"))?;
-        let mut p = vec![tok::BOS];
+        let mut p = vec![start];
         p.extend(&ids[from..2 * from]);
         e.reset();
         e.prepare(&p);
         for temp in [0.0, 0.7, 1.0] {
             let sp = Sampling { temp, top_p: if temp == 1.0 { 1.0 } else { 0.95 }, min_p: 0.005, top_k: 0, seed: 7, penalty: a.sampling()?.penalty };
-            let mut runs: Vec<(Vec<u32>, f64, engine::Stats)> = vec![];
+            let mut runs: Vec<(Vec<u32>, f64, Stats)> = vec![];
             for guess in [0, 0, 3] {
-                e.opt.guess = guess;
-                e.opt.swaps = swaps;
+                e.opt().guess = guess;
+                e.opt().swaps = swaps;
                 e.prepare(&p);
                 let mut rules = words.as_ref().map(|w| grammar::Rules::new(None, w.clone(), false, false)).transpose()?;
                 let before = e.stats();
@@ -326,18 +384,21 @@ fn tune(a: &Args) -> Result<(), String> {
     for v in to.split(',') {
         let (what, v) = v.split_once('=').unwrap_or((&what, v)); // "--to memory=80,swaps=8" mixes settings
         let x: f32 = v.parse().map_err(|_| format!("--to: '{v}' is not a number"))?;
-        match what { "bar" => e.opt.bar = x, "memory" => e.set_memory(x), "swaps" => e.opt.swaps = x as usize, "guess" => e.opt.guess = x as usize, "copy" => e.opt.copy = x as usize, _ => return Err(format!("--set {what}: unknown setting")) }
+        match what { "bar" => e.opt().bar = x, "memory" => e.set_memory(x), "swaps" => e.opt().swaps = x as usize, "guess" => e.opt().guess = x as usize, "copy" => e.opt().copy = x as usize, _ => return Err(format!("--set {what}: unknown setting")) }
         let (mut line, mut all, start) = (String::new(), 0.0, e.stats());
         for (i, c) in CHATS.iter().enumerate() {
-            let mut ids = vec![tok::BOS, tok::SETTINGS];
-            ids.extend(tk.encode("{\"reasoning_effort\": \"low\"}"));
-            ids.extend([tok::SETTINGS_END, tok::INST]);
-            ids.extend(tk.encode(c));
-            ids.push(tok::INST_END);
+            let ids = if tk.family == tok::Family::Qwen { prompt::qwen_chat(&tk, None, "low", c, None)?.0 } else {
+                let mut ids = vec![tok::BOS, tok::SETTINGS];
+                ids.extend(tk.encode("{\"reasoning_effort\": \"low\"}"));
+                ids.extend([tok::SETTINGS_END, tok::INST]);
+                ids.extend(tk.encode(c));
+                ids.push(tok::INST_END);
+                ids
+            };
             e.reset();
             e.prepare(&ids);
             let (t, mut k) = (Instant::now(), 0);
-            e.generate(*ids.last().unwrap(), n, &Sampling { temp: 0.7, top_p: 0.95, min_p: 0.005, top_k: 0, seed: 11 + i as u64, penalty: Penalty::default() }, None, &mut |t| { k += 1; t != tok::EOS });
+            e.generate(*ids.last().unwrap(), n, &Sampling { temp: 0.7, top_p: 0.95, min_p: 0.005, top_k: 0, seed: 11 + i as u64, penalty: Penalty::default() }, None, &mut |t| { k += 1; t != tk.c.eos });
             let s = t.elapsed().as_secs_f64();
             all += s / k as f64;
             line += &format!(" {:6.1}", k as f64 / s);
@@ -366,6 +427,16 @@ fn tailscale_host() -> Result<String, String> {
     Ok(host.to_owned())
 }
 
+/// What the server calls the model: its file's name without the part number.
+fn served_name(a: &Args) -> Result<String, String> {
+    let m = model_dir(a)?;
+    let file = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut names: Vec<String> = if m.is_dir() { std::fs::read_dir(&m).map_err(|e| format!("{}: {e}", m.display()))?.filter_map(|e| e.ok()).map(|e| file(&e.path())).filter(|n| n.ends_with(".gguf") && !n.starts_with("mmproj") && !n.starts_with("mtp")).collect() } else { vec![file(&m)] };
+    names.sort();
+    let n = names.first().map_or("model", |n| n.trim_end_matches(".gguf"));
+    Ok(n.split_once("-00001-of-").map_or(n, |x| x.0).to_string())
+}
+
 fn serve(a: &Args) -> Result<(), String> {
     let ports: Vec<u16> = a.str("port").unwrap_or("8083,8082").split(',').map(|p| p.trim().parse().map_err(|_| format!("--port: '{p}' is not a port"))).collect::<Result<_, _>>()?;
     let discovered = match a.str("tailscale").unwrap_or("off") {
@@ -374,7 +445,7 @@ fn serve(a: &Args) -> Result<(), String> {
         _ => return Err("--tailscale expects on or off".into()),
     };
     let allowed_host = a.str("allow-host").or(discovered.as_deref());
-    let s = server::Server::open(&ports, allowed_host)?;
+    let s = server::Server::open(&ports, model_dir(a)?.to_string_lossy().to_lowercase().contains("qwen"), served_name(a)?, allowed_host)?;
     if let Some(host) = discovered.as_deref() { println!("Tailscale HTTPS: https://{host}/v1 (via Tailscale Serve)"); }
     // Without the engine nothing can be answered: if one of its threads fails, the whole program ends and says why.
     let old = std::panic::take_hook();
@@ -393,7 +464,7 @@ fn main() {
         Some("prompt") => {
             let tk = tok::Tokenizer::load(&gguf::Gguf::open(&model_dir(&a)?)?)?;
             for f in &a.pos[1..] {
-                let r = std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| json::J::parse(&t)).and_then(|b| prompt::build(&b, &tk, &prompt::Memory::default(), Some(&picture::from_url))).map_err(|e| format!("{f}: {e}"))?;
+                let r = std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| json::J::parse(&t)).and_then(|b| prompt::build(&b, &tk, &prompt::Memory::default(), Some(&|u: &str| picture::from_url(if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo }, u)))).map_err(|e| format!("{f}: {e}"))?;
                 let text: Vec<u8> = r.ids.iter().flat_map(|&i| tk.bytes(i).to_vec()).collect();
                 println!("{}", json::q(&String::from_utf8_lossy(&text)));
             }
@@ -405,7 +476,12 @@ fn main() {
         Some("check") => check(&a),
         Some("same") => same(&a),
         Some("tune") => tune(&a),
-        Some("profile") => load(&a).map(|(mut e, _)| { e.all_hot(); e.profile(); e.profile_prefill(); }),
+        Some("profile") => load(&a).map(|(mut e, _)| e.profile()),
+        Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); qwen4::engine::attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1) }
+        Some("low-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::low_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(200)) }
+        Some("choose-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::choose_test() }
+        Some("kq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::kq_test() }
+        Some("gdn-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::gdn_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37)) }
         Some("tokens") => {
             let tk = tok::Tokenizer::load(&gguf::Gguf::open(&model_dir(&a)?)?)?;
             let text = match a.str("file") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => a.pos.get(1).ok_or("tokens needs a text or --file")?.clone() };

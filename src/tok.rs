@@ -1,4 +1,5 @@
-// The Tekken v15 tokenizer, read from the GGUF metadata.
+// The tokenizers, read from the GGUF metadata: Tekken v15 (NemoChonk) and Qwen3.5 (Qwen4). Both are byte-level BPE and differ in
+// how text is cut into pieces first, and in where the control tokens are.
 use crate::gguf::{Gguf, Value};
 use crate::unicode::RUNS;
 use std::collections::HashMap;
@@ -23,7 +24,25 @@ pub const THINK_END: u32 = 35;
 pub const SETTINGS: u32 = 36;
 pub const SETTINGS_END: u32 = 37;
 
-pub struct Tokenizer { bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, specials: u32, ascii: [u8; 128] }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Family { Tekken, Qwen }
+/// The control tokens both families have.
+#[derive(Clone, Copy)]
+pub struct Control { pub eos: u32, pub think: u32, pub think_end: u32, pub calls: u32 }
+pub mod qwen {
+    pub const END_OF_TEXT: u32 = 248044;
+    pub const START: u32 = 248045;
+    pub const END: u32 = 248046;
+    pub const SEE: u32 = 248053;
+    pub const SEE_END: u32 = 248054;
+    pub const IMG: u32 = 248056;
+    pub const CALL: u32 = 248058;
+    pub const CALL_END: u32 = 248059;
+    pub const THINK: u32 = 248068;
+    pub const THINK_END: u32 = 248069;
+}
+
+pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128] }
 
 fn class(c: char) -> u8 { RUNS[RUNS.partition_point(|r| r.0 <= c as u32) - 1].1 }
 
@@ -31,7 +50,17 @@ impl Tokenizer {
     pub fn load(g: &Gguf) -> Result<Tokenizer, String> {
         let Some(Value::Strs(toks)) = g.meta.get("tokenizer.ggml.tokens") else { return Err("the model file has no tokenizer".into()) };
         let Some(Value::Ints(types)) = g.meta.get("tokenizer.ggml.token_type") else { return Err("the model file has no token types".into()) };
-        let specials = types.iter().take_while(|&&t| t == 3).count() as u32;
+        let family = match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, _ => Family::Tekken };
+        let (usual, c) = match family {
+            Family::Tekken => (types.iter().take_while(|&&t| t == 3).count() as u32..toks.len() as u32, Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS }),
+            Family::Qwen => {
+                for (id, want) in [(qwen::END_OF_TEXT, "<|endoftext|>"), (qwen::START, "<|im_start|>"), (qwen::END, "<|im_end|>"), (qwen::SEE, "<|vision_start|>"), (qwen::SEE_END, "<|vision_end|>"), (qwen::IMG, "<|image_pad|>"), (qwen::CALL, "<tool_call>"), (qwen::CALL_END, "</tool_call>"), (qwen::THINK, "<think>"), (qwen::THINK_END, "</think>")] {
+                    if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
+                }
+                (0..qwen::END_OF_TEXT, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL })
+            }
+        };
+        let base = usual.start;
         // GPT-2 byte-to-character table, reversed
         let mut back: HashMap<char, u8> = HashMap::new();
         let mut extra = 0;
@@ -42,18 +71,22 @@ impl Tokenizer {
         let mut bytes = Vec::with_capacity(toks.len());
         let mut rank = HashMap::with_capacity(toks.len());
         for (i, t) in toks.iter().enumerate() {
-            if (i as u32) < specials { bytes.push(t.clone()); continue; }
+            if !usual.contains(&(i as u32)) { bytes.push(t.clone()); continue; }
             let raw: Vec<u8> = String::from_utf8_lossy(t).chars().map(|c| back.get(&c).copied().ok_or_else(|| format!("token {i} is not byte-encoded"))).collect::<Result<_, _>>()?;
-            rank.insert(raw.clone(), i as u32 - specials);
+            rank.insert(raw.clone(), i as u32 - base);
             bytes.push(raw);
         }
         let mut ascii = [0; 128];
         for (i, a) in ascii.iter_mut().enumerate() { *a = class(i as u8 as char); }
-        Ok(Tokenizer { bytes, rank, specials, ascii })
+        Ok(Tokenizer { family, c, bytes, rank, base, usual, ascii })
     }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
-    pub fn is_special(&self, id: u32) -> bool { id < self.specials }
-    pub fn specials(&self) -> u32 { self.specials }
+    pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }
+    /// The ordinary tokens; all others are control tokens.
+    pub fn usual(&self) -> std::ops::Range<u32> { self.usual.clone() }
+    pub fn len(&self) -> usize { self.bytes.len() }
+    /// The token a text starts with in tests.
+    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START } }
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
     pub fn encode(&self, text: &str) -> Vec<u32> {
@@ -62,7 +95,7 @@ impl Tokenizer {
         let mut out = Vec::with_capacity(text.len() / 3);
         let mut i = 0;
         while i < cs.len() {
-            let j = split(&cs, i);
+            let j = if self.family == Family::Qwen { split_qwen(&cs, i) } else { split(&cs, i) };
             let end = if j < ch.len() { ch[j].0 } else { text.len() };
             self.bpe(&text.as_bytes()[ch[i].0..end], &mut out);
             i = j;
@@ -71,7 +104,7 @@ impl Tokenizer {
     }
 
     fn bpe(&self, p: &[u8], out: &mut Vec<u32>) {
-        if let Some(&r) = self.rank.get(p) { out.push(r + self.specials); return; }
+        if let Some(&r) = self.rank.get(p) { out.push(r + self.base); return; }
         const NONE: u32 = u32::MAX;
         // parts as a linked list over byte positions, best pair from a heap: n log n even for very long runs
         let n = p.len();
@@ -102,7 +135,7 @@ impl Tokenizer {
             }
         }
         let mut i = 0;
-        while i < n { out.push(self.rank.get(&p[i..next[i]]).map_or(0, |r| r + self.specials)); i = next[i]; }
+        while i < n { out.push(self.rank.get(&p[i..next[i]]).map_or(0, |r| r + self.base)); i = next[i]; }
     }
 }
 
@@ -134,6 +167,30 @@ fn split(s: &[(char, u8)], i: usize) -> usize {
     let start = if s[i].0 == ' ' { i + 1 } else { i };
     let j = run(start, &|k| !ws(k) && !letter(k) && s[k].1 != 5);
     if j > start { return run(j, &|k| nl(k) || s[k].0 == '/'); }
+    let e = run(i, &ws);
+    if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }
+    if e == n || e - i < 2 { e.max(i + 1) } else { e - 1 }
+}
+/// End of the piece starting at `i`, the Qwen3.5 pattern:
+/// 's|'t|'re|'ve|'m|'ll|'d (any case) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} | ?[^\s\p{L}\p{M}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+fn split_qwen(s: &[(char, u8)], i: usize) -> usize {
+    let n = s.len();
+    let letter = |k: usize| matches!(s[k].1, 1..=4); // L and M
+    let nl = |k: usize| matches!(s[k].0, '\r' | '\n');
+    let ws = |k: usize| s[k].0.is_whitespace();
+    let run = |mut k: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
+    if s[i].0 == '\'' {
+        // (?i) also matches the long s (U+017F) for s
+        let low = |k: usize| if k < n { match s[k].0 { '\u{17F}' => 's', c => c.to_ascii_lowercase() } } else { '\0' };
+        match (low(i + 1), low(i + 2)) { ('s' | 't' | 'm' | 'd', _) => return i + 2, ('r' | 'v', 'e') | ('l', 'l') => return i + 3, _ => {} }
+    }
+    // a mark is no letter: it may stand before the letters, which then may be more marks
+    if !nl(i) && !matches!(s[i].1, 1..=3 | 5) { let e = run(i + 1, &letter); if e > i + 1 { return e; } }
+    if letter(i) { return run(i, &letter); }
+    if s[i].1 == 5 { return i + 1; }
+    let start = if s[i].0 == ' ' { i + 1 } else { i };
+    let j = run(start, &|k| !ws(k) && !letter(k) && s[k].1 != 5);
+    if j > start { return run(j, &nl); }
     let e = run(i, &ws);
     if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }
     if e == n || e - i < 2 { e.max(i + 1) } else { e - 1 }

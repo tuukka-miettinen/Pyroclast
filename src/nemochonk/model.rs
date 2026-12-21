@@ -1,7 +1,9 @@
 // Loading NemoChonk: dense weights to VRAM, all 14336 experts to page-locked RAM, and the plan of the 40 blocks.
-use crate::cpu::{pack2, SLOT, W_NIB, W_SCL};
+use super::experts::{pack2, SLOT, W_NIB, W_SCL};
 use crate::gguf::{self, f32_to_f16, Aligned, Gguf};
 use crate::hip::{self, Ptr, Stream};
+pub use crate::mem::Vram;
+use crate::mem::{self, big_host, gpu_host, lock, ENGINE_PINS};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
@@ -55,21 +57,6 @@ pub struct Model {
 }
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
-
-/// Bump allocator over 64 MiB VRAM blocks.
-pub struct Vram { cur: Ptr, left: usize, pub total: usize }
-impl Vram {
-    pub fn new() -> Vram { Vram { cur: 0, left: 0, total: 0 } }
-    pub fn get(&mut self, n: usize) -> Ptr {
-        let n = n.next_multiple_of(256);
-        if n >= 8 << 20 { self.total += n; return hip::malloc(n); }
-        if n > self.left { self.cur = hip::malloc(64 << 20); self.left = 64 << 20; self.total += 64 << 20; }
-        let p = self.cur;
-        self.cur += n as Ptr;
-        self.left -= n;
-        p
-    }
-}
 
 enum Job {
     /// rows of a Q8_0 tensor -> rows of a device matrix
@@ -229,16 +216,11 @@ impl Model {
 
         let t = std::time::Instant::now();
         let layers = MOE + draft.is_some() as usize; // the draft head's experts come last
-        // Windows limits how much RAM one program may page-lock (76 GiB on a PC with 96, about 46.5 on one with 64). What the GPU
-        // reads directly comes first, then the experts: they are only ever copied. If not all fit, the draft head's stay behind,
-        // which reading a prompt never needs.
         let n = VOCAB * 96 * 34;
-        let embed = big_host(n)?;
-        let embed_dev = hip::host_register(embed, n).map_err(|e| format!("page-locking RAM: {e}"))?;
+        let (embed, embed_dev) = gpu_host(n)?;
         let experts = big_host(layers * EXPERTS * SLOT)?;
         let locked = lock(experts, layers, EXPERTS * SLOT, ENGINE_PINS) * EXPERTS;
-        eprintln!("  page-locked {:.1} GiB of RAM in {:.1} s{}", (locked * SLOT + n) as f64 / (1u64 << 30) as f64, t.elapsed().as_secs_f32(),
-            if locked < layers * EXPERTS { format!("; OS allows no more, {} experts take a detour", layers * EXPERTS - locked) } else { String::new() });
+        mem::told(locked * SLOT + n, layers * EXPERTS - locked, t);
         l.run(threads, experts, embed)?;
         let mut vram = l.v.total;
         let draft = match draft { None => None, Some(g) => { let (d, n) = Draft::load(g, threads, experts)?; vram += n; Some(d) } };
@@ -246,6 +228,13 @@ impl Model {
         let ctx = g.int("nemochonk.context_length").unwrap_or(1 << 20) as usize;
         Ok(Model { draft, blocks, head, head_read, embed_dev, experts, locked, eps, ctx, vram })
     }
+    pub fn moe_blocks(&self) -> Vec<usize> { self.blocks.iter().enumerate().filter(|b| matches!(b.1.ffn, Ffn::Moe(_))).map(|b| b.0).collect() }
+    pub fn code(&self) -> &'static [u8] { crate::hip::gpu().nemochonk() }
+    pub fn slot(&self) -> usize { SLOT }
+    pub fn size(&self, _id: usize) -> usize { SLOT }
+    /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
+    pub fn cost(&self) -> (f64, f64) { super::experts::COST }
+    pub fn weights(&self, id: usize) -> *const u8 { self.expert(id) }
     pub fn expert(&self, id: usize) -> *const u8 { unsafe { self.experts.add(id * SLOT) } }
 }
 
@@ -264,24 +253,6 @@ impl Draft {
     }
 }
 
-const ENGINE_PINS: usize = 1 << 30; // more than the loader's and the engine's own page-locked buffers take
-/// RAM in whole pages, to be page-locked.
-pub fn big_host(n: usize) -> Result<*mut u8, String> {
-    let p = unsafe { crate::platform::alloc(n) };
-    if p.is_null() { return Err(format!("not enough RAM for {:.1} GiB", n as f64 / (1u64 << 30) as f64)); }
-    Ok(p)
-}
-/// Page-locks `parts` pieces of `each` bytes from `p` on, as long as Windows allows it and would allow `spare` bytes more.
-/// Returns how many it got.
-pub fn lock(p: *mut u8, parts: usize, each: usize, spare: usize) -> usize {
-    assert!(each % 4096 == 0);
-    let Ok(hold) = big_host(spare) else { return 0 };
-    let held = hip::host_register(hold, spare).is_ok();
-    let n = if held { (0..parts).take_while(|i| hip::host_register(unsafe { p.add(i * each) }, each).is_ok()).count() } else { 0 };
-    if held { hip::host_unregister(hold); }
-    unsafe { crate::platform::free(hold, spare) };
-    n
-}
 fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, experts: *mut u8, embed: *mut u8) -> Result<(), String> {
     match j {
         Job::Q8 { name, from, rows, to, at } => {
