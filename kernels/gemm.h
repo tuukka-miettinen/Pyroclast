@@ -106,6 +106,31 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
 #pragma unroll
                 for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
             }
+        } else if constexpr (FMT == MX4C && KS == 32) {
+            // Eight rows per lane. Sixteen adjacent lanes read the 64 consecutive bytes
+            // of one packed column, each byte holding two rows 64 positions apart.
+            static_assert(NN % 128 == 0);
+#pragma unroll
+            for (int q = l; q < NN / 8 * (KS / 8); q += NT) {
+                const int cg = (q / 16) % (KS / 8), block = q / (16 * (KS / 8));
+                const int piece = row0 / 128 + block;
+                const int at = (q % 16) * 4, c0 = k0 + cg * 8;
+                const u32x2 sv = *(const u32x2*)(s + (i64)piece * (K / 32 * 128) + (c0 >> 5) * 128 + at * 2);
+                f16x8 e[8];
+#pragma unroll
+                for (int c = 0; c < 8; ++c) {
+                    const u32 v = *(const u32*)(w + (i64)piece * (K * 64) + (c0 + c) * 64 + at);
+                    const u32 lo = mx_hi(v, v << 4), hi = mx_hi(v >> 4, v);
+                    const f16x2 p0 = pair_lo(lo), p1 = pair_hi(lo), p2 = pair_lo(hi), p3 = pair_hi(hi);
+                    e[0][c] = p0.x; e[1][c] = p0.y; e[2][c] = p1.x; e[3][c] = p1.y;
+                    e[4][c] = p2.x; e[5][c] = p2.y; e[6][c] = p3.x; e[7][c] = p3.y;
+                }
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const f16 sc = (f16)(0.5f * e8m0((u8)(sv[(i & 3) >> 1] >> ((i & 1) * 8 + (i >> 2) * 16))));
+                    m.w[cg][block * 128 + at + (i & 3) + (i >> 2) * 64] = e[i] * sc;
+                }
+            }
         } else if constexpr (FMT == MX4C) {                // a lane turns 8 columns x 16 rows; whole tiles of 128 rows only
 #pragma unroll
             for (int q = l; q < NN / 16 * (KS / 8); q += NT) {

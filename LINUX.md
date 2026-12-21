@@ -214,3 +214,34 @@ context and one benchmark round. The 16K direct source-code median rose from
 speculative decoding consistency and sanity tests passed.
 
 [Benchmark evidence and commands](docs/bench-results/prefill-tuning-20261221/round2/README.md).
+
+## Linux memory and GPU measurements
+
+Set `PYROCLAST_HUGEPAGES=1` before starting the process to request transparent
+huge pages for large host mappings (at least 2 GiB). The default is off.
+The request uses Linux `madvise` and falls back to regular pages when needed.
+For a systemd user unit use `Environment=PYROCLAST_HUGEPAGES=1` under
+`[Service]`. Remove that line and restart the service to revert. The
+[measured effect](docs/bench-results/linux-tuning-20261221/README.md)
+was a shorter load time on the Ryzen 7 5700X and RX 7900 XTX.
+
+With the server running and idle, measure GPU power, temperatures, clocks
+and throughput on long prompts using the following command.
+
+```bash
+python3 tools/bench_linux_power.py --rounds 3 > power.json
+```
+
+On hosts with multiple AMD GPUs, select the inference GPU with `--card cardN`.
+The tool reads amdgpu sysfs and samples the loopback server every 200 ms.
+It sends synthetic requests and leaves power settings unchanged. For a
+temporary performance profile comparison on a desktop where the active user
+has permission, run the following command in the same repository.
+
+```bash
+powerprofilesctl launch --profile performance -- python3 tools/bench_linux_power.py --rounds 3 > performance.json
+```
+
+Check the reported governor and energy preference. Compare several runs
+at similar starting temperatures. Each request includes a unique marker to
+avoid prompt reuse, so token counts and generated text can differ.

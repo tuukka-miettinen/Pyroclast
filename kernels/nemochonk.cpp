@@ -464,12 +464,18 @@ KERNEL WG(128) void p_expert1(ExpertArgs a) {
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
 }
 KERNEL WG(128) void p_expert2(ExpertArgs a) {
-    LDS Tile<64, 256, 64> m;
+#if defined(__gfx1100__) && !RDNA4
+    // A narrower column tile halves LDS use and the number of weights unpacked per lane.
+    constexpr int KS = 32;
+#else
+    constexpr int KS = 64;
+#endif
+    LDS Tile<64, 256, KS> m;
     const Group g = a.groups[gid()];
     const int r0 = gidy() * 256;
     const u8* w = g.expert + W_NIB + W_SCL;
     Acc<4, 4> c;
-    gemm<MX4C, 1, 4, 4, 4, 64>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
+    gemm<MX4C, 1, 4, 4, 4, KS>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
 }
 

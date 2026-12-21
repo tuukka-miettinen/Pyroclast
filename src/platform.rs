@@ -16,13 +16,24 @@ mod os {
     use std::sync::OnceLock;
     extern "C" {
         fn mmap(p: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
+        fn madvise(p: *mut u8, n: usize, advice: i32) -> i32;
         fn munmap(p: *mut u8, n: usize) -> i32;
         fn sched_getaffinity(pid: i32, size: usize, mask: *mut usize) -> i32;
         fn sched_setaffinity(pid: i32, size: usize, mask: *const usize) -> i32;
     }
     pub unsafe fn alloc(n: usize) -> *mut u8 {
         let p = mmap(std::ptr::null_mut(), n, 3, 0x22, -1, 0); // RW, PRIVATE | ANONYMOUS
-        if p as isize == -1 { std::ptr::null_mut() } else { p }
+        if p as isize == -1 { return std::ptr::null_mut(); }
+        // Request large pages for the expert mapping before HIP pins it. The
+        // kernel can still back any part with ordinary pages. Leave smaller
+        // allocations, including the temporary pinning reserve, alone.
+        if n >= 2usize << 30 && std::env::var("PYROCLAST_HUGEPAGES").as_deref() == Ok("1") {
+            const MADV_HUGEPAGE: i32 = 14;
+            if madvise(p, n, MADV_HUGEPAGE) != 0 {
+                eprintln!("  huge pages unavailable, continuing with normal pages: {}", std::io::Error::last_os_error());
+            }
+        }
+        p
     }
     pub unsafe fn free(p: *mut u8, n: usize) { munmap(p, n); }
 

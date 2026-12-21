@@ -83,14 +83,6 @@ pub unsafe fn v_unsigned_bytes_ps(a: __m128i) -> F32x16 {
 #[inline(always)]
 pub unsafe fn v_srli_epi32<const N: i32>(a: I32x16) -> I32x16 { [_mm256_srli_epi32::<N>(a[0]), _mm256_srli_epi32::<N>(a[1])] }
 #[inline(always)]
-pub unsafe fn v_permutexvar_ps(index: I32x16, lut: F32x16) -> F32x16 {
-    std::array::from_fn(|i| {
-        let low = _mm256_permutevar8x32_ps(lut[0], index[i]);
-        let high = _mm256_permutevar8x32_ps(lut[1], index[i]);
-        _mm256_blendv_ps(low, high, _mm256_castsi256_ps(_mm256_slli_epi32::<28>(index[i])))
-    })
-}
-#[inline(always)]
 pub unsafe fn v_cvtph_ps(a: __m256i) -> F32x16 {
     [_mm256_cvtph_ps(_mm256_castsi256_si128(a)), _mm256_cvtph_ps(_mm256_extracti128_si256::<1>(a))]
 }

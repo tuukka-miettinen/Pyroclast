@@ -1,0 +1,3 @@
+GPU code objects compared 40
+Changed .text sections ['nemochonk-gfx1100.co']
+nemochonk-gfx1100.co 0496cdbb1f7822dd768b7a23b8c7305e185816f70b7473831336c746e9d86140 224f6852b7cf7b70de8370e462c202742a4b822832442fa046cf88d4a5f3d9a7

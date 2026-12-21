@@ -48,6 +48,17 @@ passed. See [first tuning round](docs/bench-results/prefill-tuning-20261221/READ
 and [second tuning round](docs/bench-results/prefill-tuning-20261221/round2/README.md)
 for raw results, including the 64K comparison and the 16K generation cap.
 
+The [third tuning round](docs/bench-results/prefill-tuning-20261221/round3/README.md)
+optimized AVX2 expert computation. With the same settings, median generation
+on three identical pairs of 16K source-code prompts rose from 149.0 to 153.8
+tok/s. All 768 generated token IDs matched. Prefill held steady at about
+3,570 tok/s.
+
+The [fourth tuning round](docs/bench-results/prefill-tuning-20261221/round4/README.md)
+changed how the RX 7900 XTX reads packed weights during prefill. On the same
+16K inputs, median prefill rose from 3,570 to 3,724 tok/s (+4.3%). Median
+generation remained at 153.8 tok/s. All three continuations matched.
+
 ## Linux quick start
 
 Install Rust 1.99.1, the Linux ROCm/HIP runtime and LLVM device libraries, and GdkPixbuf with its image codecs. The Ubuntu 26.04 user-local dependency helper is available if needed.
