@@ -27,7 +27,7 @@ use std::time::Instant;
 
 const USAGE: &str = "Pyroclast - NemoChonk Nano 95B on this PC, with one Radeon (RDNA 3 or RDNA 4)
 
-  pyroclast serve [--port 8083,8082] [--park 8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+  pyroclast serve [--port 8083,8082] [--park 8] [--tailscale on|off] [--allow-host HOST]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
@@ -351,9 +351,31 @@ fn tune(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Discover the HTTPS hostname assigned to this node by Tailscale.
+fn tailscale_host() -> Result<String, String> {
+    let output = std::process::Command::new("tailscale").args(["status", "--json"]).output()
+        .map_err(|e| format!("cannot run tailscale status: {e}"))?;
+    if !output.status.success() { return Err("tailscale status failed".into()); }
+    let status = json::J::parse(&String::from_utf8_lossy(&output.stdout))?;
+    if status.get("BackendState").and_then(json::J::str) != Some("Running") {
+        return Err("Tailscale is not connected".into());
+    }
+    let host = status.get("Self").and_then(|n| n.get("DNSName")).and_then(json::J::str)
+        .unwrap_or("").trim_end_matches('.');
+    if host.is_empty() { return Err("Tailscale has no MagicDNS hostname".into()); }
+    Ok(host.to_owned())
+}
+
 fn serve(a: &Args) -> Result<(), String> {
     let ports: Vec<u16> = a.str("port").unwrap_or("8083,8082").split(',').map(|p| p.trim().parse().map_err(|_| format!("--port: '{p}' is not a port"))).collect::<Result<_, _>>()?;
-    let s = server::Server::open(&ports)?;
+    let discovered = match a.str("tailscale").unwrap_or("off") {
+        "on" => Some(tailscale_host()?),
+        "off" => None,
+        _ => return Err("--tailscale expects on or off".into()),
+    };
+    let allowed_host = a.str("allow-host").or(discovered.as_deref());
+    let s = server::Server::open(&ports, allowed_host)?;
+    if let Some(host) = discovered.as_deref() { println!("Tailscale HTTPS: https://{host}/v1 (via Tailscale Serve)"); }
     // Without the engine nothing can be answered: if one of its threads fails, the whole program ends and says why.
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { old(i); if !std::thread::current().name().is_some_and(|n| n.starts_with("http")) { std::process::exit(3); } }));

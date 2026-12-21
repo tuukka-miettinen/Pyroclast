@@ -48,6 +48,18 @@ is `http://127.0.0.1:8083/v1`. Access remotely with an SSH tunnel, for example:
 ssh -N -L 8083:127.0.0.1:8083 user@inference-host
 ```
 
+To use Tailscale, start Pyroclast with `serve --tailscale on`. It discovers the
+connected node's MagicDNS hostname and accepts requests for that hostname. Keep
+the loopback listeners and configure Tailscale Serve on the inference host:
+
+```bash
+tailscale serve --bg 8083
+```
+
+Use the HTTPS base URL reported by Pyroclast in your OpenAI-compatible client.
+Tailscale Serve restricts access to the tailnet. For a different trusted HTTPS
+reverse proxy, use `--allow-host HOST` with its exact hostname.
+
 The existing model location convention is retained: `../models/` beside this repo.
 `python3 tools/download_models.py` downloads the supported MXFP4_MOE model, MTP head,
 and vision projector from pinned Hugging Face revisions, checks sizes and SHA-256,

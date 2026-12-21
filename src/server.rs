@@ -57,18 +57,19 @@ pub struct Server { shared: Arc<Shared>, jobs: Receiver<Job> }
 
 impl Server {
     /// Takes the ports. Requests that come in while the model is loading wait for it.
-    pub fn open(ports: &[u16]) -> Result<Server, String> {
+    pub fn open(ports: &[u16], allowed_host: Option<&str>) -> Result<Server, String> {
+        let allowed_host = allowed_host.map(Arc::<str>::from);
         let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), album: Album::default(), words: OnceLock::new() });
         let (tx, jobs) = channel();
-        // this PC only: nothing is reachable from the network
+        // Only loopback listeners: a trusted reverse proxy can forward requests.
         let open = ports.iter().map(|&p| TcpListener::bind(("127.0.0.1", p)).map_err(|e| format!("port {p}: {e}"))).collect::<Result<Vec<_>, _>>()?;
         for l in open {
-            let (shared, tx) = (shared.clone(), tx.clone());
+            let (shared, tx, allowed_host) = (shared.clone(), tx.clone(), allowed_host.clone());
             std::thread::Builder::new().name("http accept".into()).spawn(move || for s in l.incoming() {
                 let Ok(s) = s else { std::thread::sleep(Duration::from_millis(50)); continue };
-                let (shared, tx) = (shared.clone(), tx.clone());
+                let (shared, tx, allowed_host) = (shared.clone(), tx.clone(), allowed_host.clone());
                 if shared.connections.load(SeqCst) >= MAX_CONNECTIONS { continue; } // dropping it closes it
-                let _ = std::thread::Builder::new().name("http".into()).spawn(move || { let _n = Count::new(&shared.connections); let _ = serve(s, &shared, &tx); });
+                let _ = std::thread::Builder::new().name("http".into()).spawn(move || { let _n = Count::new(&shared.connections); let _ = serve(s, &shared, &tx, allowed_host.as_deref()); });
             }).map_err(|e| e.to_string())?;
         }
         Ok(Server { shared, jobs })
@@ -193,7 +194,7 @@ fn gone(s: &TcpStream) -> bool {
     back.is_err() || match r { Ok(n) => n == 0, Err(e) => e.kind() != std::io::ErrorKind::WouldBlock }
 }
 
-fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<()> {
+fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>, allowed_host: Option<&str>) -> std::io::Result<()> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(120)))?;
     s.set_write_timeout(Some(Duration::from_secs(60)))?;
@@ -201,7 +202,9 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
     loop {
         let rq = match read_request(&mut r)? { Ok(q) => q, Err((code, why)) => return reply(&mut s, None, code, &fail("invalid_request_error", why)) };
         // A web page must not reach the engine through the browser of this PC.
-        if !local(&rq.host) || rq.origin.as_ref().is_some_and(|o| !local(o)) { return reply(&mut s, None, 403, &fail("forbidden", "only programs on this PC may use this server")); }
+        let proxy_host = allowed_host.is_some_and(|h| rq.host.eq_ignore_ascii_case(h) || rq.host.eq_ignore_ascii_case(&format!("{h}:443")));
+        let origin_ok = rq.origin.as_ref().is_none_or(|o| local(o) || (proxy_host && allowed_host.is_some_and(|h| o.eq_ignore_ascii_case(&format!("https://{h}")))));
+        if !(local(&rq.host) || proxy_host) || !origin_ok { return reply(&mut s, None, 403, &fail("forbidden", "host or origin is not allowed")); }
         let path = rq.path.strip_prefix("/v1").unwrap_or(&rq.path);
         match (rq.method.as_str(), path) {
             ("OPTIONS", _) => reply(&mut s, Some(&rq), 204, "")?,
