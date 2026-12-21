@@ -14,16 +14,20 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     for key in ["PYROCLAST_ROCM", "PYROCLAST_CLANG", "PYROCLAST_DEVICE_LIBS"] { println!("cargo:rerun-if-env-changed={key}"); }
     println!("cargo:rerun-if-changed=kernels");
+    println!("cargo:rerun-if-changed=build.rs");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
     let rocm = std::env::var_os("PYROCLAST_ROCM").map(PathBuf::from)
-        .unwrap_or_else(|| if windows { root.join("..").join("rocm-10.2") } else { PathBuf::from("/opt/rocm") });
+        .unwrap_or_else(|| {
+            let beside = root.join("..").join(if windows { "rocm-10.2" } else { "rocm" });
+            if windows || beside.is_dir() { beside } else { PathBuf::from("/opt/rocm") }
+        });
     let clang = std::env::var_os("PYROCLAST_CLANG").map(PathBuf::from).unwrap_or_else(|| {
         if windows { rocm.join("lib/llvm/bin/clang++.exe") }
-        else { first(vec![rocm.join("llvm/bin/clang++"), rocm.join("lib/llvm/bin/clang++"), PathBuf::from("/usr/bin/clang++-21"), PathBuf::from("/usr/bin/clang++")], "HIP clang++") }
+        else { first(vec![rocm.join("llvm/bin/clang++"), rocm.join("lib/llvm/bin/clang++"), rocm.join("bin/clang++"), PathBuf::from("/usr/bin/clang++-21"), PathBuf::from("/usr/bin/clang++")], "HIP clang++") }
     });
     if !clang.is_file() { panic!("clang++ not found at {}", clang.display()); }
     let device_libs = std::env::var_os("PYROCLAST_DEVICE_LIBS").map(PathBuf::from).unwrap_or_else(|| {
-        let dirs = [rocm.join("lib/llvm/amdgcn/bitcode"), rocm.join("amdgcn/bitcode"), rocm.join("llvm/lib/clang/21/amdgcn/bitcode"), PathBuf::from("/usr/lib/llvm-21/lib/clang/21/amdgcn/bitcode")];
+        let dirs = [rocm.join("lib/llvm/amdgcn/bitcode"), rocm.join("lib/llvm/lib/amdgcn/bitcode"), rocm.join("llvm/lib/amdgcn/bitcode"), rocm.join("amdgcn/bitcode"), rocm.join("llvm/lib/clang/21/amdgcn/bitcode"), PathBuf::from("/usr/lib/llvm-21/lib/clang/21/amdgcn/bitcode")];
         dirs.into_iter().find(|d| d.join("ocml.bc").is_file()).unwrap_or_else(|| panic!("ROCm bitcode not found; set PYROCLAST_DEVICE_LIBS"))
     });
     println!("cargo:rerun-if-env-changed=PYROCLAST_CHIPS");

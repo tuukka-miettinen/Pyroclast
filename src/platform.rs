@@ -59,7 +59,13 @@ mod os {
                 if siblings.is_empty() { siblings.push(c); }
                 groups.insert(siblings);
             }
-            groups.into_iter().collect()
+            let mut cores: Vec<_> = groups.into_iter().collect();
+            // Prefer faster cores on heterogeneous systems, within the allowed CPU set.
+            cores.sort_by_cached_key(|siblings| {
+                let path = format!("/sys/devices/system/cpu/cpu{}/cpu_capacity", siblings[0]);
+                std::cmp::Reverse(std::fs::read_to_string(path).ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0))
+            });
+            cores
         })
     }
     pub fn pin(core: usize) {

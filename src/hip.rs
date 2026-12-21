@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-// The slice of the HIP runtime Pyroclast uses, loaded from amdhip64_7.dll at run time (nothing is linked).
+// The slice of the HIP runtime Pyroclast uses, loaded at run time from the Windows DLL or Linux shared library (nothing is linked).
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
@@ -95,7 +95,7 @@ fn try_ck(r: i32, what: &str) -> Result<(), String> {
     Err(format!("HIP {what}: {s} ({r})"))
 }
 
-/// Finds the ROCm folder: PYROCLAST_ROCM, or `rocm-10.2` beside any parent folder of the program.
+/// Finds the ROCm folder: PYROCLAST_ROCM, a sibling SDK, or /opt/rocm on Linux.
 pub fn rocm_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PYROCLAST_ROCM") { return Some(p.into()); }
     #[cfg(windows)]
@@ -104,7 +104,12 @@ pub fn rocm_dir() -> Option<PathBuf> {
         exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists())
     }
     #[cfg(target_os = "linux")]
-    { Some(PathBuf::from("/opt/rocm")) }
+    {
+        let local = std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors().map(|a| a.join("rocm")).find(|dir| hip_libraries(dir).next().is_some())
+        });
+        local.or_else(|| Some(PathBuf::from("/opt/rocm")))
+    }
 }
 
 /// (chip, NemoChonk's kernels, Qwen4's, probe kernels, Qwen4's for 4-bit files), one entry per chip build.rs compiled for.
@@ -166,14 +171,31 @@ fn load_runtime() -> Result<H, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn hip_libraries(dir: &std::path::Path) -> impl Iterator<Item = PathBuf> {
+    let mut files = Vec::new();
+    for sub in ["lib", "lib64", "bin"] {
+        let folder = dir.join(sub);
+        for name in ["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"] {
+            let file = folder.join(name);
+            if file.is_file() { files.push(file); }
+        }
+        let mut versions: Vec<_> = std::fs::read_dir(&folder).into_iter().flatten().flatten()
+            .map(|entry| entry.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str())
+                .and_then(|name| name.strip_prefix("libamdhip64.so."))
+                .is_some_and(|s| s.contains(".") && s.split(".").all(|v| v.parse::<u32>().is_ok()))).collect();
+        versions.sort();
+        files.extend(versions);
+    }
+    files.into_iter()
+}
+
+#[cfg(target_os = "linux")]
 fn load_runtime() -> Result<H, String> {
     let mut candidates = vec![];
-    if let Some(p) = std::env::var_os("PYROCLAST_HIP_LIBRARY") { candidates.push(PathBuf::from(p)); }
-    if let Some(rocm) = rocm_dir() {
-        for dir in ["lib", "lib64"] {
-            for name in ["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"] { candidates.push(rocm.join(dir).join(name)); }
-        }
+    if let Some(p) = std::env::var_os("PYROCLAST_HIP").or_else(|| std::env::var_os("PYROCLAST_HIP_LIBRARY")) {
+        candidates.push(PathBuf::from(p));
     }
+    if let Some(rocm) = rocm_dir() { candidates.extend(hip_libraries(&rocm)); }
     candidates.extend(["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"].map(PathBuf::from));
     let mut errors = vec![];
     for path in candidates {
@@ -187,7 +209,7 @@ fn load_runtime() -> Result<H, String> {
             errors.push(format!("{}: {error}", path.display()));
         }
     }
-    Err(format!("cannot load HIP runtime (set PYROCLAST_HIP_LIBRARY and LD_LIBRARY_PATH):\n{}", errors.join("\n")))
+    Err(format!("cannot load HIP runtime (set PYROCLAST_HIP or PYROCLAST_HIP_LIBRARY and check LD_LIBRARY_PATH):\n{}", errors.join("\n")))
 }
 
 pub fn init(want: Option<usize>) -> Result<(), String> {
@@ -340,13 +362,16 @@ mod tests {
     use super::*;
     fn g(index: i32, chip: &str, gib: usize, integrated: bool) -> Gpu { Gpu { index, name: format!("card {index}"), chip: chip.into(), total: gib << 30, integrated, luid: 0 } }
     #[test] fn picks_the_right_card() {
+        // Single-target builds can still select between two cards of the same kind.
+        let chip = CODES[0].0;
+        let other = CODES.get(1).map_or(chip, |c| c.0);
         let pick = |want, all| choose(want, all).map(|g| g.index);
-        assert_eq!(pick(None, vec![g(0, "gfx1100", 24, false)]), Ok(0));
-        assert_eq!(pick(None, vec![g(0, "gfx1036", 48, true), g(1, "gfx1100", 16, false)]), Ok(1)); // a Ryzen's own graphics are RDNA 2
-        assert_eq!(pick(None, vec![g(0, "gfx1103", 48, true), g(1, "gfx1102", 8, false), g(2, "gfx1100", 20, false)]), Ok(2));
-        assert_eq!(pick(None, vec![g(0, "gfx1100", 24, false), g(1, "gfx1101", 24, false)]), Ok(0)); // equal: the first one
-        assert_eq!(pick(Some(1), vec![g(0, "gfx1100", 24, false), g(1, "gfx1101", 16, false)]), Ok(1));
-        assert!(pick(Some(5), vec![g(0, "gfx1100", 24, false)]).unwrap_err().contains("no such card"));
+        assert_eq!(pick(None, vec![g(0, chip, 24, false)]), Ok(0));
+        assert_eq!(pick(None, vec![g(0, "gfx1036", 48, true), g(1, chip, 16, false)]), Ok(1)); // a Ryzen's own graphics are RDNA 2
+        assert_eq!(pick(None, vec![g(0, chip, 48, true), g(1, other, 8, false), g(2, chip, 20, false)]), Ok(2));
+        assert_eq!(pick(None, vec![g(0, chip, 24, false), g(1, other, 24, false)]), Ok(0)); // equal: the first one
+        assert_eq!(pick(Some(1), vec![g(0, chip, 24, false), g(1, other, 16, false)]), Ok(1));
+        assert!(pick(Some(5), vec![g(0, chip, 24, false)]).unwrap_err().contains("no such card"));
         assert!(pick(None, vec![g(0, "gfx1030", 16, false)]).unwrap_err().contains("not supported"));
         assert!(pick(None, vec![]).unwrap_err().contains("no AMD card"));
     }

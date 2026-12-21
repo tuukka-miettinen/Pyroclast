@@ -15,10 +15,6 @@ mod run;
 mod server;
 mod tok;
 mod unicode;
-#[cfg(windows)]
-mod win;
-#[cfg(target_os = "linux")]
-#[path = "linux_vram.rs"]
 mod win;
 
 use run::{Engine, Options, Penalty, Sampling, Stats};
@@ -79,7 +75,7 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
         m => return Ok(m.into()),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let d = exe.ancestors().map(|d| d.join("models").join(name)).find(|d| d.is_dir()).ok_or_else(|| format!("no models\\{name} folder found: use --model DIR"))?;
+    let d = exe.ancestors().map(|d| d.join("models").join(name)).find(|d| d.is_dir()).ok_or_else(|| format!("no models/{name} folder found: use --model DIR"))?;
     Ok(if file.is_empty() { d } else { d.join(file) })
 }
 

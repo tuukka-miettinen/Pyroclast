@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-Upstream: AlienTekOrigin/Pyroclast, merged through `374f1b9b0cff947c714a9c6961e8d7e26a6e791b`.
+This fork includes AlienTekOrigin/Pyroclast through `262af31602a8694b0a1a732da56b16bec6d52d4c`.
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -75,8 +75,10 @@ NemoChonk's files.
 `python3 tools/bootstrap-linux.py` reproduces the user-local Ubuntu dependency
 extraction using the current apt indexes. Other Linux distributions can install
 their equivalent ROCm/LLVM and GdkPixbuf packages normally. Build overrides are
-`PYROCLAST_CLANG`, `PYROCLAST_DEVICE_LIBS`, and `PYROCLAST_ROCM`. Runtime overrides
-are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
+`PYROCLAST_CLANG`, `PYROCLAST_DEVICE_LIBS`, and `PYROCLAST_ROCM`. The build looks for
+a sibling `../rocm` directory before `/opt/rocm`. At runtime, `PYROCLAST_HIP`
+takes precedence over `PYROCLAST_HIP_LIBRARY` for an explicit library path.
+Use `LD_LIBRARY_PATH` for additional shared library directories.
 
 ## Implementation
 
@@ -85,7 +87,8 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
   select a backend explicitly. An unsupported AVX-512 request fails before
   model loading. Without the flag, `PYROCLAST_CPU=avx2` still forces AVX2.
 - Linux counts physical cores within the process CPU affinity mask and
-  groups their SMT siblings. The default pool uses up to 16 physical cores.
+  groups their SMT siblings. Higher-capacity cores come first when the kernel
+  reports CPU capacity. The default pool uses up to 16 physical cores.
   `--threads N` overrides that count.
 - NemoChonk and Qwen4 use the upstream CPU kernels in each model directory.
   The Linux tests also compare NemoChonk outputs against a scalar reference
@@ -98,13 +101,15 @@ are `PYROCLAST_HIP_LIBRARY` and `LD_LIBRARY_PATH`.
   during the initial validation. See [AMD's event API contract](https://rocm.docs.amd.com/projects/HIP/en/docs-7.1.1/reference/hip_runtime_api/modules/event_management.html).
 - Linux uses `pread` for thread-safe tensor reads and `posix_fadvise(DONTNEED)` to
   avoid retaining the full model in page cache alongside the pinned weights.
+  Set `PYROCLAST_DIRECT_IO=1` to request `O_DIRECT` for GGUF weights.
+  If the filesystem rejects the open, the loader falls back to buffered reads.
 - Anonymous `mmap` memory is registered with HIP; failed registrations clean up.
   The hardware probe checks unified addressing and GPU writes to registered RAM.
-- CPU affinity honors Linux SMT topology and the process cpuset. The default worker
-  count uses available physical cores, capped at the engine's existing limit of 16.
 - GdkPixbuf decodes images, applies EXIF orientation, and composites transparency
   onto white before the unchanged patch preparation. Formats depend on installed
-  GdkPixbuf codecs. The decoder rejects oversized dimensions.
+  GdkPixbuf codecs. To use the upstream Python decoder, install Pillow for
+  `python3` and build with `cargo build --release --features pillow`.
+  Both decoders reject oversized dimensions.
 - Windows implementations remain behind platform conditionals. Windows and the
   retained AVX-512 path have not been retested on Windows hardware in this session.
 

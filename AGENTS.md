@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Pyroclast: a from-scratch inference engine in Rust (no crates) with HIP C++ kernels, written for two
-models, NemoChonk Nano 95B A7B (MXFP4_MOE) and Qwen4 35B-A3B (UD-Q8_K_XL), on one Radeon with RDNA 3 or RDNA 4. Developed and tested on one PC only:
+models, NemoChonk Nano 95B A7B (MXFP4_MOE) and Qwen4 35B-A3B (UD-Q8_K_XL), on one Radeon with RDNA 3 or RDNA 4. Developed and tested on one PC with Windows;
+the Linux version (docs/LINUX-PORT.md) was tested by its author only, on one PC. Every other number comes from this PC:
 Radeon RX 7900 XTX, Ryzen 9 9950X3D, 96 GB RAM.
 See [README.md](README.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 

@@ -6,7 +6,7 @@ use std::io::{BufReader, Read, Seek};
 #[cfg(windows)]
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 #[cfg(target_os = "linux")]
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -129,7 +129,13 @@ impl Gguf {
             // Buffered pread on Linux avoids O_DIRECT alignment restrictions at EOF.
             // Evict each completed range with fadvise, so 50 GiB of file cache does
             // not compete with page-locked weights for the machine's RAM.
-            g.files.push(options.open(p).map_err(|e| format!("{}: {e}", p.display()))?);
+            #[cfg(target_os = "linux")]
+            let file = if std::env::var("PYROCLAST_DIRECT_IO").as_deref() == Ok("1") {
+                options.custom_flags(0x4000).open(p).or_else(|_| File::open(p)) // O_DIRECT
+            } else { options.open(p) };
+            #[cfg(windows)]
+            let file = options.open(p);
+            g.files.push(file.map_err(|e| format!("{}: {e}", p.display()))?);
         }
         Ok(g)
     }

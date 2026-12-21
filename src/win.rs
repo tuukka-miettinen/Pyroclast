@@ -1,39 +1,69 @@
-// VRAM held by other programs, from the same Windows counter Task Manager shows. HIP's own numbers leave it out.
-type H = *mut u8;
-#[link(name = "pdh")]
-extern "system" {
-    fn PdhOpenQueryW(src: *const u16, user: usize, q: *mut H) -> u32;
-    fn PdhAddEnglishCounterW(q: H, path: *const u16, user: usize, c: *mut H) -> u32;
-    fn PdhCollectQueryData(q: H) -> u32;
-    fn PdhGetFormattedCounterArrayW(c: H, fmt: u32, size: *mut u32, n: *mut u32, items: *mut Item) -> u32;
-    fn PdhCloseQuery(q: H) -> u32;
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Item { name: *mut u16, status: u32, value: i64 }
+// VRAM held by other programs, the same total the Windows counter Task Manager shows. HIP's own numbers leave it out.
+// On Linux amdgpu exposes it per card in sysfs; there the busiest adapter stands in for the Windows adapter name.
 
-/// GiB of dedicated GPU memory in use, for every adapter Windows knows, with the counter's name for it. Empty if there is no counter.
-pub fn vram_in_use() -> Vec<(String, f64)> {
-    let w: Vec<u16> = "\\GPU Adapter Memory(*)\\Dedicated Usage\0".encode_utf16().collect();
-    unsafe {
-        let (mut q, mut c) = (std::ptr::null_mut(), std::ptr::null_mut());
-        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 { return vec![]; }
+#[cfg(windows)]
+mod imp {
+    type H = *mut u8;
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(src: *const u16, user: usize, q: *mut H) -> u32;
+        fn PdhAddEnglishCounterW(q: H, path: *const u16, user: usize, c: *mut H) -> u32;
+        fn PdhCollectQueryData(q: H) -> u32;
+        fn PdhGetFormattedCounterArrayW(c: H, fmt: u32, size: *mut u32, n: *mut u32, items: *mut Item) -> u32;
+        fn PdhCloseQuery(q: H) -> u32;
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Item { name: *mut u16, status: u32, value: i64 }
+
+    /// GiB of dedicated GPU memory in use, for every adapter Windows knows, with the counter's name for it. Empty if there is no counter.
+    pub fn vram_in_use() -> Vec<(String, f64)> {
+        let w: Vec<u16> = "\\GPU Adapter Memory(*)\\Dedicated Usage\0".encode_utf16().collect();
+        unsafe {
+            let (mut q, mut c) = (std::ptr::null_mut(), std::ptr::null_mut());
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 { return vec![]; }
+            let mut all = vec![];
+            if PdhAddEnglishCounterW(q, w.as_ptr(), 0, &mut c) == 0 && PdhCollectQueryData(q) == 0 {
+                let (mut size, mut n) = (0u32, 0u32);
+                PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, std::ptr::null_mut()); // 0x400 = 64-bit integers
+                let mut buf = vec![0u64; size as usize / 8 + 1];
+                if size > 0 && PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, buf.as_mut_ptr() as *mut Item) == 0 {
+                    let it = std::slice::from_raw_parts(buf.as_ptr() as *const Item, n as usize);
+                    let text = |p: *const u16| { let n = (0..200).take_while(|&i| *p.add(i) != 0).count(); String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).to_lowercase() };
+                    all = it.iter().filter(|i| i.status <= 1).map(|i| (text(i.name), i.value as f64 / (1u64 << 30) as f64)).collect();
+                }
+            }
+            PdhCloseQuery(q);
+            all
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    /// GiB of VRAM in use on every DRM card, named after its sysfs node ("card0", ...).
+    pub fn vram_in_use() -> Vec<(String, f64)> {
         let mut all = vec![];
-        if PdhAddEnglishCounterW(q, w.as_ptr(), 0, &mut c) == 0 && PdhCollectQueryData(q) == 0 {
-            let (mut size, mut n) = (0u32, 0u32);
-            PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, std::ptr::null_mut()); // 0x400 = 64-bit integers
-            let mut buf = vec![0u64; size as usize / 8 + 1];
-            if size > 0 && PdhGetFormattedCounterArrayW(c, 0x400, &mut size, &mut n, buf.as_mut_ptr() as *mut Item) == 0 {
-                let it = std::slice::from_raw_parts(buf.as_ptr() as *const Item, n as usize);
-                let text = |p: *const u16| { let n = (0..200).take_while(|&i| *p.add(i) != 0).count(); String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).to_lowercase() };
-                all = it.iter().filter(|i| i.status <= 1).map(|i| (text(i.name), i.value as f64 / (1u64 << 30) as f64)).collect();
+        let Ok(dir) = std::fs::read_dir("/sys/class/drm") else { return all };
+        for e in dir.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("card") || name.contains('-') { continue; }
+            let device = e.path().join("device");
+            if std::fs::read_to_string(device.join("vendor")).ok().is_none_or(|s| s.trim() != "0x1002") { continue; }
+            let p = device.join("mem_info_vram_used");
+            if let Ok(v) = std::fs::read_to_string(&p).and_then(|s| s.trim().parse::<u64>().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) {
+                all.push((name.into_owned(), v as f64 / (1u64 << 30) as f64));
             }
         }
-        PdhCloseQuery(q);
         all
     }
 }
+
+pub use imp::vram_in_use;
+
 /// The entry of one card. Windows names adapters like "luid_0x00000000_0x0000d2b1_phys_0". If none fits, the busiest one.
+/// Linux has no adapter LUIDs in sysfs, so the busiest one (the card in use, on a one-GPU machine) answers.
 pub fn of_card(all: &[(String, f64)], luid: u64) -> Option<f64> {
     let name = format!("luid_0x{:08x}_0x{:08x}", luid >> 32, luid as u32);
     let max = |v: &mut dyn Iterator<Item = f64>| v.fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));

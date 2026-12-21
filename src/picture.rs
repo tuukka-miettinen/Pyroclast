@@ -1,4 +1,4 @@
-// Pictures. Windows opens the file, the picture is cut into patches the way the model was trained, and the model's picture
+// Pictures. The platform decoder opens the file, the picture is cut into patches the way the model was trained, and the model's picture
 // reader (a 30-layer transformer in a file of its own) turns every 28 x 28 pixels into the input of one token.
 //
 // The reader's 3.2 GiB stay in page-locked RAM. They stream through the GPU layer by layer while a picture is read, so no VRAM
@@ -55,7 +55,8 @@ pub struct Rgb { pub w: usize, pub h: usize, pub px: Vec<u8> }
 #[path = "picture_windows.rs"]
 mod decoder;
 #[cfg(target_os = "linux")]
-#[path = "picture_linux.rs"]
+#[cfg_attr(feature = "pillow", path = "picture_pillow.rs")]
+#[cfg_attr(not(feature = "pillow"), path = "picture_linux.rs")]
 mod decoder;
 pub use decoder::open;
 
