@@ -196,10 +196,10 @@ targets remain untested on hardware in the Linux merge.
 
 The measured configuration for the 5700X and 7900 XTX is
 
-\`\`\`bash
+```bash
 tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
   --prefill-cpu-cost 64 --prefill-flush-events 32 --prefill-stage-parts 32
-\`\`\`
+```
 
 The CPU cost multiplier adjusts the existing expert work split. The marker
 event pool reduces host waits, and the larger staging ring improves transfer

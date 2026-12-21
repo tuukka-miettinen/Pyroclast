@@ -38,10 +38,10 @@ For a separate direct source-code benchmark, 16K prefill improved from
 1,055 to 3,571 tok/s (three-round medians). A single 64K run after the second
 tuning round reached 3,284 tok/s, compared with 2,961 tok/s after the first round.
 
-\`\`\`bash
+```bash
 tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
   --prefill-cpu-cost 64 --prefill-flush-events 32 --prefill-stage-parts 32
-\`\`\`
+```
 
 All 38 API checks, 12 benchmark sanity checks, and decoding consistency checks
 passed. See [first tuning round](docs/bench-results/prefill-tuning-20261221/README.md)
