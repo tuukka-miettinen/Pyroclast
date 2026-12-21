@@ -15,7 +15,28 @@ pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k: 
 pub struct Penalty { pub repeat: f32, pub window: usize, pub frequency: f32, pub presence: f32 }
 impl Default for Penalty { fn default() -> Penalty { Penalty { repeat: 1.0, window: 64, frequency: 0.0, presence: 0.0 } } }
 
-pub struct Options { pub prefill_cpu_cost: f64, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+
+/// With short chunks, CPU computation can overlap transfers of missing experts.
+/// Scale the estimate by the number of new tokens, capped at the fixed cost.
+pub fn prefill_cost(fixed: f64, per_1k: Option<f64>, tokens: usize) -> f64 {
+    match per_1k {
+        Some(cost) => fixed.min(cost * (tokens.max(1024) as f64 / 1024.0)),
+        None => fixed,
+    }
+}
+
+#[test]
+fn prefill_cost_limits() {
+    for size in [1, 512, 1024, 1536, 4096, 16384] {
+        assert_eq!(prefill_cost(64.0, None, size), 64.0);
+    }
+    for (size, want) in [(1, 4.0), (512, 4.0), (1024, 4.0), (1536, 6.0),
+                         (4096, 16.0), (16384, 64.0), (32768, 64.0)] {
+        assert_eq!(prefill_cost(64.0, Some(4.0), size), want);
+    }
+    assert_eq!(prefill_cost(1.0, Some(4.0), 512), 1.0);
+}
 
 /// One model on one GPU with one conversation at a time. src/engine.rs implements it once per model.
 pub trait Engine: Send {

@@ -1165,11 +1165,12 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         // Missing experts: the CPU takes the least used ones, PCIe the rest, so that both finish together.
         cold.sort_by_key(|&e| count(e));
         let (pcie, (read, per)) = (self.pcie, self.m.cost()); // microseconds: one transfer; one expert from RAM; one token of one expert
+        let cpu_cost = crate::run::prefill_cost(self.opt.prefill_cpu_cost, self.opt.prefill_cpu_cost_1k, t);
         let mut n_cpu = 0;
         let (mut us, mut taken) = (0.0, 0);
         while n_cpu < cold.len() {
             let n = count(cold[n_cpu]);
-            let next = us + self.opt.prefill_cpu_cost * f64::max(read, n as f64 * per);
+            let next = us + cpu_cost * f64::max(read, n as f64 * per);
             if next > (cold.len() - n_cpu) as f64 * pcie || taken + n > CPU_TASKS { break; }
             us = next;
             taken += n;

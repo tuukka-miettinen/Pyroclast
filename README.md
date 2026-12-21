@@ -69,6 +69,12 @@ changed how the RX 7900 XTX reads packed weights during prefill. On the same
 16K inputs, median prefill rose from 3,570 to 3,724 tok/s (+4.3%). Median
 generation remained at 153.8 tok/s. All three continuations matched.
 
+On the same machine, adding `--prefill-cpu-cost-1k 4` to the settings
+above shifts more work to the CPU for short prompts. Across
+[15 matched code prompts](docs/bench-results/short-prefill-20261221/README.md)
+with 135 to 4,648 fresh tokens, total prefill time fell 11.2% and total
+time to first token fell 11.0% compared with the fixed cost of 64.
+
 ## Linux quick start
 
 Install Rust 1.99.1, the Linux ROCm/HIP runtime and LLVM device libraries, and GdkPixbuf with its image codecs. The Ubuntu 26.04 user-local dependency helper is available if needed.

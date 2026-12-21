@@ -207,7 +207,8 @@ The measured configuration for the 5700X and 7900 XTX is
 
 ```bash
 tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
-  --prefill-cpu-cost 64 --prefill-flush-events 32 --prefill-stage-parts 32
+  --prefill-cpu-cost 64 --prefill-cpu-cost-1k 4 \
+  --prefill-flush-events 32 --prefill-stage-parts 32
 ```
 
 The CPU cost multiplier adjusts the existing expert work split. The marker
@@ -216,13 +217,48 @@ overlap. The engine returns borrowed staging slots to the expert cache after
 prefill. These options default to the original routing cost, marker behavior
 and model-specific staging capacity unless explicitly set.
 
-The standard API prefill rates increased from 805 to 2,910 tok/s at 4K and
+The optional `--prefill-cpu-cost-1k` scales the cost estimate with the
+number of new tokens in each chunk. Here it starts at 4 for up to 1,024
+tokens, reaches 16 at 4,096 tokens, and caps at 64 at 16,384 tokens.
+This gives the CPU a larger share of work on small requests. Across
+[15 matched code prompts](docs/bench-results/short-prefill-20261221/README.md),
+total prefill time fell 11.2% compared with the fixed cost of 64.
+Omit the new option to return to a fixed estimate.
+
+In the earlier tuning run with a fixed cost, standard API prefill rates
+increased from 805 to 2,910 tok/s at 4K and
 from 1,527 to 3,514 tok/s at 16K. The before/after runs each used a 262,144-token
 context and one benchmark round. The 16K direct source-code median rose from
 1,055 to 3,571 tok/s over three rounds. Full API checks, decoding comparisons,
 speculative decoding consistency and sanity tests passed.
 
 [Benchmark evidence and commands](docs/bench-results/prefill-tuning-20261221/round2/README.md).
+
+### Persist the tuned settings
+
+The [optional systemd drop-in](packaging/5700x-7900xtx.conf) applies the
+settings above and enables transparent huge page requests for this service.
+It assumes a release build in `~/opt/pyroclast` and the stock user unit
+from the installation instructions. To install it on a fresh setup, run
+these commands from that checkout while the server is idle.
+
+```bash
+dropins="$HOME/.config/systemd/user/pyroclast.service.d"
+mkdir -p "$dropins"
+cp packaging/5700x-7900xtx.conf "$dropins/"
+systemctl --user daemon-reload
+systemctl --user enable pyroclast.service
+systemctl --user restart pyroclast.service
+systemctl --user show pyroclast.service -p ExecStart
+```
+
+For an existing override, merge the options into its `ExecStart` line
+and keep the correct checkout path and any `--tailscale on` flag. The
+last override that resets `ExecStart` controls the command. The sample
+leaves Tailscale off. Enable lingering as described above for startup
+before login. The installed file survives rebuilds. Restart the service
+after rebuilding to load the new binary. Remove the drop-in, reload
+systemd and restart the service to restore the stock settings.
 
 ## Linux memory and GPU measurements
 
