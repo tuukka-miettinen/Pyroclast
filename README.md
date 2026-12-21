@@ -4,10 +4,12 @@ This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyrocl
 
 ## Linux results
 
-The fork now includes upstream 0.2.0 through [`b456f28`](https://github.com/AlienTekOrigin/Pyroclast/commit/b456f28b4a3d9f6b56303db7415f22fa3cd9638d).
-It combines the new matrix kernels for NemoChonk prefill and support for
-systems with limited RAM with the fork’s adaptive CPU scheduling. See
+The fork now includes upstream 0.2.0 through [`5528b31`](https://github.com/AlienTekOrigin/Pyroclast/commit/5528b310dceb1b80fa0dd20d3e76b6bed8a0282a).
+NemoChonk can now load the official MXFP4 weights. The new prefill kernels
+and memory management work alongside the fork’s adaptive CPU scheduling. See
 [Linux setup](LINUX.md) for Tailscale, proxy options and startup checks.
+The [RX 7900 XTX validation](docs/bench-results/linux-avx2-5528b31/README.md)
+covers the fix for partially filled attention tiles.
 
 The merge through `262af31` incorporates [tanc’s upstream Linux port](docs/LINUX-PORT.md)
 and its Fedora benchmarks on a Ryzen 9 5950X. The fork retains its Ubuntu

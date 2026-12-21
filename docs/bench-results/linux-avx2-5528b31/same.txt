@@ -1,0 +1,10 @@
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 0.8 GiB of RAM in 0.2 s
+  weights loaded after 3.1 s (4.44 GiB in VRAM)
+  page-locked 46.2 GiB of RAM in 5.9 s
+  ready after 26.2 s: 5485 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+prompt 5000, temperature 0, text fc6ca2cb: control 200/200 identical, guessed 200/200 identical (89 passes, 111 guesses right, 163 against 106 tok/s)
+prompt 5000, temperature 0.7, text c74304fa: control 200/200 identical, guessed 200/200 identical (104 passes, 96 guesses right, 143 against 104 tok/s)
+prompt 5000, temperature 1, text 0a181a52: control 200/200 identical, guessed 200/200 identical (151 passes, 49 guesses right, 95 against 92 tok/s)
+Warning: Resource leak detected by SharedSignalPool, 21896 Signals leaked.
+peak edge hotspot memory [60.0, 84.0, 77.0]

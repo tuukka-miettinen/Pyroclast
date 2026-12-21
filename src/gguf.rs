@@ -171,7 +171,7 @@ impl Gguf {
         }
         Ok(&buf.slice()[skip..skip + len])
     }
-    /// A small tensor as f32 (F32 or F16).
+    /// A small tensor as f32 (F32, F16 or BF16).
     pub fn floats(&self, name: &str) -> Result<Vec<f32>, String> {
         let t = self.tensor(name)?;
         let mut b = Aligned::new();
@@ -179,6 +179,7 @@ impl Gguf {
         Ok(match t.ty {
             F32 => d.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
             F16 => d.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes(c.try_into().unwrap()))).collect(),
+            BF16 => d.chunks_exact(2).map(|c| bf16_to_f32(u16::from_le_bytes(c.try_into().unwrap()))).collect(),
             t => return Err(format!("{name}: expected floats, found type {t}")),
         })
     }
@@ -192,6 +193,8 @@ pub fn f32_to_f16(x: f32) -> u16 {
     use std::arch::x86_64::*;
     unsafe { _mm_extract_epi16::<0>(_mm_cvtps_ph::<0>(_mm_set_ss(x))) as u16 }
 }
+/// BF16 is the top half of an f32; widening it is a shift.
+pub fn bf16_to_f32(b: u16) -> f32 { f32::from_bits((b as u32) << 16) }
 
 /// A 4096-byte aligned, growable byte buffer.
 pub struct Aligned { p: *mut u8, n: usize }
