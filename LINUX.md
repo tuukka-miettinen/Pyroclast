@@ -191,3 +191,26 @@ temperatures. All 38 API checks and all 12 benchmark sanity checks passed.
 Full-model Qwen4 validation requires the corresponding Unsloth GGUF files,
 which were absent on this test host. The native AVX-512 path and the other GPU
 targets remain untested on hardware in the Linux merge.
+
+## December 21 prefill tuning
+
+The measured configuration for the 5700X and 7900 XTX is
+
+\`\`\`bash
+tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
+  --prefill-cpu-cost 64 --prefill-flush-events 32 --prefill-stage-parts 32
+\`\`\`
+
+The CPU cost multiplier adjusts the existing expert work split. The marker
+event pool reduces host waits, and the larger staging ring improves transfer
+overlap. The engine returns borrowed staging slots to the expert cache after
+prefill. These options default to the original routing cost, marker behavior
+and model-specific staging capacity unless explicitly set.
+
+The standard API prefill rates increased from 805 to 2,910 tok/s at 4K and
+from 1,527 to 3,514 tok/s at 16K. The before/after runs each used a 262,144-token
+context and one benchmark round. The 16K direct source-code median rose from
+1,055 to 3,571 tok/s over three rounds. Full API checks, decoding comparisons,
+speculative decoding consistency and sanity tests passed.
+
+[Benchmark evidence and commands](docs/bench-results/prefill-tuning-20261221/round2/README.md).

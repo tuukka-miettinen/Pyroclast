@@ -177,6 +177,7 @@ pub struct Engine {
     outs: *mut Out,
     step: u64, // decode steps ever launched
     ev: Vec<Event>,
+    flush_next: std::cell::Cell<usize>,
     part_done: Vec<Event>,
     swap: Swap,
     swap_ev: Event,
@@ -277,10 +278,11 @@ impl Engine {
             target: AtomicU32::new(0), reset: Mutex::new(None), done: AtomicU32::new(0), memory: AtomicU32::new(opt.memory.to_bits()), on: AtomicBool::new(false),
             cache: Mutex::new((cache, Stats::default())),
         });
+        if opt.prefill_stage_parts == 0 { opt.prefill_stage_parts = MAX_PARTS; }
         let mut e = Engine {
             own, k, kt, small: sc, look: Lookup::default(), pace: [(1.0, 8.5), (1.6, 10.5)], rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
             svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
-            step: 0, ev: (0..8).map(|_| Event::new()).collect(), part_done: (0..MAX_PARTS).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..MAX_PARTS).map(|_| Event::new()).collect(), coming: vec![], ahead_ready: Event::new(), ahead_done: Event::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
+            step: 0, ev: (0..8 + opt.prefill_flush_events).map(|_| Event::new()).collect(), flush_next: std::cell::Cell::new(0), part_done: (0..opt.prefill_stage_parts).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..opt.prefill_stage_parts).map(|_| Event::new()).collect(), coming: vec![], ahead_ready: Event::new(), ahead_done: Event::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
             h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * XI * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * XO * 4) as _,
             h_groups: co(1 << 20) as _, h_tasks: co(c * KX * 4 + 4096) as _, h_table: co(ALL * 4) as _, flag: co(4096) as _, flag_seq: 0,
             h_adjust: std::ptr::null_mut(), adjust: [0; VT], usual: 0..VOCAB as u32, pictures: vec![], eyes: None, placed: (0, 0, 0),
@@ -1022,7 +1024,14 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.main.launch(self.k.d_flag, (1, 1), 1, &A { flag: p(self.flag), v: self.flag_seq });
         self.flag_seq
     }
-    fn flush(&self) { self.main.record(self.ev[7]); }
+    fn flush(&self) {
+        if self.opt.prefill_flush_events == 1 { self.main.record(self.ev[7]); return; }
+        // Submission markers have no consumers. Rotate distinct events so recording
+        // a marker does not wait for the preceding marker to finish.
+        let i = self.flush_next.get();
+        self.main.record(self.ev[8 + i]);
+        self.flush_next.set((i + 1) % self.opt.prefill_flush_events);
+    }
     /// After the router: the experts' inputs of `t` tokens (sc.lat) to RAM beside the main queue. The CPU waits for them in
     /// `experts`; nothing writes sc.lat before the layer has taken the CPU's results.
     fn lat_to_ram(&self, t: usize) {
@@ -1046,7 +1055,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             self.prompt_room(t);
             // at most an eighth of the experts in VRAM, and no more than a layer streams
             let streamed = self.missing().saturating_sub(self.svc.cache.lock().unwrap().0.ahead.len());
-            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, MAX_PARTS));
+            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, self.opt.prefill_stage_parts));
             if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
             self.last_chunk = at + t == ids.len();
             { let svc = self.svc.clone(); let g = svc.cache.lock().unwrap(); self.fetch_ahead(&g.0, 0); }
@@ -1072,6 +1081,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.back.sync();
         self.sc = self.small;
         self.set_ahead(0);
+        self.ring_of(PARTS);
         self.fit_kv(self.tokens.len() + 1);
         self.rebalance((ids.len() / 16).min(1200));
         self.times[5] += t0.elapsed().as_secs_f64();
@@ -1159,7 +1169,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         let (mut us, mut taken) = (0.0, 0);
         while n_cpu < cold.len() {
             let n = count(cold[n_cpu]);
-            let next = us + f64::max(read, n as f64 * per);
+            let next = us + self.opt.prefill_cpu_cost * f64::max(read, n as f64 * per);
             if next > (cold.len() - n_cpu) as f64 * pcie || taken + n > CPU_TASKS { break; }
             us = next;
             taken += n;

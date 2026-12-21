@@ -21,6 +21,33 @@ passed, as did Qwen4's synthetic CPU and GPU reference tests on the RX 7900 XTX.
 The Qwen4 model files were absent on this host. See the [new Linux validation](LINUX.md#december-21-upstream-merge-validation)
 and [NemoChonk benchmark run](docs/bench-results/2026-12-21-pyroclast-xtx-072154/README.md).
 
+## Linux performance tuning (December 21)
+
+On the Ryzen 7 5700X / RX 7900 XTX Linux test machine, the tuned NemoChonk
+configuration uses a 262,144-token context, 8 CPU workers, 2 GiB VRAM reserve,
+16,384-token chunks, and the prefill scheduling options below. Each API column
+is one run of `tools/bench.py --rounds 1` against a freshly started server.
+
+| Prompt | Original prefill tok/s | Tuned prefill tok/s | Original decode tok/s | Tuned decode tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Short | 98.0 | 123.3 | 66.9 | 72.6 |
+| 4K | 805.1 | 2910.4 | 74.8 | 87.1 |
+| 16K | 1527.4 | 3514.0 | 77.2 | 85.7 |
+
+For a separate direct source-code benchmark, 16K prefill improved from
+1,055 to 3,571 tok/s (three-round medians). A single 64K run after the second
+tuning round reached 3,284 tok/s, compared with 2,961 tok/s after the first round.
+
+\`\`\`bash
+tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
+  --prefill-cpu-cost 64 --prefill-flush-events 32 --prefill-stage-parts 32
+\`\`\`
+
+All 38 API checks, 12 benchmark sanity checks, and decoding consistency checks
+passed. See [first tuning round](docs/bench-results/prefill-tuning-20261221/README.md)
+and [second tuning round](docs/bench-results/prefill-tuning-20261221/round2/README.md)
+for raw results, including the 64K comparison and the 16K generation cap.
+
 ## Linux quick start
 
 Install Rust 1.99.1, the Linux ROCm/HIP runtime and LLVM device libraries, and GdkPixbuf with its image codecs. The Ubuntu 26.04 user-local dependency helper is available if needed.
