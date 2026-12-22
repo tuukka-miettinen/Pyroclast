@@ -210,15 +210,17 @@ targets remain untested on hardware in the Linux merge.
 
 ## Reusing a document with a different final question
 
-For NemoChonk, add `--tail-checkpoint on` to the server command to save
-an extra checkpoint near the end of long text prompts. This helps clients
-that resend a document and change the last question in the same message.
-The server must see identical tokens up to the saved position. Normal
-conversation continuations can still use the prompt-end checkpoint.
+For NemoChonk, add `--tail-checkpoint on` to the server command to reuse
+unchanged text when an edit moves between the final question and an
+earlier field. The engine saves up to two intermediate states from the
+last chunk and can move the earlier one closer to an observed edit on
+replay. Reuse requires an exact match of every token up to the saved
+position. The normal prompt-end checkpoint remains available.
 
-This is optional and off by default. It uses a spare checkpoint buffer
+This is optional and off by default. It uses spare checkpoint buffers
 and adds work on a fresh prompt. Use `--tail-checkpoint off` to disable it.
-See the [changed-question measurements and limitations](docs/bench-results/nemochonk-tail-20261222/README.md).
+See the [moving edit benchmark](docs/bench-results/nemochonk-edits-20261222/README.md)
+and [original single-checkpoint results](docs/bench-results/nemochonk-tail-20261222/README.md).
 
 ## NemoChonk prefetch and expert placement (December 22)
 

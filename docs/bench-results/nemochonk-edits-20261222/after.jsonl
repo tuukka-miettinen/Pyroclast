@@ -1,0 +1,14 @@
+{"doc": "A", "case": "start", "cached": 0, "read": 6041, "ms": 1784.7, "ttft": 1808.59, "answer": "OAK BLUE ONE", "ok": true}
+{"doc": "A", "case": "end", "cached": 5888, "read": 153, "ms": 295.5, "ttft": 314.91, "answer": "OAK BLUE TWO", "ok": true}
+{"doc": "A", "case": "middle", "cached": 4096, "read": 1945, "ms": 1120.5, "ttft": 1143.24, "answer": "OAK RED TWO", "ok": true}
+{"doc": "A", "case": "middle", "cached": 5632, "read": 409, "ms": 513.0, "ttft": 532.62, "answer": "OAK GREEN TWO", "ok": true}
+{"doc": "A", "case": "middle", "cached": 5632, "read": 409, "ms": 492.5, "ttft": 511.05, "answer": "OAK WHITE TWO", "ok": true}
+{"doc": "A", "case": "end", "cached": 5888, "read": 153, "ms": 244.0, "ttft": 261.88, "answer": "OAK WHITE THREE", "ok": true}
+{"doc": "A", "case": "control", "cached": 0, "read": 6041, "ms": 1675.5, "ttft": 1699.16, "answer": "PINE BLACK FOUR", "ok": true}
+{"doc": "B", "case": "start", "cached": 0, "read": 14062, "ms": 3247.4, "ttft": 3274.58, "answer": "OAK BLUE ONE", "ok": true}
+{"doc": "B", "case": "end", "cached": 13952, "read": 110, "ms": 277.1, "ttft": 298.28, "answer": "OAK BLUE TWO", "ok": true}
+{"doc": "B", "case": "middle", "cached": 12288, "read": 1774, "ms": 903.6, "ttft": 926.19, "answer": "OAK RED TWO", "ok": true}
+{"doc": "B", "case": "middle", "cached": 13312, "read": 750, "ms": 603.7, "ttft": 623.91, "answer": "OAK GREEN TWO", "ok": true}
+{"doc": "B", "case": "middle", "cached": 13312, "read": 750, "ms": 603.0, "ttft": 623.5, "answer": "OAK WHITE TWO", "ok": true}
+{"doc": "B", "case": "end", "cached": 13952, "read": 110, "ms": 244.1, "ttft": 263.52, "answer": "OAK WHITE THREE", "ok": true}
+{"doc": "B", "case": "control", "cached": 0, "read": 14062, "ms": 3264.4, "ttft": 3292.0, "answer": "PINE BLACK FOUR", "ok": true}

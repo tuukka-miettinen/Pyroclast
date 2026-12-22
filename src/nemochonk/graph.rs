@@ -325,22 +325,60 @@ impl Scratch {
     fn size(self, c: usize) -> usize { let mut at = 0usize; self.sized(&mut |n| { at += n.next_multiple_of(4096); 0 }, c, 0); at }
 }
 
-/// Leave 96..223 tokens for a changed question. Align to both a GEMM tile
-/// (128) and a recurrence tile (16). Attention and expert batches stay whole.
-fn tail_cut(t: usize, spare: usize) -> Option<usize> {
-    if t < SUB || spare < 2 { return None; } // reserve one buffer for the normal end checkpoint
-    Some((t - 96) / 128 * 128)
+/// End positions of recurrent passes. Save the last one or two intermediate
+/// states, keeping one buffer for the normal end checkpoint. Attention and
+/// expert batches stay whole. All internal boundaries are 128-token aligned.
+fn recurrent_steps(t: usize, spare: usize, shared: usize, pos: usize) -> (Vec<usize>, usize) {
+    // When revising a long document, a cache hit can leave less than SUB to
+    // process. Rebuild the tail checkpoints even on that shorter replay.
+    let replay = pos >= SUB && shared > 0 && t >= 384;
+    if spare < 2 || (t < SUB && !replay) {
+        return ((SUB..t).step_by(SUB).chain([t]).collect(), 0);
+    }
+    let near = (t - 96) / 128 * 128;
+    let mut ends: Vec<usize> = (SUB..near).step_by(SUB).chain([near, t]).collect();
+    if spare < 3 { return (ends, 1); }
+
+    let learned = shared / 128 * 128;
+    let early = if learned >= 128 && learned < near && near - learned <= SUB {
+        // A second edit at the same place can resume just before that edit.
+        learned
+    } else if near > SUB {
+        // Reposition an existing boundary, without adding a recurrent pass.
+        ((t - 1024) / 128 * 128).min((near - 1) / SUB * SUB)
+    } else {
+        return (ends, 1);
+    };
+    // Only borrow a slot if the whole chunk still fits in one turn of the ring.
+    if early.div_ceil(SUB) + 2 > RING { return (ends, 1); }
+    ends.retain(|&end| end < early);
+    ends.extend([early, near, t]);
+    (ends, 2)
 }
 
 #[test]
 fn tail_boundaries() {
-    assert_eq!(tail_cut(SUB - 1, 2), None);
-    assert_eq!(tail_cut(8192, 1), None);
-    for t in SUB..=16384 {
-        let cut = tail_cut(t, 2).unwrap();
-        assert_eq!(cut % 128, 0);
-        assert!((96..224).contains(&(t - cut)));
-        assert!(cut.div_ceil(SUB) + 1 <= RING);
+    assert_eq!(recurrent_steps(SUB - 1, 3, 0, 0).1, 0);
+    assert_eq!(recurrent_steps(8192, 1, 0, 0).1, 0);
+    assert_eq!(recurrent_steps(8192, 2, 0, 0).1, 1);
+    assert_eq!(recurrent_steps(1240, 3, 818, 4096), (vec![768, 1024, 1240], 2));
+    assert_eq!(recurrent_steps(1240, 3, 818, 0).1, 0);
+    for t in 1usize..=16384 {
+        for shared in [0, 128, t.saturating_sub(700), t.saturating_sub(129), t] {
+            let (ends, save) = recurrent_steps(t, 3, shared, 4096);
+            assert!(ends.len() <= RING && save < ends.len());
+            assert_eq!(ends.last(), Some(&t));
+            let mut from = 0;
+            for &end in &ends {
+                assert!(from < end && end - from <= SUB && from % 128 == 0);
+                from = end;
+            }
+            if save > 0 { assert!((96..224).contains(&(t - ends[ends.len() - 2]))); }
+            if shared == 0 && t > SUB + 223 {
+                assert_eq!(save, 2);
+                assert!((1024..=SUB + 223).contains(&(t - ends[ends.len() - 3])));
+            }
+        }
     }
 }
 
@@ -739,7 +777,7 @@ impl Engine {
     fn restored(&self) {}
     /// Its positions simply count on, pictures or not.
     fn turned(&mut self) {}
-    fn chunk(&mut self, ids: &[u32]) {
+    fn chunk(&mut self, ids: &[u32], shared: usize) {
         let m = self.m.clone();
         let t = ids.len();
         let pos = self.tokens.len();
@@ -752,12 +790,11 @@ impl Engine {
         let (r1, r2) = self.next_reads(&m, 0);
         self.wide(k.p_wide, t, None, r1, r2);
         let ring0 = self.ring;
-        let cut = if self.opt.tail_checkpoint && self.last_chunk && self.pictures.is_empty() {
-            tail_cut(t, self.spare.len())
-        } else { None };
-        let prefix = cut.unwrap_or(t);
-        let steps = prefix.div_ceil(SUB);
-        let recurrent = steps + usize::from(cut.is_some());
+        let spare = if self.opt.tail_checkpoint && self.last_chunk && self.pictures.is_empty() {
+            self.spare.len()
+        } else { 0 };
+        let (ends, save) = recurrent_steps(t, spare, shared, pos);
+        let recurrent = ends.len();
         // At most a full turn of the ring. Each layer has its own slice of
         // each state and reads its input before the last step can reuse it.
         debug_assert!(recurrent <= RING);
@@ -775,11 +812,12 @@ impl Engine {
             }
             let sc = &self.sc;
             let gdp = matches!(blk.mixer, Mixer::Gdp(_));
-            let end = if gdp { prefix } else { t };
             let subs = if gdp { recurrent } else { t.div_ceil(SUB) };
             for j in 0..subs {
-                let (o, n) = if gdp && j == steps { (prefix, t - prefix) }
-                             else { (j * SUB, SUB.min(end - j * SUB)) };
+                let (o, n) = if gdp {
+                    let start = if j == 0 { 0 } else { ends[j - 1] };
+                    (start, ends[j] - start)
+                } else { (j * SUB, SUB.min(t - j * SUB)) };
                 let x = sc.xa + (o * H * 2) as Ptr;
                 let um = sc.um + (o * H * 2) as Ptr;
                 match &blk.mixer {
@@ -836,10 +874,9 @@ impl Engine {
         let t1 = Instant::now();
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();
-        if let Some(n) = cut {
-            // The matching KV prefix is already in place. Save the recurrent
-            // state before decode recycles this slot. prepare() checks token IDs.
-            self.mark_at(pos + n, (ring0 + steps) % RING, false);
+        // KV is already in place. Save in increasing order before decode reuses these slots.
+        for j in recurrent - 1 - save..recurrent - 1 {
+            self.mark_at(pos + ends[j], (ring0 + j + 1) % RING, false);
         }
         let svc = self.svc.clone();
         let g = svc.cache.lock().unwrap();

@@ -1,0 +1,20 @@
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 0.8 GiB of RAM in 0.2 s
+  weights loaded after 3.1 s (4.44 GiB in VRAM)
+  page-locked 46.2 GiB of RAM in 5.9 s
+  ready after 26.3 s: 4973 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+position     60: mean KL 0.000042, worst 0.000248, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: context too short for the indexer
+position   1024: mean KL 0.000010, worst 0.000123, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: context too short for the indexer
+position   3000: mean KL 0.000001, worst 0.000004, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: the 2048 chosen of 3012 positions match a plain sort exactly (from 0 to 3011); scores recomputed on the CPU differ by at most 4.6e-6 (best score 4.25)
+position   4096: mean KL 0.000006, worst 0.000060, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: the 2048 chosen of 4108 positions match a plain sort exactly (from 0 to 4107); scores recomputed on the CPU differ by at most 4.3e-6 (best score 5.81)
+drawing: nucleus: same (193 different tokens), 3 tokens 181 us instead of 526; top 40: same (150 different tokens), 3 tokens 95 us instead of 263; greedy: same (8 different tokens), 3 tokens 15 us instead of 35; all: same (197 different tokens), 3 tokens 33 us instead of 72
+Warning: Resource leak detected by SharedSignalPool, 36854 Signals leaked.
+peak edge hotspot memory [57.0, 79.0, 69.0]

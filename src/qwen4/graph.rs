@@ -1156,7 +1156,7 @@ impl Engine {
         self.main.sync();
     }
 
-    fn chunk(&mut self, ids: &[u32]) {
+    fn chunk(&mut self, ids: &[u32], _shared: usize) {
         let m = self.m.clone();
         let (t, pos, k, s, eps) = (ids.len(), self.tokens.len(), self.k, self.main, m.eps);
         for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }

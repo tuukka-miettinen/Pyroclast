@@ -1124,7 +1124,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         for (at, p) in self.pictures.clone() { if at < want && at + p.tokens() > reused && p.seen().is_none() && !self.cancel.load(Relaxed) { self.read_picture(&p); } }
         // what will be missing in the next prompt is read after the checkpoint, together with the last token, when the answer begins
         let (stays, passes) = rest.split_at((ids.len() - std::mem::take(&mut self.passing).min(ids.len())).clamp(reused, want) - reused);
-        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(want + 1); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill(stays, None); }
+        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(want + 1); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill_from(stays, None, same); }
         self.splits.clear();
         self.mark(false);
         debug_assert!(passes.len() < 2);
@@ -1263,7 +1263,12 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
     }
 
     /// Reads tokens in chunks; `logits` also gets the logits of every position from the given one on (for checks; slow).
-    pub fn prefill(&mut self, ids: &[u32], mut logits: Option<(usize, &mut dyn FnMut(&[f32]))>) {
+    pub fn prefill(&mut self, ids: &[u32], logits: Option<(usize, &mut dyn FnMut(&[f32]))>) {
+        self.prefill_from(ids, logits, 0);
+    }
+    // The verified common prefix can extend past the last restorable checkpoint.
+    // Use it as a hint for where to save state, never as permission to skip work.
+    fn prefill_from(&mut self, ids: &[u32], mut logits: Option<(usize, &mut dyn FnMut(&[f32]))>, same: usize) {
         self.wait_service();
         let t0 = Instant::now();
         let mut at = 0;
@@ -1280,7 +1285,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
             self.last_chunk = at + t == ids.len();
             { let svc = self.svc.clone(); let g = svc.cache.lock().unwrap(); self.fetch_ahead(&g.0, 0); }
-            self.chunk(&ids[at..at + t]);
+            self.chunk(&ids[at..at + t], same.saturating_sub(now).min(t));
             if let Some((from, f)) = logits.as_mut().filter(|l| l.0 < at + t) {
                 // FP32 head reads of all tokens, then the decode head one token at a time
                 let m = self.m.clone();
