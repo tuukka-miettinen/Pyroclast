@@ -325,6 +325,25 @@ impl Scratch {
     fn size(self, c: usize) -> usize { let mut at = 0usize; self.sized(&mut |n| { at += n.next_multiple_of(4096); 0 }, c, 0); at }
 }
 
+/// Leave 96..223 tokens for a changed question. Align to both a GEMM tile
+/// (128) and a recurrence tile (16). Attention and expert batches stay whole.
+fn tail_cut(t: usize, spare: usize) -> Option<usize> {
+    if t < SUB || spare < 2 { return None; } // reserve one buffer for the normal end checkpoint
+    Some((t - 96) / 128 * 128)
+}
+
+#[test]
+fn tail_boundaries() {
+    assert_eq!(tail_cut(SUB - 1, 2), None);
+    assert_eq!(tail_cut(8192, 1), None);
+    for t in SUB..=16384 {
+        let cut = tail_cut(t, 2).unwrap();
+        assert_eq!(cut % 128, 0);
+        assert!((96..224).contains(&(t - cut)));
+        assert!(cut.div_ceil(SUB) + 1 <= RING);
+    }
+}
+
 impl Engine {
     fn expert_args(&self, _layer: usize, b: &Batch) -> ExpertA { let sc = &self.sc; ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part } }
     /// How the experts of a prompt chunk of `t` tokens run: tokens per group, threads per group, the two kernels.
@@ -733,7 +752,15 @@ impl Engine {
         let (r1, r2) = self.next_reads(&m, 0);
         self.wide(k.p_wide, t, None, r1, r2);
         let ring0 = self.ring;
-        let subs = t.div_ceil(SUB);
+        let cut = if self.opt.tail_checkpoint && self.last_chunk && self.pictures.is_empty() {
+            tail_cut(t, self.spare.len())
+        } else { None };
+        let prefix = cut.unwrap_or(t);
+        let steps = prefix.div_ceil(SUB);
+        let recurrent = steps + usize::from(cut.is_some());
+        // At most a full turn of the ring. Each layer has its own slice of
+        // each state and reads its input before the last step can reuse it.
+        debug_assert!(recurrent <= RING);
         let mut gi = 0;
         for (b, blk) in m.blocks.iter().enumerate() {
             let mut seq = 0;
@@ -747,8 +774,12 @@ impl Engine {
                 self.flush();
             }
             let sc = &self.sc;
+            let gdp = matches!(blk.mixer, Mixer::Gdp(_));
+            let end = if gdp { prefix } else { t };
+            let subs = if gdp { recurrent } else { t.div_ceil(SUB) };
             for j in 0..subs {
-                let (o, n) = (j * SUB, SUB.min(t - j * SUB));
+                let (o, n) = if gdp && j == steps { (prefix, t - prefix) }
+                             else { (j * SUB, SUB.min(end - j * SUB)) };
                 let x = sc.xa + (o * H * 2) as Ptr;
                 let um = sc.um + (o * H * 2) as Ptr;
                 match &blk.mixer {
@@ -769,7 +800,7 @@ impl Engine {
                     Mixer::Attn(a) => self.attention(a, x, um, pos + o, n),
                 }
             }
-            if matches!(blk.mixer, Mixer::Gdp(_)) { gi += 1; }
+            if gdp { gi += 1; }
             let (r1, r2) = self.next_reads(&m, b + 1);
             let sc = &self.sc;
             let xf = sc.xr;
@@ -801,10 +832,15 @@ impl Engine {
             }
             if b % 8 == 7 { self.flush(); }
         }
-        self.ring = (ring0 + subs) % RING;
+        self.ring = (ring0 + recurrent) % RING;
         let t1 = Instant::now();
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();
+        if let Some(n) = cut {
+            // The matching KV prefix is already in place. Save the recurrent
+            // state before decode recycles this slot. prepare() checks token IDs.
+            self.mark_at(pos + n, (ring0 + steps) % RING, false);
+        }
         let svc = self.svc.clone();
         let g = svc.cache.lock().unwrap();
         self.push_table(&g.0);

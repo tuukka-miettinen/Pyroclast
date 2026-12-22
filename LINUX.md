@@ -208,6 +208,18 @@ Full-model Qwen4 validation requires the corresponding Unsloth GGUF files,
 which were absent on this test host. The native AVX-512 path and the other GPU
 targets remain untested on hardware in the Linux merge.
 
+## Reusing a document with a different final question
+
+For NemoChonk, add `--tail-checkpoint on` to the server command to save
+an extra checkpoint near the end of long text prompts. This helps clients
+that resend a document and change the last question in the same message.
+The server must see identical tokens up to the saved position. Normal
+conversation continuations can still use the prompt-end checkpoint.
+
+This is optional and off by default. It uses a spare checkpoint buffer
+and adds work on a fresh prompt. Use `--tail-checkpoint off` to disable it.
+See the [changed-question measurements and limitations](docs/bench-results/nemochonk-tail-20261222/README.md).
+
 ## NemoChonk prefetch and expert placement (December 22)
 
 On the Ryzen 7 5700X and RX 7900 XTX, add `--prefill-ahead on` to the

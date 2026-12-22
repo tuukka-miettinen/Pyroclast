@@ -28,7 +28,7 @@ impl Kv {
     pub fn name(self) -> &'static str { match self { Kv::F16 => "f16", Kv::Nvfp4 => "nvfp4", Kv::Q4 => "q4_0", Kv::Int8 => "int8" } }
 }
 /// `ram`: bytes of RAM the engine may still take, if known.
-pub struct Options { pub prefill_ahead: bool, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
 
 /// On the 5700X and 7900 XTX, copying one expert per 40 new tokens overlaps
 /// the previous layer. Shorter chunks seldom need all predicted experts.

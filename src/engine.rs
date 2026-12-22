@@ -1216,7 +1216,9 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
     }
     /// Saves the recurrent state so that a later prompt can branch off here.
     fn mark(&mut self, base: bool) {
-        let pos = self.tokens.len();
+        self.mark_at(self.tokens.len(), self.ring, base);
+    }
+    fn mark_at(&mut self, pos: usize, ring: usize, base: bool) {
         if pos == 0 || self.marks.last().is_some_and(|m| m.pos >= pos) { return; }
         if self.spare.is_empty() {
             if self.marks.len() < 2 { return; }
@@ -1228,7 +1230,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
             self.spare.push(m.buf);
         }
         let buf = self.spare.pop().unwrap();
-        self.main.copy_d2h(buf, self.state[self.ring], STATE);
+        self.main.copy_d2h(buf, self.state[ring], STATE);
         self.main.sync();
         self.marks.push(Checkpoint { pos, buf, base });
     }

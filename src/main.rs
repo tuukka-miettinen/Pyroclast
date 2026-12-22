@@ -50,6 +50,7 @@ Common: --model nemochonk|qwen4|qwen4-4bit|muse|DIR  --ctx 524288  --chunk 16384
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --threads N (default: the processor's cores, at most 16)  --simd avx2|avx512 (default: the best the processor has)
 Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost relative to the model estimate
+         [--tail-checkpoint on|off]                                 NemoChonk: save a prefix for edits near the end (default off)
          [--prefill-ahead on|off]                                   NemoChonk: prefetch experts on medium chunks (default off)
          [--prefill-flush-events N]  [--prefill-stage-parts N]     override submission markers and staging ring size
         --kv f16|int8|nvfp4|q4_0 (Qwen4: keys and values of the context in 16 bits, or in 8 or 4: not exact, 1.7 or 2.6 times as many tokens fit)
@@ -139,6 +140,12 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let (prefill_cpu_cost, prefill_cpu_cost_1k) = prefill_cost(a)?;
     let g = gguf::Gguf::open(&model_dir(a)?)?;
     let tk = tok::Tokenizer::load(&g)?;
+    let tail_checkpoint = match a.str("tail-checkpoint") {
+        None | Some("off") => false,
+        Some("on") if tk.family == tok::Family::Tekken => true,
+        Some("on") => return Err("--tail-checkpoint on is for NemoChonk only".into()),
+        _ => return Err("--tail-checkpoint expects on or off".into()),
+    };
     let prefill_ahead = match a.str("prefill-ahead") {
         None | Some("off") => false,
         Some("on") if tk.family == tok::Family::Tekken => true,
@@ -201,7 +208,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     // 5% shorter in the first chats. NemoChonk and 4-bit Qwen4 gained nothing from 32.
     let busy = match &m { Loaded::Q(m) if !m.four => 32, _ => 16 };
     // Text that repeats is copied 7 tokens at a time; Muse has no experts to fetch, so 15 cost it hardly more: 543 instead of 306 tok/s.
-    let opt = Options { ram, prefill_ahead, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
+    let opt = Options { ram, tail_checkpoint, prefill_ahead, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
         swaps: a.num("swaps", busy)?, guess: a.num("guess", 3)?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
     };
