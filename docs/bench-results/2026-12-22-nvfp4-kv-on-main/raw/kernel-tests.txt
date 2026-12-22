@@ -1,0 +1,67 @@
+== pyroclast nv-test
+  decode, second half                          off by 1.6e-7
+  prompt, first half (f16 results)             off by 2.1e-4
+  prompt, second half                          off by 2.1e-4
+  processor                                    off by 1.4e-7
+  processor, a token alone                     off by 1.4e-7
+a mixer's squeeze as f16
+  decode, token 1 of 1                         off by 1.3e-7
+  decode, token 2 of 2                         off by 1.3e-7
+  decode, token 3 of 3                         off by 1.3e-7
+  decode, token 4 of 4                         off by 1.2e-7
+  prompt (f16 results)                         off by 2.1e-4
+nv-test: PASS
+== pyroclast kv-test
+  decode, int8: 0 of 5636096 bytes differ from kvq.rs; on these numbers keys are off by 1.1 %, values by 1.5 % of their size
+  decode, nvfp4: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 9.4 %, values by 9.7 % of their size
+  decode, q4_0: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 13.0 %, values by 18.5 % of their size
+  prompts, int8: 0 of 5636096 bytes differ from kvq.rs; on these numbers keys are off by 1.1 %, values by 1.5 % of their size
+  prompts, nvfp4: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 9.4 %, values by 9.7 % of their size
+  prompts, q4_0: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 13.0 %, values by 18.5 % of their size
+kv-test: PASS
+== pyroclast attn-test --kv f16
+  exact kernel (f64): off by 2.6e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 3.5e-5 rms 8.6e-7, FP32 kernels worst 2.4e-5 rms 5.7e-7 (of the range)
+tokens 2600..2663, chosen blocks: matrix units 118 us, FP32 kernels 255 us; off by 2.6e-4 and 2.6e-4 of the range (f16 output ~5e-4); 1042 of 262144 outputs differ
+attn-test: PASS
+== PYROCLAST_ATTN_OUTLIERS=1 pyroclast attn-test --kv f16
+  exact kernel (f64): off by 3.5e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 1.9e-4 rms 1.0e-6, FP32 kernels worst 5.3e-5 rms 3.4e-7 (of the range)
+tokens 2600..2663, chosen blocks: matrix units 118 us, FP32 kernels 256 us; off by 3.5e-4 and 3.5e-4 of the range (f16 output ~5e-4); 2697 of 262144 outputs differ
+attn-test: PASS
+== pyroclast attn-test --kv int8
+  exact kernel (f64): off by 2.6e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 2.6e-5 rms 5.3e-7, FP32 kernels worst 3.2e-5 rms 6.3e-7 (of the range)
+  keys and values as int8: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 124 us, FP32 kernels 246 us; off by 2.7e-4 and 2.6e-4 of the range (f16 output ~5e-4); 837 of 262144 outputs differ
+attn-test: PASS
+== PYROCLAST_ATTN_OUTLIERS=1 pyroclast attn-test --kv int8
+  exact kernel (f64): off by 3.5e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 5.3e-5 rms 3.3e-7, FP32 kernels worst 3.7e-5 rms 3.1e-7 (of the range)
+  keys and values as int8: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 121 us, FP32 kernels 247 us; off by 3.5e-4 and 3.5e-4 of the range (f16 output ~5e-4); 1942 of 262144 outputs differ
+attn-test: PASS
+== pyroclast attn-test --kv nvfp4
+  exact kernel (f64): off by 2.5e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 2.0e-5 rms 6.1e-7, FP32 kernels worst 1.7e-5 rms 5.1e-7 (of the range)
+  keys and values as nvfp4: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 206 us, FP32 kernels 263 us; off by 2.5e-4 and 2.5e-4 of the range (f16 output ~5e-4); 816 of 262144 outputs differ
+attn-test: PASS
+== PYROCLAST_ATTN_OUTLIERS=1 pyroclast attn-test --kv nvfp4
+  exact kernel (f64): off by 3.4e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 5.7e-5 rms 4.8e-7, FP32 kernels worst 5.7e-5 rms 3.4e-7 (of the range)
+  keys and values as nvfp4: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 208 us, FP32 kernels 260 us; off by 3.4e-4 and 3.4e-4 of the range (f16 output ~5e-4); 2762 of 262144 outputs differ
+attn-test: PASS
+== pyroclast attn-test --kv q4_0
+  exact kernel (f64): off by 2.6e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 3.5e-5 rms 9.5e-7, FP32 kernels worst 1.6e-5 rms 4.9e-7 (of the range)
+  keys and values as q4_0: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 187 us, FP32 kernels 258 us; off by 2.6e-4 and 2.6e-4 of the range (f16 output ~5e-4); 1143 of 262144 outputs differ
+attn-test: PASS
+== PYROCLAST_ATTN_OUTLIERS=1 pyroclast attn-test --kv q4_0
+  exact kernel (f64): off by 3.5e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 9.3e-5 rms 6.8e-7, FP32 kernels worst 3.3e-5 rms 2.7e-7 (of the range)
+  keys and values as q4_0: the numbers they were rounded to, in all kernels and on the CPU
+tokens 2600..2663, chosen blocks: matrix units 186 us, FP32 kernels 257 us; off by 3.5e-4 and 3.5e-4 of the range (f16 output ~5e-4); 3558 of 262144 outputs differ
+attn-test: PASS

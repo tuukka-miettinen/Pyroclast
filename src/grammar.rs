@@ -720,18 +720,62 @@ impl Words {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase { /// nothing written yet
     Open, Thinking, Json, /// a tool call instead of an answer
-    Call }
+    Call, /// Muse: who the message is for, and between two messages
+    Head, Next }
 /// What the answer may look like: thoughts first if it likes, then JSON (or a tool call, if there are tools).
-pub struct Rules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, pub redrawn: usize }
+pub struct Rules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, /// Muse: what stands in the head so far, and what may stand there
+    head: Vec<u8>, heads: Vec<Vec<u8>>, called: bool, pub redrawn: usize }
 impl Rules {
     /// `schema`: None for any JSON object. `think`: whether the answer may begin with thoughts.
     pub fn new(schema: Option<&J>, words: Arc<Words>, think: bool, tools: bool) -> Result<Rules, String> {
         let m = machine(schema)?;
-        Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, redrawn: 0 })
+        Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, head: vec![], heads: vec![], called: false, redrawn: 0 })
+    }
+    /// For Muse Glimmer: thoughts, comments and calls of `tools` as it likes, but what it says to the user has to be JSON. Without a
+    /// `schema` it has to call a tool. `within`: the answer begins within the message to the user.
+    pub fn muse(schema: Option<Option<&J>>, words: Arc<Words>, tools: &[String], within: bool) -> Result<Rules, String> {
+        let m = machine(schema.flatten())?;
+        let heads = ["self", "commentary"].into_iter().chain(schema.map(|_| "user")).chain(tools.iter().map(|t| t.as_str())).map(|t| format!("assistant to={t}").into_bytes()).collect();
+        Ok(Rules { at: m.start, m, phase: if within { Phase::Json } else { Phase::Head }, tools: !tools.is_empty(), words, head: b"assistant".to_vec(), heads, called: false, redrawn: 0 })
+    }
+    fn muse_allows(&mut self, id: u32) -> bool {
+        use crate::tok::muse::*;
+        let w = self.words.clone();
+        match self.phase {
+            _ if !w.tk.is_special(id) => match self.phase {
+                Phase::Json => { let b = w.tk.bytes(id); !b.is_empty() && self.m.run(self.at, b) != DEAD }
+                Phase::Head => { let b = w.tk.bytes(id); !b.is_empty() && self.heads.iter().any(|h| h.strip_prefix(&self.head[..]).is_some_and(|r| r.starts_with(b))) }
+                Phase::Next => false,
+                _ => true,
+            },
+            Phase::Json => id == END_OF_TURN && self.m.states[self.at as usize].end,
+            Phase::Head => id == MESSAGE && self.heads.contains(&self.head),
+            Phase::Next => id == START || id == END_OF_TURN && self.called,
+            Phase::Call => id == END_OF_MESSAGE || id == END_OF_TURN,
+            _ => id == END_OF_MESSAGE,
+        }
+    }
+    fn muse_take(&mut self, id: u32) {
+        use crate::tok::muse::*;
+        match id {
+            START => { self.head.clear(); self.phase = Phase::Head; }
+            MESSAGE => self.phase = match &self.head[..] { b"assistant to=self" | b"assistant to=commentary" => Phase::Thinking, b"assistant to=user" => Phase::Json, _ => { self.called = true; Phase::Call } },
+            END_OF_MESSAGE => self.phase = Phase::Next,
+            END_OF_TURN => {}
+            _ if self.phase == Phase::Head => { let w = self.words.clone(); self.head.extend_from_slice(w.tk.bytes(id)); }
+            _ if self.phase == Phase::Json => self.step_json(id),
+            _ => {}
+        }
+    }
+    fn step_json(&mut self, id: u32) {
+        let w = self.words.clone();
+        self.at = self.m.run(self.at, w.tk.bytes(id));
+        if self.m.states.len() > 50_000 { self.at = self.m.forget(self.at); }
     }
     /// The answer begins in the middle of a thought.
     pub fn thinking(mut self) -> Rules { self.phase = Phase::Thinking; self }
     pub fn allows(&mut self, id: u32) -> bool {
+        if !self.heads.is_empty() { return self.muse_allows(id); }
         let c = self.words.tk.c;
         match self.phase {
             Phase::Call => true,
@@ -744,6 +788,7 @@ impl Rules {
     }
     /// Takes in a token that is allowed.
     pub fn take(&mut self, id: u32) {
+        if !self.heads.is_empty() { return self.muse_take(id); }
         let c = self.words.tk.c;
         match (self.phase, id) {
             (Phase::Call, _) => {}
@@ -753,9 +798,7 @@ impl Rules {
             _ if id == c.eos => {}
             _ => {
                 self.phase = Phase::Json;
-                let w = self.words.clone();
-                self.at = self.m.run(self.at, w.tk.bytes(id));
-                if self.m.states.len() > 50_000 { self.at = self.m.forget(self.at); }
+                self.step_json(id);
             }
         }
     }
@@ -766,7 +809,8 @@ impl Rules {
         let usual = self.words.tk.usual();
         for id in (0..usual.start).chain(usual.end..self.words.tk.len() as u32) { ok[id as usize] = self.allows(id); }
         let w = self.words.clone();
-        if self.phase == Phase::Call || self.phase == Phase::Thinking { for x in &w.list { ok[x.0 as usize] = true; } }
+        if matches!(self.phase, Phase::Head | Phase::Next) { for x in &w.list { ok[x.0 as usize] = self.allows(x.0); } }
+        else if self.phase == Phase::Call || self.phase == Phase::Thinking { for x in &w.list { ok[x.0 as usize] = true; } }
         else {
             let mut path = vec![self.at]; // the states after 0, 1, 2 ... bytes of the present token
             let mut dead = u32::MAX; // the first so many bytes of it are forbidden

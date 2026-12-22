@@ -1,5 +1,5 @@
-// The tokenizers, read from the GGUF metadata: Tekken v15 (NemoChonk) and Qwen3.5 (Qwen4). Both are byte-level BPE and differ in
-// how text is cut into pieces first, and in where the control tokens are.
+// The tokenizers, read from the GGUF metadata: Tekken v15 (NemoChonk), Qwen3.5 (Qwen4) and Muse Glimmer's, which cuts text like
+// GPT-4o's. All are byte-level BPE and differ in how text is cut into pieces first, and in where the control tokens are.
 use crate::gguf::{Gguf, Value};
 use crate::unicode::RUNS;
 use std::collections::HashMap;
@@ -25,8 +25,8 @@ pub const SETTINGS: u32 = 36;
 pub const SETTINGS_END: u32 = 37;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Family { Tekken, Qwen }
-/// The control tokens both families have.
+pub enum Family { Tekken, Qwen, Muse }
+/// The control tokens the engine asks for. Muse has none for thoughts and tool calls: there `think` and the others are never written.
 #[derive(Clone, Copy)]
 pub struct Control { pub eos: u32, pub think: u32, pub think_end: u32, pub calls: u32 }
 pub mod qwen {
@@ -42,6 +42,19 @@ pub mod qwen {
     pub const THINK_END: u32 = 248069;
 }
 
+pub mod muse {
+    pub const BEGIN: u32 = 200000;
+    pub const END_OF_TEXT: u32 = 200001;
+    pub const END_OF_MESSAGE: u32 = 200007;
+    pub const END_OF_TURN: u32 = 200008;
+    pub const PAD: u32 = 200018;
+    pub const START: u32 = 200022;
+    pub const MESSAGE: u32 = 200023;
+    pub const IMG_START: u32 = 200080;
+    pub const IMG_END: u32 = 200081;
+    pub const IMG: u32 = 200092;
+}
+
 pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128] }
 
 fn class(c: char) -> u8 { RUNS[RUNS.partition_point(|r| r.0 <= c as u32) - 1].1 }
@@ -50,7 +63,7 @@ impl Tokenizer {
     pub fn load(g: &Gguf) -> Result<Tokenizer, String> {
         let Some(Value::Strs(toks)) = g.meta.get("tokenizer.ggml.tokens") else { return Err("the model file has no tokenizer".into()) };
         let Some(Value::Ints(types)) = g.meta.get("tokenizer.ggml.token_type") else { return Err("the model file has no token types".into()) };
-        let family = match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, _ => Family::Tekken };
+        let family = match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, Some(Value::Str(p)) if p == b"llama4" => Family::Muse, _ => Family::Tekken };
         let (usual, c) = match family {
             Family::Tekken => (types.iter().take_while(|&&t| t == 3).count() as u32..toks.len() as u32, Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS }),
             Family::Qwen => {
@@ -58,6 +71,12 @@ impl Tokenizer {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
                 }
                 (0..qwen::END_OF_TEXT, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL })
+            }
+            Family::Muse => {
+                for (id, want) in [(muse::BEGIN, "<|begin_of_text|>"), (muse::END_OF_TEXT, "<|end_of_text|>"), (muse::END_OF_MESSAGE, "<|eom|>"), (muse::END_OF_TURN, "<|eot|>"), (muse::START, "<|start|>"), (muse::MESSAGE, "<|message|>"), (muse::IMG_START, "<|image_start|>"), (muse::IMG_END, "<|image_end|>"), (muse::IMG, "<|patch|>")] {
+                    if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this tokenizer is not supported")); }
+                }
+                (0..muse::BEGIN, Control { eos: muse::END_OF_TURN, think: muse::PAD, think_end: muse::PAD, calls: muse::PAD })
             }
         };
         let base = usual.start;
@@ -86,7 +105,7 @@ impl Tokenizer {
     pub fn usual(&self) -> std::ops::Range<u32> { self.usual.clone() }
     pub fn len(&self) -> usize { self.bytes.len() }
     /// The token a text starts with in tests.
-    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START } }
+    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START, Family::Muse => muse::BEGIN } }
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
     pub fn encode(&self, text: &str) -> Vec<u32> {
@@ -95,7 +114,7 @@ impl Tokenizer {
         let mut out = Vec::with_capacity(text.len() / 3);
         let mut i = 0;
         while i < cs.len() {
-            let j = if self.family == Family::Qwen { split_qwen(&cs, i) } else { split(&cs, i) };
+            let j = match self.family { Family::Qwen => split_qwen(&cs, i), f => split(&cs, i, f == Family::Muse) };
             let end = if j < ch.len() { ch[j].0 } else { text.len() };
             self.bpe(&text.as_bytes()[ch[i].0..end], &mut out);
             i = j;
@@ -139,8 +158,9 @@ impl Tokenizer {
     }
 }
 
-/// End of the piece starting at `i`: the Tekken v15 pattern, alternative by alternative.
-fn split(s: &[(char, u8)], i: usize) -> usize {
+/// End of the piece starting at `i`: the Tekken v15 pattern, alternative by alternative; `muse`: with GPT-4o's differences, which are
+/// that 's 't 're 've 'm 'll 'd belong to the word before them and that long numbers are cut from the left.
+fn split(s: &[(char, u8)], i: usize, muse: bool) -> usize {
     let n = s.len();
     let upper = |k: usize| matches!(s[k].1, 1 | 3 | 4); // Lu Lt Lm Lo M
     let lower = |k: usize| matches!(s[k].1, 2 | 3 | 4); // Ll Lm Lo M
@@ -149,19 +169,22 @@ fn split(s: &[(char, u8)], i: usize) -> usize {
     let ws = |k: usize| s[k].0.is_whitespace();
     let run = |mut k: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
     let prefix = !nl(i) && !letter(i) && s[i].1 != 5;
+    let word = |k: usize| if muse { k + short(s, k) } else { k };
     for start in [if prefix { i + 1 } else { i }, i] {
         let u = run(start, &upper);
         let l = run(u, &lower);
-        if l > u || (u > start && lower(u - 1)) { return l; }
+        if l > u || (u > start && lower(u - 1)) { return word(l); }
         // [upper]*[lower]+ can also give back: "ªB" stops after the last char that is in both classes
-        if let Some(k) = (start..u).rev().find(|&k| lower(k)) { return k + 1; }
+        if let Some(k) = (start..u).rev().find(|&k| lower(k)) { return word(k + 1); }
     }
     for start in [if prefix { i + 1 } else { i }, i] {
         let u = run(start, &upper);
-        if u > start { return run(u, &lower); }
+        if u > start { return word(run(u, &lower)); }
     }
     if s[i].1 == 5 {
-        let r = (run(i, &|k| s[k].1 == 5) - i) % 3;
+        let all = run(i, &|k| s[k].1 == 5) - i;
+        if muse { return i + all.min(3); }
+        let r = all % 3;
         return i + if r == 0 { 3 } else { r };
     }
     let start = if s[i].0 == ' ' { i + 1 } else { i };
@@ -171,6 +194,11 @@ fn split(s: &[(char, u8)], i: usize) -> usize {
     if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }
     if e == n || e - i < 2 { e.max(i + 1) } else { e - 1 }
 }
+/// Length of 's|'t|'re|'ve|'m|'ll|'d (any case) at `i`, 0 if there is none. (?i) also matches the long s (U+017F) for s.
+fn short(s: &[(char, u8)], i: usize) -> usize {
+    let low = |k: usize| s.get(k).map_or('\0', |x| match x.0 { '\u{17F}' => 's', c => c.to_ascii_lowercase() });
+    match (low(i), low(i + 1), low(i + 2)) { ('\'', 's' | 't' | 'm' | 'd', _) => 2, ('\'', 'r' | 'v', 'e') | ('\'', 'l', 'l') => 3, _ => 0 }
+}
 /// End of the piece starting at `i`, the Qwen3.5 pattern:
 /// 's|'t|'re|'ve|'m|'ll|'d (any case) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} | ?[^\s\p{L}\p{M}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
 fn split_qwen(s: &[(char, u8)], i: usize) -> usize {
@@ -179,11 +207,7 @@ fn split_qwen(s: &[(char, u8)], i: usize) -> usize {
     let nl = |k: usize| matches!(s[k].0, '\r' | '\n');
     let ws = |k: usize| s[k].0.is_whitespace();
     let run = |mut k: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
-    if s[i].0 == '\'' {
-        // (?i) also matches the long s (U+017F) for s
-        let low = |k: usize| if k < n { match s[k].0 { '\u{17F}' => 's', c => c.to_ascii_lowercase() } } else { '\0' };
-        match (low(i + 1), low(i + 2)) { ('s' | 't' | 'm' | 'd', _) => return i + 2, ('r' | 'v', 'e') | ('l', 'l') => return i + 3, _ => {} }
-    }
+    if short(s, i) > 0 { return i + short(s, i); }
     // a mark is no letter: it may stand before the letters, which then may be more marks
     if !nl(i) && !matches!(s[i].1, 1..=3 | 5) { let e = run(i + 1, &letter); if e > i + 1 { return e; } }
     if letter(i) { return run(i, &letter); }

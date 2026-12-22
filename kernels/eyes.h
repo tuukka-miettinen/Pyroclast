@@ -2,6 +2,12 @@
 #pragma once
 #include "gemm.h"
 
+#ifndef VQ
+#define VQ 256                                             // patches that look in one batch
+#define VK 128                                             // room for a head's numbers
+#define VSCALE 0.08838834764831845f
+#endif
+
 DEV u16 to_bf16(f32 v) { const u32 u = as_u32(v); return (u + 0x7FFFu + ((u >> 16) & 1)) >> 16; }
 template <int P, int Q> DEV void plus(Acc<P, Q>& a, const Acc<P, Q>& b) {
 #pragma unroll
@@ -41,29 +47,33 @@ KERNEL WG(128) void v_gemm(VGemmArgs a) {
         if (a.add) a.add[i] += v; else a.y[i] = v;
     });
 }
-// Up to 256 patches look at all `n`: scores s[head][query][np], weights p, sums of weights z, partial results part.
-struct VLookArgs { const f16* q; const f16* k; const f16* v; f32* s; f16* p; f32* z; f32* part; f32* o; i32 n, np, q0, cnt, parts; };
+// Up to VQ patches look at all `n`: scores s[head][query][np], weights p, sums of weights z, partial results part.
+struct VLookArgs { const f16* q; const f16* k; const f16* v; f32* s; f16* p; f32* z; f32* part; f32* o; i32 n, np, q0, cnt, parts;
+#ifdef VQ_ARG
+    i32 most;
+#endif
+};
 // (a + a') * (b + b') without a' * b', which is below what f32 resolves
 
 KERNEL WG(128) void v_dot(VLookArgs a) {
     LDS Tile<128, 128, 32> m;
-    const int h = gid() >> 1, t0 = (gid() & 1) * 128, r0 = gidy() * 128;
+    const int h = gid() / (VQ / 128), t0 = gid() % (VQ / 128) * 128, r0 = gidy() * 128;
     Acc<4, 4> c, rest;
-    const f16* q = a.q + ((i64)h * a.n + a.q0) * 128;
-    const f16* k = a.k + (i64)h * a.n * 128;
-    const i64 left = (i64)a.n * 2048;
-    auto xr = [&](int t) { return q + (i64)(t0 + t) * 128; };
-    auto xl = [&](int t) { return q + left + (i64)(t0 + t) * 128; };
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, 128, r0, a.n, a.cnt - t0, xr, c);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(k + left), 0, 128, r0, a.n, a.cnt - t0, xr, rest);
+    const f16* q = a.q + ((i64)h * a.n + a.q0) * VK;
+    const f16* k = a.k + (i64)h * a.n * VK;
+    const i64 left = (i64)a.n * 16 * VK;
+    auto xr = [&](int t) { return q + (i64)(t0 + t) * VK; };
+    auto xl = [&](int t) { return q + left + (i64)(t0 + t) * VK; };
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xr, c);
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(k + left), 0, VK, r0, a.n, a.cnt - t0, xr, rest);
     plus(c, rest);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, 128, r0, a.n, a.cnt - t0, xl, rest);
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
     plus(c, rest);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * 256 + t0 + t) * a.np + r0 + r] = v * 0.08838834764831845f; });
+    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * VQ + t0 + t) * a.np + r0 + r] = v * VSCALE; });
 }
 KERNEL WG(256) void v_soft(VLookArgs a) {
     LDS f32 r[8];
-    const int l = tid(), row = gidy() * 256 + gid();
+    const int l = tid(), row = gidy() * VQ + gid();
     const f32* s = a.s + (i64)row * a.np;
     f16* p = a.p + (i64)row * a.np;
     f32 m = -3.4e38f;
@@ -80,7 +90,7 @@ KERNEL WG(256) void v_soft(VLookArgs a) {
         const f32 e = i < a.n ? __ocml_exp_f32(s[i] - m) : 0.0f;
         z += e;
         p[i] = (f16)e;
-        p[i + (i64)4096 * a.np] = (f16)(e - (f32)(f16)e);
+        p[i + (i64)16 * VQ * a.np] = (f16)(e - (f32)(f16)e);
     }
     z = lane_sum<32>(z);
     if ((l & 31) == 0) r[l >> 5] = z;
@@ -89,16 +99,16 @@ KERNEL WG(256) void v_soft(VLookArgs a) {
 }
 KERNEL WG(128) void v_val(VLookArgs a) {
     LDS Tile<128, 128, 32> m;
-    const int h = gid() >> 1, t0 = (gid() & 1) * 128, k0 = gidy() * 1024, len = a.np - k0 < 1024 ? a.np - k0 : 1024;
+    const int h = gid() / (VQ / 128), t0 = gid() % (VQ / 128) * 128, k0 = gidy() * 1024, len = a.np - k0 < 1024 ? a.np - k0 : 1024;
     Acc<4, 4> c, rest;
-    const f16* p = a.p + (i64)(h * 256 + t0) * a.np + k0;
-    const f16* v = a.v + (i64)h * 128 * a.np + k0;
+    const f16* p = a.p + (i64)(h * VQ + t0) * a.np + k0;
+    const f16* v = a.v + (i64)h * VK * a.np + k0;
     auto xr = [&](int t) { return p + (i64)t * a.np; };
-    auto xl = [&](int t) { return p + (i64)(4096 + t) * a.np; };
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, 128, a.cnt - t0, xr, c, len);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(v + (i64)2048 * a.np), 0, a.np, 0, 128, a.cnt - t0, xr, rest, len);
+    auto xl = [&](int t) { return p + (i64)(16 * VQ + t) * a.np; };
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xr, c, len);
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(v + (i64)16 * VK * a.np), 0, a.np, 0, VK, a.cnt - t0, xr, rest, len);
     plus(c, rest);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, 128, a.cnt - t0, xl, rest, len);
+    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xl, rest, len);
     plus(c, rest);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt) a.part[((i64)(h * 256 + t0 + t) * a.parts + gidy()) * 128 + r] = v; });
+    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt) a.part[((i64)(h * VQ + t0 + t) * a.parts + gidy()) * 128 + r] = v; });
 }

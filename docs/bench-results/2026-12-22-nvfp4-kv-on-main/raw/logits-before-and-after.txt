@@ -1,0 +1,17 @@
+pyroclast logits --draft off --kv KIND --ids ids6000.txt --from 5900: the build before the merge (0c1d02b) against the merged one
+old f16: exit 0
+new f16: exit 0
+--kv f16, prefill: 99328000 bytes, identical (34d4e7c38eae7dff)
+--kv f16, decode: 99328000 bytes, identical (6523eeeda7d04f46)
+old int8: exit 0
+new int8: exit 0
+--kv int8, prefill: 99328000 bytes, identical (db3e1121e2c0956b)
+--kv int8, decode: 99328000 bytes, identical (5e9847dbdc4523b2)
+old nvfp4: exit 0
+new nvfp4: exit 0
+--kv nvfp4, prefill: 99328000 bytes, identical (283c3a306a8670ff)
+--kv nvfp4, decode: 99328000 bytes, identical (7565d76182e1ffcd)
+old q4_0: exit 0
+new q4_0: exit 0
+--kv q4_0, prefill: 99328000 bytes, identical (e7e93f97b88dc2c4)
+--kv q4_0, decode: 99328000 bytes, identical (3fd562d0099db204)

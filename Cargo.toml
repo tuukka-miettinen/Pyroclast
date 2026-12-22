@@ -13,6 +13,8 @@ build = "build.rs"
 pillow = []
 # For tests without an RDNA 4 card: an RDNA 3 card runs the RDNA 4 code, its matrix units acting the part. Slow.
 as-rdna4 = []
+# the event handling of the Linux version on Windows, for tests
+as-linux = []
 
 [profile.release]
 opt-level = 3

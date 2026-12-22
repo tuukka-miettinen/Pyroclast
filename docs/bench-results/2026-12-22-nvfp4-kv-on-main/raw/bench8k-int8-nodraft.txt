@@ -1,0 +1,14 @@
+== pyroclast bench --kv int8 --draft off --pp 8192 --tg 128 --rounds 3
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 1.00
+  page-locked 19.6 GiB of RAM in 3.5 s
+  weights loaded after 9.5 s (2.68 GiB in VRAM)
+  page-locked 3.2 GiB of RAM in 0.8 s
+  RAM is short: 8448 experts stay in VRAM only, the other 1792 take 3.2 GiB of RAM
+  --kv int8: keys and values of the context in 8 bits, which is not exact: answers can differ from those with f16
+  ready after 15.4 s: 10240 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 68 us per expert over PCIe
+round 1: read 8192 tokens in 1.228 s = 6670 tok/s  (waiting 1.20, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 128 tokens: 264.0 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.44 tokens per pass (76 of 84 guesses right)
+round 2: read 8192 tokens in 1.235 s = 6633 tok/s  (waiting 1.21, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 128 tokens: 137.6 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 1.09 tokens per pass (11 of 21 guesses right)
+round 3: read 8192 tokens in 1.233 s = 6645 tok/s  (waiting 1.21, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 128 tokens: 134.6 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 1.06 tokens per pass (8 of 21 guesses right)

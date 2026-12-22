@@ -1,6 +1,6 @@
 """Measures this version with BetterBench --quick, one run per model, for the charts that compare versions:
 
-    python tools/version_bench.py --models DIR [--only nemochonk,qwen4-4bit,qwen4-8bit] [--exe FILE]
+    python tools/version_bench.py --models DIR [--only nemochonk,qwen4-4bit,qwen4-8bit,muse] [--exe FILE]
 
 DIR is the folder that holds the model folders. The results go to docs/bench-results/vX.Y.Z; tools/readme_art.py draws the newest
 version against the one before it. Same settings for every version, or they cannot be compared. Takes about 4 minutes per model.
@@ -13,6 +13,7 @@ MODELS = {  # folder or first file, context, quantization
     "nemochonk": ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE", 262144, "MXFP4_MOE"),
     "qwen4-4bit": ("Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 524288, "UD-Q4_K_XL"),
     "qwen4-8bit": ("Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", 524288, "UD-Q8_K_XL"),
+    "muse": ("Muse-Glimmer-1.5-30B-Unbound-GGUF/Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf", 40960, "Q4_K_M"),
 }
 PORT = 8083
 
@@ -46,7 +47,7 @@ def main():
                 except OSError: pass
             print(f"{name}: version {health['version']}, ready after {time.time() - t:.0f} s", flush=True)
             for kind, phase in (("writing", "--decode"), ("reading", "--prefill")):
-                notes = dict(engine=f"Pyroclast {version}", gpu=a.gpu, cpu=a.cpu, ram=a.ram, quant=quant, ctx=ctx, draft="own MTP head + copy guessing")
+                notes = dict(engine=f"Pyroclast {version}", gpu=a.gpu, cpu=a.cpu, ram=a.ram, quant=quant, ctx=ctx, draft="DFlash2 Q4_0, 15 tokens" if name == "muse" else "own MTP head + copy guessing")
                 t, to = time.time(), out / f"{name}-{kind}.json"
                 r = subprocess.run(["betterbench", "run", "--endpoint", f"http://127.0.0.1:{PORT}/v1", "--model", health["model"], "--quick", phase, "--config", config, "--no-update-check", "--no-html", "--out", to,
                                     *(x for k, v in notes.items() for x in ("--note", f"{k}={v}"))], env=dict(os.environ, PYTHONIOENCODING="utf-8"), capture_output=True, text=True, encoding="utf8", errors="replace")

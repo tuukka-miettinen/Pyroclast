@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 1438" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="NemoChonk Nano 95B, Pyroclast against Avalon-TP: 191.9 tok/s writing, 1.74x as fast; reading 2.63x to 4.90x as fast. All numbers are in the tables of the README.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 1438" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="NemoChonk Nano 95B, Pyroclast against Avalon-TP: 191.9 tokens per second writing, 1.74 times as fast; reading 2.63x to 4.90x as fast. All numbers are in the tables of docs/benchmarks.">
 <rect width="880" height="1438" rx="14" fill="#f3f3f3"/>
 <text x="24.0" y="52.0" font-size="30" font-weight="600" fill="#191919">NemoChonk Nano 95B: Pyroclast vs Avalon-TP</text>
 <text x="24.0" y="78.0" font-size="14" font-weight="400" fill="#666666">MXFP4 · one RX 7900 XTX · results from BetterBench</text>

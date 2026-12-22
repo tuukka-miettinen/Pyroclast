@@ -346,7 +346,7 @@ struct GdpArgs {
     const f32* x; const f32* conv; const f32* a_neg; const f32* dt_bias; const f32* norm; f32* out;
     u8* st[RING]; u64 c_off, s_off; i32 ring, T; f32 eps;
 };
-KERNEL WG(256) void d_gdp(GdpArgs a) {
+DEV void gdp(const GdpArgs& a) {
     LDS f32 c[704];                                        // q 128 | k 3 x 128 | v 3 x 64
     LDS f32 o[DV];
     const int h = gid(), l = tid(), wave = l >> 5, lane = l & 31;
@@ -423,6 +423,7 @@ KERNEL WG(256) void d_gdp(GdpArgs a) {
         }
     }
 }
+KERNEL WG(256) void d_gdp(GdpArgs a) { gdp(a); }
 
 // 128 tokens x 128 rows per group; shape picked by measurement
 KERNEL WG(128) void p_gemm(GemmArgs a) { dense_gemm<Q8, false, 2, 2, 4, 4, 32>(a); }
@@ -917,6 +918,24 @@ template <class F> DEV void attn_prep(const AttnArgs& a) {
     kv_i(a.kv, a.layer, pos)[l] = (f16)((v - mean) * rsqrt((var > 0 ? var : 0) + a.eps) * a.nw[l] + a.nb[l]);
 }
 KERNEL WG(256) void d_attn_prep(AttnArgs a) { attn_prep<f32>(a); }
+
+// The experts are chosen before the block's mixer runs, and their first layers need nothing from it. So they go into those of
+// its launches that would leave most of the GPU idle: GDP (24 groups) and the attention's preparation (one per token).
+// Groups from `first` on, every wave with 64 rows of its own.
+template <int T> DEV void beside(const FfnArgs& a, int first) {
+    const int unit = (gid() - first) * 8 + (tid() >> 5), e = unit / 64, t = e / KX, k = e % KX;
+    if (t >= T) return;
+    const i32 slot = a.route[t].slots[k];
+    if (slot < 0) return;
+    const u8* p = a.arena + (u64)slot * SLOT_BYTES;
+    gemv<MX4, 8, 3, 16, 1, true>(p, p + W_NIB, a.ex + t * L, unit % 64, I, [&](int r, f32 v) { a.ey[e * I + r] = v; });
+}
+struct GdpBesideArgs { GdpArgs g; FfnArgs f; };
+struct PrepBesideArgs { AttnArgs a; FfnArgs f; };
+#define BESIDE(T)                                                                                                       \
+    KERNEL WG(256) void d_gdp_beside_t##T(GdpBesideArgs a) { if (gid() < HEADS) gdp(a.g); else beside<T>(a.f, HEADS); }  \
+    KERNEL WG(256) void d_prep_beside_t##T(PrepBesideArgs a) { if (gid() < T) attn_prep<f32>(a.a); else beside<T>(a.f, T); }
+PER_T(BESIDE)
 KERNEL WG(256) void p_attn_prep(AttnArgs a) { attn_prep<f16>(a); }
 
 // LayerNorm of the block input for the indexer query.

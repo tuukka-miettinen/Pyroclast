@@ -1,0 +1,5 @@
+pyroclast attn-test --kv K, three runs each (64 tokens at positions 2600 to 2663, 2304 keys each), RX 7900 XTX:
+f16: matrix units 117 us, FP32 kernels 254 us;matrix units 119 us, FP32 kernels 253 us;matrix units 118 us, FP32 kernels 252 us;
+int8: matrix units 123 us, FP32 kernels 246 us;matrix units 123 us, FP32 kernels 245 us;matrix units 122 us, FP32 kernels 246 us;
+nvfp4: matrix units 205 us, FP32 kernels 260 us;matrix units 206 us, FP32 kernels 259 us;matrix units 205 us, FP32 kernels 262 us;
+q4_0: matrix units 183 us, FP32 kernels 259 us;matrix units 186 us, FP32 kernels 258 us;matrix units 186 us, FP32 kernels 258 us;

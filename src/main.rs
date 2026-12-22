@@ -1,10 +1,11 @@
-// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B and Qwen4 35B-A3B on one Radeon (RDNA 3 or RDNA 4) and a Ryzen.
+// Pyroclast: a from-scratch inference engine for NemoChonk Nano 95B, Qwen4 35B-A3B and Muse Glimmer 1.5 30B on one Radeon (RDNA 3 or RDNA 4) and a Ryzen.
 mod cpu;
 mod gguf;
 mod grammar;
 mod hip;
 mod json;
 mod mem;
+mod muse;
 mod nemochonk;
 mod picture;
 mod platform;
@@ -26,11 +27,13 @@ use std::time::Instant;
 
 /// From Cargo.toml. CHANGELOG.md says what each version brought.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC, with one Radeon (RDNA 3 or RDNA 4)
+const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimmer 1.5 30B on this PC, with one Radeon (RDNA 3 or RDNA 4)
 
   pyroclast serve [--port 8083,8082] [--park 8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+                  [--tailscale on|off]                               discover this machine's Tailscale Serve name (default off)
                   [--hosts NAME,NAME]                                names under which a proxy on this PC is reached
-                  [--tailscale on|off] [--allow-host HOST]            discover a Tailscale HTTPS name or set one explicitly
+                  [--allow-host HOST]                                explicit HTTPS proxy name, overriding Tailscale discovery
+                  [--bind ADDR]                                      address to listen on (default 127.0.0.1: this PC only; 0.0.0.0: the network)
   pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
@@ -43,9 +46,12 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC,
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]  --prefill-flush-events 1  --prefill-stage-parts 0   --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
+Common: --model nemochonk|qwen4|qwen4-4bit|muse|DIR  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head or draft model)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --threads N (default: the processor's cores, at most 16)  --simd avx2|avx512 (default: the best the processor has)
+Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost relative to the model estimate
+         [--prefill-flush-events N]  [--prefill-stage-parts N]     override submission markers and staging ring size
+        --kv f16|int8|nvfp4|q4_0 (Qwen4: keys and values of the context in 16 bits, or in 8 or 4: not exact, 1.7 or 2.6 times as many tokens fit)
 Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
 pub struct Args { pub pos: Vec<String>, opt: HashMap<String, String> }
@@ -78,6 +84,7 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
         // the draft head lies in the same folder, so the first part of the model itself is named
         "qwen4" => ("Qwen4-35B-A3B-GGUF/UD-Q8_K_XL", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"),
         "qwen4-4bit" => ("Qwen4-35B-A3B-GGUF/UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+        "muse" => ("Muse-Glimmer-1.5-30B-Unbound-GGUF", "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf"),
         m => return Ok(m.into()),
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -87,7 +94,13 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
 
 fn gpu_wanted(a: &Args) -> Result<Option<usize>, String> { a.str("gpu").map(|_| a.num("gpu", 0)).transpose() }
 
-/// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, for Qwen4 mmproj-*.gguf beside the model or one folder up, or --eyes FILE.
+/// What the model's path says until its own tokenizer is read.
+fn family_guess(a: &Args) -> tok::Family {
+    let m = model_dir(a).map_or(String::new(), |m| m.to_string_lossy().to_lowercase());
+    if m.contains("qwen") { tok::Family::Qwen } else if m.contains("muse") { tok::Family::Muse } else { tok::Family::Tekken }
+}
+
+/// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, for Qwen4 and Muse mmproj-*.gguf beside the model or one folder up, or --eyes FILE.
 fn eyes_file(a: &Args) -> Option<PathBuf> {
     match a.str("eyes") { Some("off") => return None, Some(f) => return Some(f.into()), None => {} }
     let model = model_dir(a).ok()?;
@@ -95,18 +108,34 @@ fn eyes_file(a: &Args) -> Option<PathBuf> {
     let find = |dir: PathBuf, kind: picture::Kind| std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path())
         .find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mmproj-") && n.ends_with(".gguf") }) && gguf::Gguf::open(p).is_ok_and(|g| picture::Kind::of(&g) == Some(kind)));
     let up = dir.parent()?.to_path_buf();
+    if family_guess(a) == tok::Family::Muse { return find(dir, picture::Kind::Muse).or_else(|| find(up, picture::Kind::Muse)); }
     find(up.join("NemoChonk-llama"), picture::Kind::Nemo).or_else(|| find(dir, picture::Kind::Qwen)).or_else(|| find(up, picture::Kind::Qwen))
+}
+
+fn prefill_cost(a: &Args) -> Result<(f64, Option<f64>), String> {
+    let positive = |name| {
+        let v = a.num(name, 1.0f64)?;
+        if v.is_finite() && v > 0.0 { Ok(v) } else { Err(format!("--{name} must be positive and finite")) }
+    };
+    let fixed = positive("prefill-cpu-cost")?;
+    let per_1k = a.str("prefill-cpu-cost-1k").map(|_| positive("prefill-cpu-cost-1k")).transpose()?;
+    Ok((fixed, per_1k))
+}
+
+#[test]
+fn validate_prefill_cost() {
+    let parse = |s: &str| prefill_cost(&Args::parse(s.split_whitespace().map(str::to_owned))?);
+    assert_eq!(parse("").unwrap(), (1.0, None));
+    assert_eq!(parse("--prefill-cpu-cost 64 --prefill-cpu-cost-1k 4").unwrap(), (64.0, Some(4.0)));
+    for key in ["prefill-cpu-cost", "prefill-cpu-cost-1k"] {
+        for v in ["0", "-1", "NaN", "inf", "bad"] { assert!(parse(&format!("--{key} {v}")).is_err()); }
+    }
 }
 
 fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let t0 = Instant::now();
     cpu::choose(a.str("simd"))?;
-    let prefill_cpu_cost = a.num("prefill-cpu-cost", 1.0f64)?;
-    if !prefill_cpu_cost.is_finite() || prefill_cpu_cost <= 0.0 { return Err("--prefill-cpu-cost must be positive and finite".into()); }
-    let prefill_cpu_cost_1k = a.str("prefill-cpu-cost-1k").map(|_| a.num("prefill-cpu-cost-1k", 1.0f64)).transpose()?;
-    if prefill_cpu_cost_1k.is_some_and(|x| !x.is_finite() || x <= 0.0) {
-        return Err("--prefill-cpu-cost-1k must be positive and finite".into());
-    }
+    let (prefill_cpu_cost, prefill_cpu_cost_1k) = prefill_cost(a)?;
     let g = gguf::Gguf::open(&model_dir(a)?)?;
     let tk = tok::Tokenizer::load(&g)?;
     // Windows moves VRAM to system RAM when programs together ask for too much, and everything crawls from then on.
@@ -117,12 +146,20 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let others = win::of_card(&before, gpu.luid).unwrap_or(2.0);
     let card = a.num("card", 1024.0f64)?.min(hip::mem_info().1 as f64 / (1u64 << 30) as f64);
     // (least reserve, what stays free besides the other programs' share): cards with little VRAM cannot spare as much
-    let (least, more) = if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
+    // Muse takes all its VRAM at the start and fetches nothing later: the driver's share and a little are enough
+    let (least, more) = if tk.family == tok::Family::Muse { (3.0, 1.25) } else if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
     let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
     eprintln!("Pyroclast {VERSION} on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
     let qwen = tk.family == tok::Family::Qwen;
-    enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model) }
-    let (m, vram, dg) = if qwen {
+    enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model), M(muse::model::Model, Option<muse::draft::Draft>) }
+    let (m, vram, dg) = if tk.family == tok::Family::Muse {
+        // the draft model lies next to the model: dflash-*.gguf
+        let file = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => std::fs::read_dir(&g.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("dflash-") && n.ends_with(".gguf") }))) };
+        let m = muse::model::Model::load(&g, 16)?;
+        let d = file.map(|f| muse::draft::Draft::load(&gguf::Gguf::open(&f)?, 16)).transpose()?;
+        let v = m.vram + d.as_ref().map_or(0, |d| d.vram);
+        (Loaded::M(m, d), v, None)
+    } else if qwen {
         // the draft head lies next to the model: mtp-*.gguf
         let file = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => std::fs::read_dir(&g.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mtp-") && n.ends_with(".gguf") }))) };
         let dg = file.map(|f| gguf::Gguf::open(&f)).transpose()?;
@@ -139,26 +176,34 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid).unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
-    let prefill_flush_events = a.num("prefill-flush-events", 1usize)?;
-    if !(1..=64).contains(&prefill_flush_events) { return Err("--prefill-flush-events must be from 1 to 64".into()); }
+    // Unless explicitly overridden, use the platform's hand_over markers.
+    let prefill_flush_events = match a.str("prefill-flush-events") {
+        None => 0,
+        Some(_) => match a.num("prefill-flush-events", 0usize)? {
+            n @ 1..=64 => n,
+            _ => return Err("--prefill-flush-events must be from 1 to 64".into()),
+        },
+    };
     let prefill_stage_parts = a.num("prefill-stage-parts", 0usize)?;
     if prefill_stage_parts != 0 && !(2..=64).contains(&prefill_stage_parts) { return Err("--prefill-stage-parts must be 0 (model default) or from 2 to 64".into()); }
     // What the experts may take: without --ram all that is free now, less what Windows and the picture reader need.
-    let host = match &m { Loaded::N(m) => m.host, Loaded::Q(m) => m.host };
+    let host = match &m { Loaded::N(m) => m.host, Loaded::Q(m) => m.host, Loaded::M(m, d) => m.table_bytes + d.as_ref().map_or(0, |d| d.host) };
     let gib = |x: f64| (x * (1u64 << 30) as f64) as usize;
     let ram = match a.str("ram") { Some(_) => Some(gib(a.num("ram", 0.0)?).saturating_sub(host)), None => win::free_ram().map(|n| n.saturating_sub(gib(if eyes_file(a).is_some() { 1.9 } else { 1.0 }))) };
     // Swaps per batch. Where half of the experts are missing and cheap to fetch, more of them fill the card sooner: 8-bit Qwen4 passes are
     // 5% shorter in the first chats. NemoChonk and 4-bit Qwen4 gained nothing from 32.
     let busy = match &m { Loaded::Q(m) if !m.four => 32, _ => 16 };
-    let opt = Options { ram,
-        prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
+    // Text that repeats is copied 7 tokens at a time; Muse has no experts to fetch, so 15 cost it hardly more: 543 instead of 306 tok/s.
+    let opt = Options { ram, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
-        swaps: a.num("swaps", busy)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
+        swaps: a.num("swaps", busy)?, guess: a.num("guess", 3)?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
     };
     let chunk = opt.chunk;
-    let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?) };
+    let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::M(m, d) => Box::new(muse::engine::Engine::new(m, d, opt)?) };
     e.set_usual(tk.usual());
     show("with the engine", e.vram_bytes());
+    if e.all_experts() == 0 { let chunk = e.opt().chunk; eprintln!("  ready after {:.1} s: context up to {}, prompts in chunks of {chunk}, {:.2} GiB of VRAM in all", t0.elapsed().as_secs_f32(), e.max_ctx(), e.vram_bytes() as f64 / (1u64 << 30) as f64); return Ok((e, tk)); }
+    if e.opt().kv != run::Kv::F16 { eprintln!("  --kv {}: keys and values of the context in {} bits, which is not exact: answers can differ from those with f16", e.opt().kv.name(), e.opt().kv.bits()); }
     eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), e.all_experts(), e.max_ctx(), e.opt().chunk.min(chunk), e.pcie());
     Ok((e, tk))
 }
@@ -166,17 +211,35 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
 fn report(e: &dyn Engine, before: Stats, n: usize, secs: f64) -> String {
     let (s, per) = (e.stats(), e.lookups() as f64);
     let (l, c) = (s.lookups - before.lookups, s.cold - before.cold);
+    let guesses = format!(", {:.2} tokens per pass ({} of {} guesses right)", n as f64 / (s.passes - before.passes).max(1) as f64, s.right - before.right, s.guesses - before.guesses);
+    if e.all_experts() == 0 { return format!("{:.1} tok/s, {:.2} ms per pass{guesses}", n as f64 / secs, secs * 1000.0 / (s.passes - before.passes).max(1) as f64); }
     format!("{:.1} tok/s, {:.1}% of experts in VRAM, {:.1} cold per token, CPU {:.2} ms per token, {} swaps", n as f64 / secs, 100.0 * (1.0 - c as f64 / l.max(1) as f64),
         c as f64 / (l.max(1) as f64 / per), (s.cpu_us - before.cpu_us) as f64 / 1000.0 / (l.max(1) as f64 / per), s.swaps - before.swaps)
-        + &format!(", {:.2} tokens per pass ({} of {} guesses right)", n as f64 / (s.passes - before.passes).max(1) as f64, s.right - before.right, s.guesses - before.guesses)
+        + &guesses
+}
+
+/// One question to Muse.
+fn muse_chat(tk: &tok::Tokenizer, system: Option<&str>, effort: &str, text: &str, picture: Option<std::sync::Arc<picture::Picture>>) -> Result<prompt::Prompt, String> {
+    let m = |r: &str, t: &str| format!("{{\"role\":\"{r}\",\"content\":{}}}", json::q(t));
+    let user = if picture.is_some() { format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"image\":\"\"}},{}]}}", json::q(text)) } else { m("user", text) };
+    let b = format!("{{\"reasoning_effort\":{},\"messages\":[{}{user}]}}", json::q(effort), system.map_or(String::new(), |s| m("system", s) + ","));
+    prompt::build(&json::J::parse(&b)?, tk, &prompt::Memory::default(), Some(&|_: &str| picture.clone().ok_or("no picture".to_string())))
 }
 
 fn chat(a: &Args) -> Result<(), String> {
     let mut text = a.pos.get(1).ok_or("chat needs a text")?.clone();
     if let Some(f) = a.str("file") { text = format!("{}\n\n{text}", std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?); }
-    let sp = a.sampling()?;
+    let mut sp = a.sampling()?;
     let (mut e, tk) = load(a)?;
-    let ids = if tk.family == tok::Family::Qwen {
+    let ids = if tk.family == tok::Family::Muse {
+        if a.str("temp").is_none() { sp.temp = 1.0; }
+        if a.str("min-p").is_none() { sp.min_p = 0.0; }
+        if a.str("top-k").is_none() { sp.top_k = 64; }
+        let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Muse, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
+        let q = muse_chat(&tk, a.str("system"), a.str("effort").unwrap_or("xhigh"), &text, pic)?;
+        if !q.pictures.is_empty() { e.open_eyes(eyes_file(a).as_deref(), &q.pictures)?; e.set_pictures(q.pictures); }
+        q.ids
+    } else if tk.family == tok::Family::Qwen {
         let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Qwen, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
         let (ids, at) = prompt::qwen_chat(&tk, a.str("system"), a.str("effort").unwrap_or("high"), &text, pic.as_deref())?;
         if let Some(p) = pic {
@@ -277,7 +340,7 @@ fn experts_whole(e: &mut dyn run::Engine) -> Result<(), String> {
 /// For checks: --picture FILE stands where `ids` have stand-ins for it already, or else after the 30th token.
 fn with_picture(a: &Args, e: &mut dyn run::Engine, tk: &tok::Tokenizer, ids: &mut Vec<u32>) -> Result<(), String> {
     let Some(f) = a.str("picture") else { return Ok(()) };
-    let kind = if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo };
+    let kind = picture::Kind::for_model(tk.family);
     let p = std::sync::Arc::new(picture::Picture::new(kind, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?);
     let at = ids.iter().position(|i| i >> 31 == 1).unwrap_or_else(|| { let at = ids.len().min(30); ids.splice(at..at, p.ids()); at });
     let all = vec![(at, p.clone())];
@@ -418,7 +481,7 @@ fn tune(a: &Args) -> Result<(), String> {
         match what { "bar" => e.opt().bar = x, "memory" => e.set_memory(x), "swaps" => e.opt().swaps = x as usize, "guess" => e.opt().guess = x as usize, "copy" => e.opt().copy = x as usize, _ => return Err(format!("--set {what}: unknown setting")) }
         let (mut line, mut all, start) = (String::new(), 0.0, e.stats());
         for (i, c) in CHATS.iter().enumerate() {
-            let ids = if tk.family == tok::Family::Qwen { prompt::qwen_chat(&tk, None, "low", c, None)?.0 } else {
+            let ids = if tk.family == tok::Family::Muse { muse_chat(&tk, None, "low", c, None)?.ids } else if tk.family == tok::Family::Qwen { prompt::qwen_chat(&tk, None, "low", c, None)?.0 } else {
                 let mut ids = vec![tok::BOS, tok::SETTINGS];
                 ids.extend(tk.encode("{\"reasoning_effort\": \"low\"}"));
                 ids.extend([tok::SETTINGS_END, tok::INST]);
@@ -443,49 +506,72 @@ fn tune(a: &Args) -> Result<(), String> {
     experts_whole(&mut *e)
 }
 
-/// Discover the HTTPS hostname assigned to this node by Tailscale.
-fn tailscale_host() -> Result<String, String> {
-    let output = std::process::Command::new("tailscale").args(["status", "--json"]).output()
-        .map_err(|e| format!("cannot run tailscale status: {e}"))?;
-    if !output.status.success() { return Err("tailscale status failed".into()); }
-    let status = json::J::parse(&String::from_utf8_lossy(&output.stdout))?;
-    if status.get("BackendState").and_then(json::J::str) != Some("Running") {
-        return Err("Tailscale is not connected".into());
-    }
-    let host = status.get("Self").and_then(|n| n.get("DNSName")).and_then(json::J::str)
-        .unwrap_or("").trim_end_matches('.');
-    if host.is_empty() { return Err("Tailscale has no MagicDNS hostname".into()); }
-    Ok(host.to_owned())
-}
-
 /// What the server calls the model: its file's name without the part number.
 fn served_name(a: &Args) -> Result<String, String> {
     let m = model_dir(a)?;
     let file = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut names: Vec<String> = if m.is_dir() { std::fs::read_dir(&m).map_err(|e| format!("{}: {e}", m.display()))?.filter_map(|e| e.ok()).map(|e| file(&e.path())).filter(|n| n.ends_with(".gguf") && !n.starts_with("mmproj") && !n.starts_with("mtp")).collect() } else { vec![file(&m)] };
+    let mut names: Vec<String> = if m.is_dir() { std::fs::read_dir(&m).map_err(|e| format!("{}: {e}", m.display()))?.filter_map(|e| e.ok()).map(|e| file(&e.path())).filter(|n| n.ends_with(".gguf") && !n.starts_with("mmproj") && !n.starts_with("mtp") && !n.starts_with("dflash")).collect() } else { vec![file(&m)] };
     names.sort();
     let n = names.first().map_or("model", |n| n.trim_end_matches(".gguf"));
     Ok(n.split_once("-00001-of-").map_or(n, |x| x.0).to_string())
 }
 
+fn tailscale_name(status: &str) -> Result<String, String> {
+    let status = json::J::parse(status)?;
+    if status.get("BackendState").and_then(json::J::str) != Some("Running") {
+        return Err("Tailscale is not connected".into());
+    }
+    let name = status.get("Self").and_then(|n| n.get("DNSName")).and_then(json::J::str)
+        .unwrap_or("").trim_end_matches('.');
+    if name.is_empty() || name.split('.').any(|label| label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+        return Err("Tailscale has no valid MagicDNS name".into());
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+fn tailscale_host(mode: Option<&str>) -> Result<Option<String>, String> {
+    match mode {
+        None | Some("off") => return Ok(None),
+        Some("on") => {}
+        _ => return Err("--tailscale expects on or off".into()),
+    }
+    let output = std::process::Command::new("tailscale").args(["status", "--json"]).output()
+        .map_err(|e| format!("cannot run tailscale status: {e}"))?;
+    if !output.status.success() { return Err("tailscale status failed".into()); }
+    tailscale_name(&String::from_utf8_lossy(&output.stdout)).map(Some)
+}
+
+#[test]
+fn tailscale_discovery() {
+    assert_eq!(tailscale_host(None).unwrap(), None);
+    assert_eq!(tailscale_host(Some("off")).unwrap(), None);
+    assert!(tailscale_host(Some("yes")).is_err());
+    let ok = r#"{"BackendState":"Running","Self":{"DNSName":"Node.Example."}}"#;
+    assert_eq!(tailscale_name(ok).unwrap(), "node.example");
+    for bad in ["", ".", "https://node.example", "a,b", "node:443"] {
+        assert!(tailscale_name(&ok.replace("Node.Example.", bad)).is_err());
+    }
+    assert!(tailscale_name(&ok.replace("Running", "Stopped")).is_err());
+    assert!(tailscale_name(r#"{"BackendState":"Running"}"#).is_err());
+}
+
 fn serve(a: &Args) -> Result<(), String> {
     let ports: Vec<u16> = a.str("port").unwrap_or("8083,8082").split(',').map(|p| p.trim().parse().map_err(|_| format!("--port: '{p}' is not a port"))).collect::<Result<_, _>>()?;
-    let discovered = match a.str("tailscale").unwrap_or("off") {
-        "on" => Some(tailscale_host()?),
-        "off" => None,
-        _ => return Err("--tailscale expects on or off".into()),
-    };
-    let allowed_host = a.str("allow-host").or(discovered.as_deref());
-    // what the folder says until the model's own tokenizer is read
     let hosts = a.str("hosts").unwrap_or("").split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
-    let s = server::Server::open(&ports, model_dir(a)?.to_string_lossy().to_lowercase().contains("qwen"), served_name(a)?, hosts, allowed_host)?;
-    if let Some(host) = discovered.as_deref() { println!("Tailscale HTTPS: https://{host}/v1 (via Tailscale Serve)"); }
+    let discovered = tailscale_host(a.str("tailscale"))?;
+    let https_host = a.str("allow-host").or(discovered.as_deref());
+    let bind = a.str("bind").unwrap_or("127.0.0.1");
+    let s = server::Server::open(&ports, { model_dir(a)?; family_guess(a) }, served_name(a)?, hosts, https_host.map(str::to_owned), bind)?;
+    if a.str("allow-host").is_none() {
+        if let Some(host) = discovered { println!("Tailscale HTTPS: https://{host}/v1 (via Tailscale Serve)"); }
+    }
     // Without the engine nothing can be answered: if one of its threads fails, the whole program ends and says why.
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { old(i); if !std::thread::current().name().is_some_and(|n| n.starts_with("http")) { std::process::exit(3); } }));
     let (e, tk) = load(a)?;
-    println!("listening on http://127.0.0.1:{}/v1", ports[0]);
-    let eyes = eyes_file(a).filter(|f| match picture::usable(f, if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo }) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
+    let address = std::net::SocketAddr::new(bind.parse().unwrap(), ports[0]);
+    println!("listening on http://{address}/v1");
+    let eyes = eyes_file(a).filter(|f| match picture::usable(f, picture::Kind::for_model(tk.family)) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
     s.run(e, tk, eyes);
     Ok(())
 }
@@ -499,7 +585,7 @@ fn main() {
         Some("prompt") => {
             let tk = tok::Tokenizer::load(&gguf::Gguf::open(&model_dir(&a)?)?)?;
             for f in &a.pos[1..] {
-                let r = std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| json::J::parse(&t)).and_then(|b| prompt::build(&b, &tk, &prompt::Memory::default(), Some(&|u: &str| picture::from_url(if tk.family == tok::Family::Qwen { picture::Kind::Qwen } else { picture::Kind::Nemo }, u)))).map_err(|e| format!("{f}: {e}"))?;
+                let r = std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| json::J::parse(&t)).and_then(|b| prompt::build(&b, &tk, &prompt::Memory::default(), Some(&|u: &str| picture::from_url(picture::Kind::for_model(tk.family), u)))).map_err(|e| format!("{f}: {e}"))?;
                 let text: Vec<u8> = r.ids.iter().flat_map(|&i| tk.bytes(i).to_vec()).collect();
                 println!("{}", json::q(&String::from_utf8_lossy(&text)));
             }
@@ -512,11 +598,15 @@ fn main() {
         Some("same") => same(&a),
         Some("tune") => tune(&a),
         Some("profile") => load(&a).map(|(mut e, _)| e.profile()),
-        Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); qwen4::engine::attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1) }
+        Some("replay") => { hip::init(gpu_wanted(&a)?)?; muse::replay::run(a.pos.get(1).ok_or("replay needs a file")?, a.str("out")) }
+        Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); qwen4::engine::attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1, a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?) }
+        Some("kv-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::kv_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37)) }
         Some("tiles-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::tiles_test() }
         Some("low-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::low_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(200)) }
+        Some("beside-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::beside_test() }
         Some("choose-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::choose_test() }
         Some("kq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::kq_test() }
+        Some("nv-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::nv_test() }
         Some("gdn-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::gdn_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37)) }
         Some("tokens") => {
             let tk = tok::Tokenizer::load(&gguf::Gguf::open(&model_dir(&a)?)?)?;

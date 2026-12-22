@@ -1,0 +1,112 @@
+# Using Pyroclast
+
+[← Start page](../README.md)
+
+[Programs](#programs-that-can-use-it) · [opencode](#opencode) · [Start options](#start-options) · [API](#api)
+
+## Programs that can use it
+
+<table>
+<tr><td nowrap><b>opencode</b></td><td>Tested with NemoChonk, including tools and pictures, and briefly with both Qwen4 files. Not tried with Muse Glimmer yet</td></tr>
+<tr><td nowrap><b>Other OpenAI-compatible apps</b></td><td>Should work with the address <code>http://127.0.0.1:8083/v1</code> and any API key</td></tr>
+<tr><td><b>Apps that need <code>/v1/completions</code>, <code>/v1/responses</code> or embeddings</b></td><td>No: only chat completions are offered</td></tr>
+</table>
+
+## opencode
+
+Add this to `opencode.json` (tested with opencode 2.5.1), then pick the model that is running under
+**Pyroclast (local)** in the model list:
+
+```json
+{
+  "providers": {
+    "pyroclast": {
+      "name": "Pyroclast (local)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8083/v1", "timeout": false },
+      "models": {
+        "nemochonk-nano-95b": {
+          "modelID": "NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE",
+          "name": "NemoChonk Nano 95B",
+          "settings": { "reasoningEffort": "low" },
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 524288, "input": 458752, "output": 65536 }
+        },
+        "qwen4-35b": {
+          "modelID": "Qwen4-35B-A3B-UD-Q8_K_XL",
+          "name": "Qwen4 35B-A3B, 8-bit",
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 524288, "input": 458752, "output": 65536 }
+        },
+        "muse-glimmer-30b": {
+          "modelID": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+          "name": "Muse Glimmer 1.5 30B",
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 81920, "input": 65536, "output": 16384 }
+        },
+        "qwen4-35b-4bit": {
+          "modelID": "Qwen4-35B-A3B-UD-Q4_K_XL",
+          "name": "Qwen4 35B-A3B, 4-bit",
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 524288, "input": 458752, "output": 65536 }
+        }
+      }
+    }
+  }
+}
+```
+
+The `context` of Muse Glimmer depends on what else uses the graphics card. Pyroclast prints the real number when it starts; lower the values here if it is smaller.
+
+## Start options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--ctx` | 524288 | longest chat, in tokens. Muse: at most what fits on the card |
+| `--reserve` | 4 or more; Muse 3 or more; less on cards under 20 GB | GiB of graphics memory left for Windows and other programs |
+| `--gpu` | the largest supported card | which graphics card to use, by number |
+| `--prefill-cpu-cost` | 1 | how expensive the processor's part of reading a prompt is taken to be. Higher: the graphics card fetches more of the missing experts instead. On a Ryzen 9 9950X3D the default is the fastest; limited to 8 cores with AVX2, higher values help from about 4K tokens on and slow shorter prompts down. Not for Muse |
+| `--prefill-cpu-cost-1k` | off | the same per 1,024 new tokens, at most `--prefill-cpu-cost`: with 64 and 4 it is 4 up to 1K tokens, 16 at 4K and 64 from 16K on |
+| `--threads` | the processor's cores, at most 16 | processor threads for the experts |
+| `--simd` | the best there is | `avx2` or `avx512`: instructions for the experts on the processor |
+| `--card` | all there is | use no more graphics memory than a card with this many GiB has |
+| `--park` | 8 | GiB of RAM for keeping other chats ready (0 = off) |
+| `--ram` | what is free | GiB of RAM Pyroclast may use. If the experts do not fit, some are kept in graphics memory only |
+| `--port` | 8083,8082 | ports to listen on |
+| `--bind` | 127.0.0.1 | address to listen on. `0.0.0.0` opens Pyroclast to your network: **every device there can use it, without password or encryption** |
+| `--tailscale` | off | `on`: learn this PC's name from Tailscale at the start, so that `tailscale serve --bg 8083`, which you run yourself, can pass requests on. Everyone your tailnet lets in can then use the model |
+| `--hosts` | none | names under which a proxy on this PC, such as llama-swap, is reached, separated by commas. Not needed for `localhost` and plain addresses, except if a web page served by the proxy is to use Pyroclast |
+| `--kv` | f16 | Qwen4 only. `int8` keeps the context's keys and values in 8 bits instead of 16, `nvfp4` or `q4_0` in 4, so that 1.7 or 2.6 times as many tokens fit on the card. **Not exact:** [answers can differ](MODELS.md#qwen4-files-with-nvfp4-experts) from those without it |
+| `--model` | nemochonk | `nemochonk`, `qwen4` (8-bit), `qwen4-4bit`, `muse`, or a model folder or file |
+| `--draft` | found by itself | draft head: a folder for NemoChonk, a file for Qwen4 and Muse, or `off` |
+| `--eyes` | found by itself | picture reader file, or `off` |
+
+`pyroclast.exe` without arguments lists all commands, such as `chat` for a single question without a server.
+
+## API
+
+`POST /v1/chat/completions`, streaming or not. Also `/v1/models`, `/health`, `/stats`, `/status` (busy or not, sizes of the last request), `/metrics` (counters
+for Prometheus, named as in llama.cpp) and `/props`. While the model loads, `/health` answers with
+code 503 and `"status":"loading"`; chat requests wait until it is ready.
+
+| Setting | Notes |
+| --- | --- |
+| `temperature`, `top_p`, `min_p`, `top_k`, `seed` | choosing words |
+| `max_tokens`, `stop` | ending an answer |
+| `reasoning_effort` | `none`, `low`, `high`, `max` |
+| `tools`, `tool_choice` | function calls |
+| `response_format` | `json_object` or `json_schema`. The model does not see the schema, so describe what you want in the prompt. Refused with error 400: `not`, `patternProperties`, `uniqueItems`, `contains`, `multipleOf`, `if`. `oneOf` counts as `anyOf`. |
+| `frequency_penalty`, `presence_penalty` | over the answer so far |
+| `repeat_penalty` with `repeat_last_n` | as in llama.cpp, over the last 64 tokens |
+| `repetition_penalty` | as in vLLM, over everything |
+
+Muse Glimmer also takes `medium` and `xhigh` as `reasoning_effort`; without it, it thinks at `xhigh`, as its own template does. Its makers recommend `temperature` 1.0,
+`top_p` 0.95 and `top_k` 64.
+
+**Pictures** go into user messages or tool results as base64 `data:` URLs; links are not fetched. [What a picture costs](MODELS.md#pictures).
+
+Answers carry OpenAI's `usage` and llama.cpp's `timings`.

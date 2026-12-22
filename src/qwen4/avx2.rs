@@ -2,6 +2,7 @@
 // at a time instead of sixteen, so the results are the same to the last bit: change both together.
 use super::experts::{place, TILE};
 use super::kq::{ext_at, Matrix, Scales};
+use super::nv::UE;
 use crate::cpu::sum16;
 use crate::gguf::{Q5_K, Q6_K};
 use std::arch::x86_64::*;
@@ -181,6 +182,64 @@ pub unsafe fn k_gemm<const TY: u32, const KB: usize>(m: Matrix<TY>, x: &[*const 
                     let (f, l) = if i < 2 { (&s.a[b], &s.la[b]) } else { (&s.b[b], &s.lb[b]) };
                     _mm256_store_ps(pp.add(b * 32 + i * 8), _mm256_fmsub_ps(v[i], _mm256_broadcast_ss(f), _mm256_broadcast_ss(l)));
                 }
+            }
+            meet(&piece, x, c * 32, &mut a);
+        }
+        for (t, yt) in y.iter().enumerate() { for r in 0..NR { *yt.add(q + r) = sum16(a[t][r]); } }
+    }
+}
+
+// ---------------------------------------------------------------- NVFP4, see nv.rs
+/// 32 weights as four vectors of f32, each times its scale: exact.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn n_block(m: *const u8, sc: *const u8, k: usize) -> [__m256; 4] {
+    let v = _mm_loadu_si128(m.add(k * 16) as _);
+    let f = _mm_set1_epi8(15);
+    let val = _mm_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
+    let (lo, hi) = (_mm_shuffle_epi8(val, _mm_and_si128(v, f)), _mm_shuffle_epi8(val, _mm_and_si128(_mm_srli_epi16::<4>(v), f)));
+    let s = |i: usize| _mm256_broadcast_ss(UE.get_unchecked(*sc.add(k * 2 + i) as usize & 127));
+    let w = |c: __m128i, s: __m256| _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(c)), s);
+    [w(lo, s(0)), w(_mm_unpackhi_epi64(lo, lo), s(0)), w(hi, s(1)), w(_mm_unpackhi_epi64(hi, hi), s(1))]
+}
+/// 32 rows from row `q` on of a matrix of `n` weights, times x.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn n_rows32<const KB: usize>(m: *const u8, n: usize, q: usize, x: *const f32, out: &mut [f32; 32]) {
+    let mut a = [[_mm256_setzero_ps(); 2]; 32];
+    let sc = m.add(n / 2);
+    for c in (0..KB).step_by(2) {
+        let at = place(q, c, KB);
+        if c + 2 < KB { for l in 0..16 { _mm_prefetch::<_MM_HINT_T0>(m.add((at + TILE * 2) * 16 + l * 64) as _); } }
+        let xp = x.add(c * 32);
+        let x = |i: usize| _mm256_loadu_ps(xp.add(i * 8));
+        for r in 0..32 {
+            let u = n_block(m, sc, at + r * 2);
+            let w = n_block(m, sc, at + r * 2 + 1);
+            for h in 0..2 {
+                let d = _mm256_fmadd_ps(u[2 + h], x(2 + h), _mm256_mul_ps(u[h], x(h)));
+                let e = _mm256_fmadd_ps(w[2 + h], x(6 + h), _mm256_mul_ps(w[h], x(4 + h)));
+                a[r][h] = _mm256_add_ps(a[r][h], _mm256_add_ps(d, e));
+            }
+        }
+    }
+    for r in 0..32 { out[r] = sum16(a[r]); }
+}
+/// Y[t][r] = W[r] . X[t] for up to 32 tokens: a piece of NR rows x 64 columns is decoded once into L1 and meets all of them.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn n_gemm<const KB: usize>(m: *const u8, n: usize, x: &[*const f32], rows: usize, y: &[*mut f32]) {
+    let mut piece = Piece([0.0; NR * 64]);
+    let sc = m.add(n / 2);
+    for q in (0..rows).step_by(NR) {
+        let mut a: Sums = [[[_mm256_setzero_ps(); 2]; NR]; 32];
+        for c in (0..KB).step_by(2) {
+            let at = place(q, c, KB);
+            if c + 2 < KB { for l in 0..NR / 2 { _mm_prefetch::<_MM_HINT_T0>(m.add((at + TILE * 2) * 16 + l * 64) as _); } }
+            let pp = piece.0.as_mut_ptr();
+            for b in 0..NR * 2 {
+                let v = n_block(m, sc, at + b);
+                for i in 0..4 { _mm256_store_ps(pp.add(b * 32 + i * 8), v[i]); }
             }
             meet(&piece, x, c * 32, &mut a);
         }

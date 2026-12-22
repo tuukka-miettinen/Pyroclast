@@ -1,0 +1,12 @@
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 1.00
+  page-locked 19.6 GiB of RAM in 3.4 s
+  weights loaded after 9.9 s (2.78 GiB in VRAM)
+  7.6 GiB of RAM is free, 3.2 of it for experts
+  experts read in 7.3 s: 8551 straight into VRAM (14.09 GiB), 1945 into RAM (3.21 GiB)
+  --kv int8: keys and values of the context in 8 bits, which is not exact: answers can differ from those with f16
+  ready after 17.7 s: 10240 of 10240 experts in VRAM, context up to 344064, prompts in chunks of 8192, 68 us per expert over PCIe
+---
+prompt 5000, temperature 0: control 200/200 identical, guessed 200/200 identical (71 passes, 129 guesses right, 254 against 125 tok/s)
+prompt 5000, temperature 0.7: control 200/200 identical, guessed 200/200 identical (77 passes, 123 guesses right, 235 against 125 tok/s)
+prompt 5000, temperature 1: control 200/200 identical, guessed 200/200 identical (102 passes, 98 guesses right, 184 against 126 tok/s)
+exit code 0

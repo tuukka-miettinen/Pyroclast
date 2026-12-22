@@ -15,8 +15,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Name and kind of the model; programs that look for the engine know them.
 fn model(sh: &Shared) -> (&str, &'static str) {
-    (&sh.name, if sh.qwen.load(SeqCst) { "qwen4" } else { "nemochonk" })
+    (&sh.name, KINDS[sh.kind.load(SeqCst)].1)
 }
+const KINDS: [(Family, &str); 3] = [(Family::Tekken, "nemochonk"), (Family::Qwen, "qwen4"), (Family::Muse, "muse")];
+fn kind(f: Family) -> usize { KINDS.iter().position(|k| k.0 == f).unwrap() }
 const MAX_BODY: usize = 256 << 20;
 const MAX_CONNECTIONS: usize = 64;
 
@@ -28,16 +30,24 @@ pub struct Shared {
     active: AtomicUsize,
     decoding: AtomicUsize,
     tokens: AtomicU64,
+    pp_tokens: AtomicU64,
+    pp_us: AtomicU64,
+    tg_tokens: AtomicU64,
+    tg_us: AtomicU64,
+    cached: AtomicU64,
+    last_prompt: AtomicU64,
+    last_gen: AtomicU64,
     last: Mutex<String>,
     connections: AtomicUsize,
     serial: AtomicU64,
     memory: Mutex<prompt::Memory>,
     sees: AtomicBool, // there is a picture reader
-    qwen: AtomicBool,
+    kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
     name: String,
     album: Album,
     words: OnceLock<Arc<Words>>,
+    https_host: Option<String>, // automatically discovered Tailscale Serve name
     hosts: Vec<String>, // names besides this PC's own that requests may carry
 }
 struct Job { begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
@@ -66,19 +76,20 @@ pub struct Server { shared: Arc<Shared>, jobs: Receiver<Job> }
 
 impl Server {
     /// Takes the ports. Requests that come in while the model is loading wait for it.
-    pub fn open(ports: &[u16], qwen: bool, name: String, hosts: Vec<String>, allowed_host: Option<&str>) -> Result<Server, String> {
-        let allowed_host = allowed_host.map(Arc::<str>::from);
-        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), qwen: AtomicBool::new(qwen), name, album: Album::default(), words: OnceLock::new(), hosts });
+    pub fn open(ports: &[u16], family: Family, name: String, hosts: Vec<String>, https_host: Option<String>, bind: &str) -> Result<Server, String> {
+        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), pp_tokens: AtomicU64::new(0), pp_us: AtomicU64::new(0), tg_tokens: AtomicU64::new(0), tg_us: AtomicU64::new(0), cached: AtomicU64::new(0), last_prompt: AtomicU64::new(0), last_gen: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind(family)), name, album: Album::default(), words: OnceLock::new(), hosts, https_host });
         let (tx, jobs) = channel();
-        // Only loopback listeners: a trusted reverse proxy can forward requests.
-        let open = ports.iter().map(|&p| TcpListener::bind(("127.0.0.1", p)).map_err(|e| format!("port {p}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+        // By default this PC only: nothing is reachable from the network. --bind lifts that, and there is no password.
+        let ip: std::net::IpAddr = bind.parse().map_err(|e| format!("bind {bind}: {e}"))?;
+        if !ip.is_loopback() { eprintln!("  warning: --bind {ip}: every device that reaches this address can use the model and read its answers; there is no password and no encryption"); }
+        let open = ports.iter().map(|&p| TcpListener::bind((ip, p)).map_err(|e| format!("port {p}: {e}"))).collect::<Result<Vec<_>, _>>()?;
         for l in open {
-            let (shared, tx, allowed_host) = (shared.clone(), tx.clone(), allowed_host.clone());
+            let (shared, tx) = (shared.clone(), tx.clone());
             std::thread::Builder::new().name("http accept".into()).spawn(move || for s in l.incoming() {
                 let Ok(s) = s else { std::thread::sleep(Duration::from_millis(50)); continue };
-                let (shared, tx, allowed_host) = (shared.clone(), tx.clone(), allowed_host.clone());
+                let (shared, tx) = (shared.clone(), tx.clone());
                 if shared.connections.load(SeqCst) >= MAX_CONNECTIONS { continue; } // dropping it closes it
-                let _ = std::thread::Builder::new().name("http".into()).spawn(move || { let _n = Count::new(&shared.connections); let _ = serve(s, &shared, &tx, allowed_host.as_deref()); });
+                let _ = std::thread::Builder::new().name("http".into()).spawn(move || { let _n = Count::new(&shared.connections); let _ = serve(s, &shared, &tx); });
             }).map_err(|e| e.to_string())?;
         }
         Ok(Server { shared, jobs })
@@ -87,7 +98,7 @@ impl Server {
     /// Answers requests until the program is stopped.
     pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>) {
         self.shared.sees.store(eyes.is_some(), SeqCst);
-        self.shared.qwen.store(tk.family == Family::Qwen, SeqCst);
+        self.shared.kind.store(kind(tk.family), SeqCst);
         let tk = Arc::new(tk);
         self.shared.vram_experts.store(e.vram_experts(), SeqCst);
         self.shared.all_experts.store(e.all_experts(), SeqCst);
@@ -100,11 +111,17 @@ impl Server {
             let seen = job.pictures.len();
             e.set_pictures(std::mem::take(&mut job.pictures));
             e.split_at(job.base);
+            // NemoChonk without thoughts: the empty thought that starts this answer is not part of the chat afterwards
+            e.passing(if tk.family == Family::Tekken && job.ids.ends_with(&[tk.c.think, tk.c.think_end]) { 2 } else { 0 });
             let swapped = e.switch_to(&job.ids);
             let (cached, _) = e.prepare(&job.ids);
             let read_ms = t.elapsed().as_secs_f64() * 1000.0;
             if job.cancel.load(SeqCst) { println!("{} request cancelled while reading ({} tokens)", clock(), job.ids.len()); continue; }
-            let mut a = if tk.family == Family::Qwen { Answer::qwen(&job.start, job.stops, job.one_call, job.tools, job.schemas, job.ids.last() == Some(&tk.c.think)) } else { Answer::new(&job.start, job.stops, job.one_call, job.tools) };
+            let mut a = match tk.family {
+                Family::Qwen => Answer::qwen(&job.start, job.stops, job.one_call, job.tools, job.schemas, job.ids.last() == Some(&tk.c.think)),
+                Family::Muse => Answer::muse(&job.start, job.stops, job.one_call, job.tools, job.schemas, crate::muse::chat::within(&job.ids)),
+                Family::Tekken => Answer::new(&job.start, job.stops, job.one_call, job.tools),
+            };
             let (mut n, mut over, mut first) = (0usize, false, Instant::now());
             let before = e.stats();
             let mut out = vec![];
@@ -128,10 +145,17 @@ impl Server {
             let s = e.stats();
             let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses.saturating_sub(before.guesses) as usize, accepted: s.right.saturating_sub(before.right) as usize, read_ms, write_ms: first.elapsed().as_secs_f64() * 1000.0 };
             *self.shared.last.lock().unwrap() = r.timings();
+            self.shared.pp_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
+            self.shared.pp_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
+            self.shared.tg_tokens.fetch_add(r.written as u64, Relaxed); // together with their time, or a rate made of both would jump
+            self.shared.tg_us.fetch_add((r.write_ms * 1000.0) as u64, Relaxed);
+            self.shared.cached.fetch_add(r.cached as u64, Relaxed);
+            self.shared.last_prompt.store((r.prompt - r.cached) as u64, Relaxed);
+            self.shared.last_gen.store(r.written as u64, Relaxed);
             self.shared.vram_experts.store(e.vram_experts(), SeqCst);
-            println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass, {:.0}% of experts in VRAM{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
+            println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
                 if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes - before.passes).max(1) as f64,
-                100.0 * (1.0 - (s.cold - before.cold) as f64 / (s.lookups - before.lookups).max(1) as f64),
+                if e.all_experts() == 0 { String::new() } else { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - (s.cold - before.cold) as f64 / (s.lookups - before.lookups).max(1) as f64)) },
                 if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | JSON, {} tokens redrawn", r.redrawn)), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
             let _ = job.to.send(Event::Done(r));
         }
@@ -189,16 +213,16 @@ fn bare(s: &str) -> String {
 /// a name that is its own and was pointed at 127.0.0.1 afterwards (DNS rebinding): only the Host header gives that away, and every
 /// connection comes from this PC. So names have to be known. An address is no such name, so it may stand in Host: a proxy on this PC,
 /// such as llama-swap, passes on what its client called. `hosts`: names the user trusts (--hosts), for both headers.
-fn welcome(host: &str, origin: Option<&str>, hosts: &[String], proxy: Option<&str>) -> Result<(), String> {
+fn welcome(host: &str, origin: Option<&str>, hosts: &[String], https_host: Option<&str>) -> Result<(), String> {
     let known = |h: &str| matches!(h, "127.0.0.1" | "localhost" | "[::1]") || hosts.iter().any(|x| x == h);
     let address = |h: &str| h.parse::<std::net::Ipv4Addr>().is_ok() || h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok());
     let h = bare(host);
-    // Tailscale Serve and --allow-host accept only the matching HTTPS origin.
-    // Keep --hosts as the separate list of general-purpose trusted proxies.
-    let https = proxy.filter(|name| host.eq_ignore_ascii_case(name) || host.eq_ignore_ascii_case(&format!("{name}:443")));
+    // Tailscale Serve forwards the original host. Only add the matching HTTPS
+    // origin for requests to that name. Explicit --hosts entries keep their scope.
+    let https = https_host.filter(|n| host.eq_ignore_ascii_case(n) || host.eq_ignore_ascii_case(&format!("{n}:443")));
     let who = if !known(&h) && !address(&h) && https.is_none() { h } else {
         match origin {
-            Some(o) if !known(&bare(o)) && !https.is_some_and(|name| o.eq_ignore_ascii_case(&format!("https://{name}"))) => bare(o),
+            Some(o) if !known(&bare(o)) && !https.is_some_and(|n| o.eq_ignore_ascii_case(&format!("https://{n}"))) => bare(o),
             _ => return Ok(()),
         }
     };
@@ -223,14 +247,14 @@ fn gone(s: &TcpStream) -> bool {
     back.is_err() || match r { Ok(n) => n == 0, Err(e) => e.kind() != std::io::ErrorKind::WouldBlock }
 }
 
-fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>, allowed_host: Option<&str>) -> std::io::Result<()> {
+fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<()> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(120)))?;
     s.set_write_timeout(Some(Duration::from_secs(60)))?;
     let mut r = BufReader::new(s.try_clone()?);
     loop {
         let rq = match read_request(&mut r)? { Ok(q) => q, Err((code, why)) => return reply(&mut s, None, code, &fail("invalid_request_error", why)) };
-        if let Err(why) = welcome(&rq.host, rq.origin.as_deref(), &sh.hosts, allowed_host) { return reply(&mut s, None, 403, &fail("forbidden", &why)); }
+        if let Err(why) = welcome(&rq.host, rq.origin.as_deref(), &sh.hosts, sh.https_host.as_deref()) { return reply(&mut s, None, 403, &fail("forbidden", &why)); }
         let path = rq.path.strip_prefix("/v1").unwrap_or(&rq.path);
         match (rq.method.as_str(), path) {
             ("OPTIONS", _) => reply(&mut s, Some(&rq), 204, "")?,
@@ -248,6 +272,21 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>, allowed_host: Option
                 let b = format!("{{\"active\":{},\"decoding\":{},\"tokens_total\":{},\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.tokens.load(SeqCst), sh.last.lock().unwrap(), now());
                 reply(&mut s, Some(&rq), 200, &b)?
             }
+            ("GET", "/status") => {
+                // Strata-shaped liveness+activity for watchers like the hub tracker: busy/phase plus the last request sizes.
+                let (act, dec) = (sh.active.load(SeqCst), sh.decoding.load(SeqCst));
+                let phase = if dec > 0 { "decode" } else if act > 0 { "prefill" } else { "idle" };
+                let b = format!("{{\"busy\":{},\"queued\":{},\"phase\":\"{phase}\",\"prompt_tokens\":{},\"generated\":{},\"model\":\"{}\"}}",
+                    act > 0, act.saturating_sub(1), sh.last_prompt.load(SeqCst), sh.last_gen.load(SeqCst), model(sh).0);
+                reply(&mut s, Some(&rq), 200, &b)?
+            }
+            ("GET", "/metrics") => {
+                // Prometheus text under the llama.cpp counter names: the hub tracker turns deltas into pp/tg rates.
+                let (pp_t, pp_us, tg_us, ca, tk, act) = (sh.pp_tokens.load(SeqCst), sh.pp_us.load(SeqCst), sh.tg_us.load(SeqCst), sh.cached.load(SeqCst), sh.tg_tokens.load(SeqCst), sh.active.load(SeqCst));
+                let b = format!("# HELP llamacpp:prompt_tokens_total Prompt tokens processed.\n# TYPE llamacpp:prompt_tokens_total counter\nllamacpp:prompt_tokens_total {pp_t}\n# HELP llamacpp:prompt_seconds_total Seconds spent processing prompts.\n# TYPE llamacpp:prompt_seconds_total counter\nllamacpp:prompt_seconds_total {:.3}\n# HELP llamacpp:tokens_predicted_total Tokens generated.\n# TYPE llamacpp:tokens_predicted_total counter\nllamacpp:tokens_predicted_total {tk}\n# HELP llamacpp:tokens_predicted_seconds_total Seconds spent generating.\n# TYPE llamacpp:tokens_predicted_seconds_total counter\nllamacpp:tokens_predicted_seconds_total {:.3}\n# HELP llamacpp:prompt_tokens_cached_total Prompt tokens served from cache.\n# TYPE llamacpp:prompt_tokens_cached_total counter\nllamacpp:prompt_tokens_cached_total {ca}\n# HELP llamacpp:requests_processing Requests in flight.\n# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing {act}\n", pp_us as f64 / 1e6, tg_us as f64 / 1e6);
+                let keep = rq.keep;
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{b}", b.len(), if keep { "keep-alive" } else { "close" }).as_bytes())?
+            }
             ("GET", "/models") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
                 reply(&mut s, Some(&rq), 200, &format!("{{\"object\":\"list\",\"data\":[{{\"id\":\"{}\",\"object\":\"model\",\"created\":0,\"owned_by\":\"pyroclast\",\"context_length\":{ctx}}}]}}", model(sh).0))?
@@ -257,7 +296,7 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>, allowed_host: Option
                 reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":1,\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.sees.load(SeqCst)))?
             }
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs)? { true => {} false => return Ok(()) },
-            (_, "/health" | "/stats" | "/models" | "/props" | "/chat/completions") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
+            (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/props" | "/chat/completions") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
             _ => reply(&mut s, Some(&rq), 404, &fail("not_found", "not found"))?,
         }
         if !rq.keep { return Ok(()); }
@@ -296,16 +335,23 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let fresh = now().to_bits() ^ 0x5DEE_CE66_D1CE_4E5B;
     // what the makers of the model recommend
-    let (temp, min_p, top_k) = if tk.family == Family::Qwen { (1.0, 0.0, 20.0) } else { (0.7, 0.005, 0.0) };
+    let (temp, min_p, top_k) = match tk.family { Family::Qwen => (1.0, 0.0, 20.0), Family::Muse => (1.0, 0.0, 64.0), Family::Tekken => (0.7, 0.005, 0.0) };
     let sp = Sampling {
         temp: number(b, "temperature", temp, 0.0, 10.0).map_err(bad)? as f32, top_p: number(b, "top_p", 0.95, 0.0, 1.0).map_err(bad)?.max(1e-6) as f32,
         min_p: number(b, "min_p", min_p, 0.0, 1.0).map_err(bad)? as f32, top_k: number(b, "top_k", top_k, -1.0, 1e9).map_err(bad)?.max(0.0) as i32,
         seed: b.get("seed").and_then(|s| s.num()).map_or(fresh, |s| s as i64 as u64), penalty,
     };
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
-    let look = |url: &str| sh.album.get(if tk.family == Family::Qwen { Kind::Qwen } else { Kind::Nemo }, url);
+    let look = |url: &str| sh.album.get(Kind::for_model(tk.family), url);
     let p = prompt::build(b, tk, &sh.memory.lock().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
     let rules = match form {
+        form if tk.family == Family::Muse && (form.is_some() && p.start == prompt::Start::Text || p.start == prompt::Start::ToolName) => {
+            let within = crate::muse::chat::within(&p.ids);
+            if within && b.get("messages").and_then(|m| m.arr().last()).is_some_and(|m| m.get("role").and_then(|r| r.str()) == Some("assistant")) { return Err(bad("response_format cannot be combined with an answer that is already begun".into())); }
+            let words = sh.words.get_or_init(|| Arc::new(Words::new(tk.clone()))).clone();
+            let form = form.filter(|_| p.start == prompt::Start::Text);
+            Some(Rules::muse(form.as_ref().map(|s| s.as_ref()), words, &p.tools, within).map_err(|e| bad(format!("response_format: {e}")))?)
+        }
         // an answer that has to be a tool call is no JSON answer
         Some(schema) if p.start == prompt::Start::Text => {
             if b.get("messages").and_then(|m| m.arr().last()).is_some_and(|m| m.get("role").and_then(|r| r.str()) == Some("assistant")) { return Err(bad("response_format cannot be combined with an answer that is already begun".into())); }
@@ -429,6 +475,7 @@ mod tests {
         assert!(!ok("node.example:8080", None));
         assert!(!ok("node.example", Some("https://unrelated.example")));
         assert!(!ok("localhost", Some("https://node.example")));
+        assert!(!ok("node.example.other", None));
     }
 
     #[test]

@@ -105,7 +105,7 @@ pub fn role(m: &J) -> &str {
 }
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
-    if tk.family == tok::Family::Qwen { return crate::qwen4::chat::build(body, tk, memory, look); }
+    match tk.family { tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), _ => {} }
     let mut base = 0;
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
@@ -244,20 +244,48 @@ enum Mode { Text, Think, Name, Id, Args, /// a tool call of Qwen4, from tag to t
     Tags }
 
 /// Takes the model's tokens one by one and cuts them into pieces.
-pub struct Answer { mode: Mode, bytes: Vec<u8>, held: String, name: String, args: String, stops: Vec<String>, one_call: bool, tools: Vec<String>, pub calls: usize, /// for Qwen4's answers: what the tools take
-    qwen: Option<Vec<(String, J)>>, /// nothing but white space since the thoughts or the last call
+pub struct Answer { mode: Mode, bytes: Vec<u8>, held: String, name: String, args: String, stops: Vec<String>, one_call: bool, tools: Vec<String>, pub calls: usize, /// for Qwen4's and Muse's answers: what the tools take
+    qwen: Option<Vec<(String, J)>>, /// Muse: whether thoughts and text have been handed out
+    muse: Option<(bool, bool)>, /// nothing but white space since the thoughts or the last call
     fresh: bool, /// the model ended the answer itself
     pub ended: bool }
 
 impl Answer {
     pub fn new(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>) -> Answer {
         let (mode, name) = match start { Start::Text => (Mode::Text, String::new()), Start::ToolName => (Mode::Name, String::new()), Start::ToolArgs(n) => (Mode::Args, n.clone()) };
-        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, qwen: None, fresh: false, ended: false }
+        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, qwen: None, muse: None, fresh: false, ended: false }
     }
     /// An answer of Qwen4. `think`: it begins in the middle of a thought.
     pub fn qwen(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, think: bool) -> Answer {
         let mode = if think { Mode::Think } else if *start == Start::Text { Mode::Text } else { Mode::Tags };
         Answer { mode, args: crate::qwen4::chat::begin(start), name: String::new(), qwen: Some(schemas), fresh: true, ..Answer::new(&Start::Text, stops, one_call, tools) }
+    }
+    /// An answer of Muse Glimmer. `within`: it begins within a message, not with who it is for.
+    pub fn muse(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, within: bool) -> Answer {
+        let (mode, name, args) = match start { Start::ToolArgs(n) => (Mode::Tags, n.clone(), crate::muse::chat::begin(n)), _ if within => (Mode::Text, String::new(), String::new()), _ => (Mode::Name, "assistant".into(), String::new()) };
+        Answer { mode, name, args, qwen: Some(schemas), muse: Some((false, false)), ..Answer::new(&Start::Text, stops, one_call, tools) }
+    }
+    /// A control token of Muse.
+    fn turn(&mut self, id: u32, out: &mut Vec<Piece>) -> bool {
+        use tok::muse::*;
+        match id {
+            END_OF_TURN | END_OF_TEXT | BEGIN => { self.end_call(out, true); self.ended = id == END_OF_TURN; return false; }
+            END_OF_MESSAGE => { self.end_call(out, true); self.mode = Mode::Id; }
+            START => { self.end_call(out, true); self.name.clear(); self.mode = Mode::Name; }
+            MESSAGE if self.mode == Mode::Name => {
+                let head = std::mem::take(&mut self.name);
+                let told = self.muse.unwrap_or_default();
+                // several thoughts, or several messages to the user, become one
+                self.mode = match crate::muse::chat::recipient(&head) {
+                    None => return false,
+                    Some("self") => { if told.0 { out.push(Piece::Think("\n\n".into())); } Mode::Think }
+                    Some("user" | "commentary") => { if told.1 { out.push(Piece::Text("\n\n".into())); } Mode::Text }
+                    Some(tool) => { if self.one_call && self.calls > 0 { return false; } self.name = tool.into(); Mode::Tags }
+                };
+            }
+            _ => {}
+        }
+        true
     }
     /// Returns false when the answer is over.
     pub fn token(&mut self, id: u32, raw: &[u8], special: bool, out: &mut Vec<Piece>) -> bool {
@@ -270,6 +298,7 @@ impl Answer {
             return self.add(&s, out);
         }
         if !self.rest(out) { return false; }
+        if self.muse.is_some() { return self.turn(id, out); }
         if self.qwen.is_some() {
             use tok::qwen::*;
             match id {
@@ -303,6 +332,7 @@ impl Answer {
     }
     fn add(&mut self, s: &str, out: &mut Vec<Piece>) -> bool {
         if s.is_empty() { return true; }
+        if let Some(m) = &mut self.muse { match self.mode { Mode::Think => m.0 = true, Mode::Text => m.1 = true, _ => {} } }
         match self.mode {
             Mode::Think => out.push(Piece::Think(s.into())),
             Mode::Name => self.name.push_str(s),
@@ -337,10 +367,15 @@ impl Answer {
         if self.mode == Mode::Tags {
             self.mode = Mode::Text;
             let raw = std::mem::take(&mut self.args);
+            if self.muse.is_some() {
+                let to = std::mem::take(&mut self.name);
+                for (name, args) in crate::muse::chat::calls(&raw, &to, self.qwen.as_deref().unwrap_or(&[]), whole) { self.calls += 1; out.push(Piece::Call { name, args }); }
+                return;
+            }
             if let Some((name, args)) = crate::qwen4::chat::call(&raw, self.qwen.as_deref().unwrap_or(&[]), whole) { self.calls += 1; out.push(Piece::Call { name, args }); }
             return;
         }
-        if !matches!(self.mode, Mode::Name | Mode::Id | Mode::Args) { return; }
+        if self.muse.is_some() || !matches!(self.mode, Mode::Name | Mode::Id | Mode::Args) { return; }
         let (name, args) = (std::mem::take(&mut self.name), std::mem::take(&mut self.args));
         let had_args = self.mode == Mode::Args;
         self.mode = Mode::Text;
@@ -409,6 +444,23 @@ mod tests {
         let mut p = vec![];
         a.token(T, b"\n<function=ls>\n</function>\n", false, &mut p); a.token(CALL_END, b"", true, &mut p);
         assert_eq!(p, vec![Piece::Call { name: "ls".into(), args: "{}".into() }]);
+    }
+    #[test] fn muse_answers() {
+        use tok::muse::*;
+        let schemas = vec![("ls".to_string(), J::parse(r#"{"properties": {"n": {"type": "integer"}}}"#).unwrap())];
+        let say = |a: &mut Answer, t: &[(u32, &[u8])]| { let mut p = vec![]; let mut go = true; for &(id, b) in t { go = a.token(id, b, id >= BEGIN, &mut p); if !go { break; } } (p, go) };
+        let mut a = Answer::muse(&Start::Text, vec![], false, vec!["ls".into()], schemas.clone(), false);
+        let call = &b"<atem:function_calls>\n<atem:invoke name=\"ls\">\n<atem:parameter name=\"n\">3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"[..];
+        let (p, go) = say(&mut a, &[(T, b" to"), (T, b"=self"), (MESSAGE, b""), (T, b"hm"), (END_OF_MESSAGE, b""), (START, b""), (T, b"assistant to=commentary"), (MESSAGE, b""), (T, b"Ok."), (END_OF_MESSAGE, b""), (START, b""), (T, b"assistant to=ls"), (MESSAGE, b""), (T, call),
+            (END_OF_MESSAGE, b""), (START, b""), (T, b"assistant to=user"), (MESSAGE, b""), (T, b"Done"), (END_OF_TURN, b"")]);
+        assert!(!go && a.ended);
+        assert_eq!(p, vec![Piece::Think("hm".into()), Piece::Text("Ok.".into()), Piece::Call { name: "ls".into(), args: "{\"n\": 3}".into() }, Piece::Text("\n\n".into()), Piece::Text("Done".into())]);
+        let mut a = Answer::muse(&Start::ToolArgs("ls".into()), vec![], true, vec!["ls".into()], schemas.clone(), true);
+        let (p, go) = say(&mut a, &[(T, b"</atem:invoke>\n</atem:function_calls>"), (END_OF_MESSAGE, b""), (START, b""), (T, b"assistant to=ls"), (MESSAGE, b""), (T, call)]);
+        assert!(!go);
+        assert_eq!(p, vec![Piece::Call { name: "ls".into(), args: "{}".into() }]);
+        let mut a = Answer::muse(&Start::Text, vec![], false, vec![], vec![], true);
+        assert_eq!(say(&mut a, &[(T, b"Hi"), (END_OF_MESSAGE, b""), (START, b""), (T, b"user"), (MESSAGE, b"")]), (vec![Piece::Text("Hi".into())], false));
     }
     #[test] fn split_characters() {
         let mut a = Answer::new(&Start::Text, vec![], false, vec![]);

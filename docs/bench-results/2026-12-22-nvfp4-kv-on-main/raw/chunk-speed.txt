@@ -1,0 +1,15 @@
+== pyroclast bench --draft off --chunk 16384 --pp 65536 --tg 16 --rounds 3
+  ready after 15.3 s: 10240 of 10240 experts in VRAM, context up to 151552, prompts in chunks of 16384, 68 us per expert over PCIe
+round 1: read 65536 tokens in 10.606 s = 6179 tok/s  (waiting 10.22, planning 0.04, CPU 0.16, end 0.09 s)
+round 2: read 65536 tokens in 10.639 s = 6160 tok/s  (waiting 10.26, planning 0.03, CPU 0.16, end 0.09 s)
+round 3: read 65536 tokens in 10.679 s = 6137 tok/s  (waiting 10.29, planning 0.04, CPU 0.17, end 0.09 s)
+== pyroclast bench --draft off --chunk 8192 --pp 65536 --tg 16 --rounds 3
+  ready after 15.3 s: 10240 of 10240 experts in VRAM, context up to 200704, prompts in chunks of 8192, 68 us per expert over PCIe
+round 1: read 65536 tokens in 10.858 s = 6036 tok/s  (waiting 10.62, planning 0.03, CPU 0.00, end 0.10 s)
+round 2: read 65536 tokens in 10.872 s = 6028 tok/s  (waiting 10.63, planning 0.03, CPU 0.00, end 0.10 s)
+round 3: read 65536 tokens in 10.892 s = 6017 tok/s  (waiting 10.65, planning 0.03, CPU 0.00, end 0.10 s)
+== pyroclast bench --draft off --chunk 4096 --pp 65536 --tg 16 --rounds 3
+  ready after 15.4 s: 10240 of 10240 experts in VRAM, context up to 229376, prompts in chunks of 4096, 68 us per expert over PCIe
+round 1: read 65536 tokens in 11.412 s = 5743 tok/s  (waiting 11.13, planning 0.04, CPU 0.00, end 0.12 s)
+round 2: read 65536 tokens in 11.434 s = 5732 tok/s  (waiting 11.15, planning 0.04, CPU 0.00, end 0.12 s)
+round 3: read 65536 tokens in 11.454 s = 5721 tok/s  (waiting 11.17, planning 0.04, CPU 0.00, end 0.12 s)

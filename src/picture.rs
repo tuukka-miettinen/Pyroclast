@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Whose picture reader a picture is prepared for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Nemo, Qwen }
+pub enum Kind { Nemo, Qwen, Muse }
 impl Kind {
-    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type") { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), _ => None } }
+    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), _ => None } }
+    pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen => Kind::Qwen, crate::tok::Family::Muse => Kind::Muse } }
 }
 /// A model's picture reader. Each stays in page-locked RAM and borrows VRAM only while it reads.
 pub trait Reader: Sized {
@@ -30,6 +31,9 @@ pub trait Reader: Sized {
 
 pub const QWEN_PATCH: usize = 16;
 const QWEN_CELL: usize = 32;
+pub const MUSE_PATCH: usize = 14;
+const MUSE_CELL: usize = 28;
+const MUSE_TOKENS: usize = 4096; // the most one picture gets
 /// Pixels a picture has for Qwen4. The model itself would take up to four times the most, 16,384 tokens for one picture.
 const QWEN_PIXELS: (usize, usize) = (65536, 4096 * QWEN_CELL * QWEN_CELL);
 
@@ -155,26 +159,41 @@ fn qwen_grid(w: usize, h: usize) -> Result<(usize, usize), String> {
         ((fw * by / c).ceil() as usize, (fh * by / c).ceil() as usize)
     } else { (gw, gh) })
 }
-/// The cubic filter of the Python imaging library, which the model was trained with: shrinking averages over all the pixels that
+/// Muse: width and height in tokens. No more pixels than the picture has, and of the four nearest grids the one most like it in shape.
+fn muse_grid(w: usize, h: usize) -> (usize, usize) {
+    let (mut fh, mut fw) = (h as f64 / MUSE_CELL as f64, w as f64 / MUSE_CELL as f64);
+    let ratio = fw / fh;
+    if fh * fw > MUSE_TOKENS as f64 { fh = (MUSE_TOKENS as f64 / ratio).sqrt(); fw = fh * ratio; }
+    let mut best: Option<(f64, usize, usize)> = None;
+    for a in [fh.floor(), fh.ceil()] { for b in [fw.floor(), fw.ceil()] {
+        let (gh, gw, off) = (a as usize, b as usize, (a / b - h as f64 / w as f64).abs());
+        if gh < 1 || gw < 1 || gh * gw > MUSE_TOKENS { continue; }
+        if best.is_none_or(|x| off < x.0 || off == x.0 && gh * gw > x.1 * x.2) { best = Some((off, gw, gh)); }
+    } }
+    best.map_or(((fw.round_ties_even() as usize).max(1), (fh.round_ties_even() as usize).max(1)), |x| (x.1, x.2))
+}
+/// The cubic filter of the Python imaging library, which Qwen4 was trained with, or its Lanczos filter, for Muse: shrinking averages over all the pixels that
 /// end up in one. For every output pixel the first input pixel and the weights from there on.
-fn smooth(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
+fn smooth(from: usize, to: usize, lanczos: bool) -> Vec<(usize, Vec<f32>)> {
     let scale = from as f64 / to as f64;
     let wide = scale.max(1.0);
-    let f = |x: f64| { let x = x.abs(); if x < 1.0 { (1.5 * x - 2.5) * x * x + 1.0 } else if x < 2.0 { ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 } else { 0.0 } };
+    let sinc = |x: f64| if x == 0.0 { 1.0 } else { (x * std::f64::consts::PI).sin() / (x * std::f64::consts::PI) };
+    let reach = if lanczos { 3.0 } else { 2.0 };
+    let f = |x: f64| { let x = x.abs(); if lanczos { if x < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 } } else if x < 1.0 { (1.5 * x - 2.5) * x * x + 1.0 } else if x < 2.0 { ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 } else { 0.0 } };
     (0..to).map(|i| {
         let mid = (i as f64 + 0.5) * scale;
-        let (a, b) = (((mid - 2.0 * wide + 0.5) as i64).max(0) as usize, ((mid + 2.0 * wide + 0.5) as usize).min(from));
+        let (a, b) = (((mid - reach * wide + 0.5) as i64).max(0) as usize, ((mid + reach * wide + 0.5) as usize).min(from));
         let w: Vec<f64> = (a..b).map(|x| f((x as f64 + 0.5 - mid) / wide)).collect();
         let sum: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / sum) as f32).collect())
     }).collect()
 }
 /// First the rows, then the columns, whole colour values after each, as in that library.
-fn resize(img: &Rgb, w: usize, h: usize) -> Vec<u8> {
+fn resize(img: &Rgb, w: usize, h: usize, lanczos: bool) -> Vec<u8> {
     let whole = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u8;
     let mut wide = vec![0u8; w * img.h * 3];
     if w == img.w { wide.copy_from_slice(&img.px); } else {
-        let cols = smooth(img.w, w);
+        let cols = smooth(img.w, w, lanczos);
         each_chunk(&mut wide, w * 3, |y, out| for (o, (a, f)) in out.chunks_mut(3).zip(&cols) {
             let mut c = [0f32; 3];
             for (p, f) in img.px[(y * img.w + a) * 3..].chunks(3).zip(f) { for k in 0..3 { c[k] += p[k] as f32 * f; } }
@@ -182,7 +201,7 @@ fn resize(img: &Rgb, w: usize, h: usize) -> Vec<u8> {
         });
     }
     if h == img.h { return wide; }
-    let rows = smooth(img.h, h);
+    let rows = smooth(img.h, h, lanczos);
     let mut out = vec![0u8; w * h * 3];
     each_chunk(&mut out, w * 3, |y, out| {
         let (a, f) = &rows[y];
@@ -192,11 +211,10 @@ fn resize(img: &Rgb, w: usize, h: usize) -> Vec<u8> {
     });
     out
 }
-/// For each patch 3 colours x 16 rows x 16 columns, from -1 to 1.
-fn qwen_patches(img: &Rgb, gw: usize, gh: usize) -> Vec<f32> {
-    const P: usize = QWEN_PATCH;
-    let (w, h) = (gw * QWEN_CELL, gh * QWEN_CELL);
-    let px = resize(img, w, h);
+/// For each patch 3 colours x P rows x P columns, from -1 to 1; 2 x 2 patches make a cell. For Qwen4 and Muse.
+fn even_patches<const P: usize>(img: &Rgb, gw: usize, gh: usize, lanczos: bool) -> Vec<f32> {
+    let (w, h) = (gw * 2 * P, gh * 2 * P);
+    let px = resize(img, w, h, lanczos);
     let mut out = vec![0f32; w * h * 3];
     each_chunk(&mut out, w * P * 3, |py, band| for dy in 0..P { for x in 0..w { for k in 0..3 {
         band[x / P * (3 * P * P) + (k * P + dy) * P + x % P] = (px[((py * P + dy) * w + x) * 3 + k] as f32 / 255.0 - 0.5) / 0.5;
@@ -209,8 +227,8 @@ pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, 
 impl Picture {
     /// `id` stands for the picture's content: the same picture must always get the same one.
     pub fn new(kind: Kind, id: u64, img: &Rgb) -> Result<Picture, String> {
-        let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)? };
-        Ok(Picture { kind, id, gw, gh, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => qwen_patches(img, gw, gh) }), seen: OnceLock::new() })
+        let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, Kind::Muse => muse_grid(img.w, img.h) };
+        Ok(Picture { kind, id, gw, gh, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), Kind::Muse => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
     }
     pub fn take_patches(&self) -> Vec<f32> { std::mem::take(&mut *self.patches.lock().unwrap()) }
     pub fn set_seen(&self, v: Vec<f32>) { let _ = self.seen.set(v); }
@@ -222,7 +240,7 @@ impl Picture {
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.tokens() as u64).map(|i| {
             let x = (self.id ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-            1 << 31 | match self.kind { Kind::Nemo => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32 }
+            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32 }
         })
     }
     /// What the model gets instead of token embeddings, H values per token; after `Eyes::read`.
@@ -446,9 +464,14 @@ pub fn see(reader: &Path, file: &str, out: Option<&str>, card: Option<usize>) ->
     match Kind::of(&Gguf::open(reader)?) {
         Some(Kind::Nemo) => see_with::<Eyes>(Kind::Nemo, reader, file, out, card),
         Some(Kind::Qwen) => see_with::<crate::qwen4::eyes::Eyes>(Kind::Qwen, reader, file, out, card),
+        Some(Kind::Muse) => see_with::<crate::muse::eyes::Eyes>(Kind::Muse, reader, file, out, card),
         None => Err(format!("{} is not a picture reader for these models", reader.display())),
     }
 }
+/// Whether `need` more bytes fit on the card beside `used` GiB, with some left for Windows.
+fn fits(need: usize, used: f64, total: usize) -> bool { let g = (1u64 << 30) as f64; used + need as f64 / g <= total as f64 / g - 0.6 }
+/// The same as things are now.
+pub fn fits_now(need: usize) -> bool { fits(need, crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid).unwrap_or(0.0), hip::mem_info().1) }
 fn see_with<E: Reader>(kind: Kind, reader: &Path, file: &str, out: Option<&str>, card: Option<usize>) -> Result<(), String> {
     let t = std::time::Instant::now();
     let img = open(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)?;
@@ -461,7 +484,7 @@ fn see_with<E: Reader>(kind: Kind, reader: &Path, file: &str, out: Option<&str>,
     // a server may be running beside this: leave Windows some VRAM, or it starts moving things to RAM
     let used = crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid).unwrap_or(0.0);
     println!("needs {:.2} GiB of VRAM for now; in use by all programs {used:.2}, free {:.2}", need as f64 / g, free as f64 / g);
-    if used + need as f64 / g > total as f64 / g - 0.6 { return Err("not enough free VRAM for this picture now".into()); }
+    if !fits(need, used, total) { return Err("not enough free VRAM for this picture now".into()); }
     let e = E::load(reader)?;
     println!("reader loaded in {:.2} s", t.elapsed().as_secs_f64());
     let (at, main, copy) = (hip::try_malloc(need)?, Stream::new(), Stream::new());
@@ -488,6 +511,10 @@ mod tests {
         for ((w, h), want) in [((640, 480), (20, 15)), ((1920, 1080), (60, 34)), ((256, 256), (8, 8)), ((10, 10), (8, 8)), ((100, 50), (12, 6)), ((4000, 3000), (73, 55)), ((48, 80), (7, 11))] { assert_eq!(qwen_grid(w, h).unwrap(), want, "{w} x {h}"); }
         assert!(qwen_grid(2010, 10).is_err());
     }
+    #[test] fn muse_sizes() {
+        // as the model's own preparation has them
+        for ((w, h), want) in [((640, 480), (23, 17)), ((1920, 1080), (69, 39)), ((28, 28), (1, 1)), ((10, 10), (1, 1)), ((4000, 3000), (73, 55)), ((3000, 4000), (55, 73)), ((224, 224), (8, 8)), ((3840, 2160), (85, 48)), ((5000, 40), (178, 1)), ((17, 900), (1, 33)), ((986, 1262), (36, 46)), ((442, 2974), (16, 107)), ((1642, 1981), (58, 70)), ((654, 389), (24, 14)), ((292, 101), (11, 4)), ((1664, 2270), (54, 74)), ((3779, 1205), (113, 36)), ((3298, 3154), (65, 62)), ((261, 929), (9, 33)), ((2151, 2218), (63, 65)), ((1495, 1153), (53, 41)), ((3213, 727), (115, 26)), ((3406, 454), (121, 16)), ((1092, 898), (39, 32)), ((3882, 3818), (64, 63)), ((125, 3415), (5, 122)), ((2644, 3324), (57, 71)), ((1086, 3298), (36, 111)), ((1133, 812), (40, 29)), ((695, 1289), (25, 46))] { assert_eq!(muse_grid(w, h), want, "{w} x {h}"); }
+    }
     #[test] fn qwen_places() {
         // two words, a picture 3 wide and 2 high, a word, one 2 wide and 4 high, a word
         let pic = |w: u32, n: u32| (0..n).map(move |i| 1 << 31 | w << 21 | i * 7);
@@ -502,9 +529,9 @@ mod tests {
     }
     #[test] fn resizing() {
         let img = Rgb { w: 97, h: 61, px: vec![200; 97 * 61 * 3] };
-        assert!(resize(&img, 64, 96).iter().all(|&p| p == 200));
+        assert!(resize(&img, 64, 96, false).iter().chain(&resize(&img, 64, 96, true)).all(|&p| p == 200));
         let ramp = Rgb { w: 64, h: 2, px: (0..128).flat_map(|i| [(i % 64 * 4) as u8; 3]).collect() };
-        let r = resize(&ramp, 32, 2);
+        let r = resize(&ramp, 32, 2, false);
         assert!((4..28).all(|i| (r[i * 3] as i32 - (i as i32 * 8 + 2)).abs() <= 1), "{:?}", &r[..96]);
     }
     #[test] fn base64_text() {

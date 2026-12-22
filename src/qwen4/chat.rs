@@ -182,7 +182,7 @@ pub fn call(raw: &str, schemas: &[(String, J)], whole: bool) -> Option<(String, 
     Some((name.into(), J::Obj(args).python()))
 }
 /// The JSON types a schema allows; none if it does not say.
-fn kinds(s: &J, root: &J, deep: usize) -> Vec<&'static str> {
+pub fn kinds(s: &J, root: &J, deep: usize) -> Vec<&'static str> {
     if deep > 8 { return vec![]; }
     let known = |t: &str| ["string", "integer", "number", "boolean", "null", "object", "array"].into_iter().find(|k| *k == t);
     let of = |v: &J| match v { J::Null => "null", J::Bool(_) => "boolean", J::Num(_) => "number", J::Str(_) => "string", J::Arr(_) => "array", J::Obj(_) => "object" };
@@ -195,7 +195,7 @@ fn kinds(s: &J, root: &J, deep: usize) -> Vec<&'static str> {
     ["anyOf", "oneOf", "allOf"].iter().filter_map(|k| s.get(k)).flat_map(|a| a.arr()).flat_map(|x| kinds(x, root, deep + 1)).collect()
 }
 /// The model writes every value as plain text: the tool's schema says what it is.
-fn value(v: &str, kinds: &[&str]) -> J {
+pub fn value(v: &str, kinds: &[&str]) -> J {
     let t = v.trim();
     let j = J::parse(match t { "True" => "true", "False" => "false", "None" => "null", t => t }).ok().filter(|j| j.str().is_none());
     let fits = |j: &J| match j {

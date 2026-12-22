@@ -131,6 +131,29 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                     m.w[cg][block * 128 + at + (i & 3) + (i >> 2) * 64] = e[i] * sc;
                 }
             }
+        } else if constexpr (FMT == NV4T) {                // whole tiles, laid out as for Q8T; weights times scales are exact in f16
+            const u16* scp = (const u16*)(w + (i64)rows * K / 2);
+#pragma unroll
+            for (int q = l; q < NN * (KS / 32); q += NT) {
+                const int r = q / (KS / 32), off = (q % (KS / 32)) * 32;
+                const i64 b = ((i64)row0 * K + (i64)k0 * NN + r * KS + off) >> 5;
+                const u32x4 v = ((const u32x4*)w)[b];
+                const u32 s2 = scp[b];
+                const f16 s0 = (f16)ue4m3(s2 & 255), s1 = (f16)ue4m3(s2 >> 8);
+                f16x8 e[4];
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const u32 lo = mx_hi(v[i], v[i] << 4), hi = mx_hi(v[i] >> 4, v[i]);
+                    const f16x2 p0 = pair_lo(lo) * s0, p1 = pair_hi(lo) * s0, p2 = pair_lo(hi) * s1, p3 = pair_hi(hi) * s1;
+                    const int o = (i & 1) * 4;
+                    f16x8& d = e[i >> 1];
+                    f16x8& g = e[2 + (i >> 1)];
+                    d[o] = p0.x; d[o + 1] = p0.y; d[o + 2] = p1.x; d[o + 3] = p1.y;
+                    g[o] = p2.x; g[o + 1] = p2.y; g[o + 2] = p3.x; g[o + 3] = p3.y;
+                }
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+            }
         } else if constexpr (FMT == MX4C) {                // a lane turns 8 columns x 16 rows; whole tiles of 128 rows only
 #pragma unroll
             for (int q = l; q < NN / 16 * (KS / 8); q += NT) {

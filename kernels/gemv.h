@@ -17,7 +17,7 @@ DEV f32 act(f32 x) { return x; }
 #endif
 
 // ================================================================ weight formats
-enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*: see below
+enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, NV4T: see below
 
 // The K formats of 4-bit files, 4 to 6 bits per weight (see src/qwen4/kq.rs): the low four bits of 32 weights in 16 bytes, byte j
 // holding weights j and j + 16; two bytes per 32 weights to scale them; two f16 per 256 weights of a row; the upper bits.
@@ -49,6 +49,9 @@ typedef f16 f16x2 __attribute__((ext_vector_type(2)));
 DEV f16x2 pair_lo(u32 h) { return __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0u, h, 0x010C000Cu)); }
 DEV f16x2 pair_hi(u32 h) { return __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0u, h, 0x030C020Cu)); }
 DEV f32 e8m0(u8 e) { return as_f32((u32)e << 23); }        // 2^(e-127); e = 0 reads as 0
+// NVFP4 (see src/qwen4/nv.rs), in tiles: blocks like MXFP4's, but each half of a block has its own scale, two bytes per block
+// behind all the weights. Half of such a scale: 4 bits of exponent, 3 of mantissa.
+DEV f32 ue4m3(u32 c) { return c < 8 ? (f32)c * (1.0f / 1024.0f) : as_f32((c << 20) + 0x3B800000u); }
 
 // ================================================================ decode GEMV
 // LPR lanes work on one row, BPL blocks of 32 weights per lane, NW waves share a row, RW row-steps per wave.

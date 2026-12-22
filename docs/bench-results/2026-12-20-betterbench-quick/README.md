@@ -59,7 +59,7 @@ Weights: code 30%, reasoning 20%, prose 15%, json 15%, file_edit 10%, summarizat
 ## Reproduce it
 
 Setup details for both sides (Pyroclast server launch and defaults, model files, his Avalon-TP
-launch config) are in [docs/BENCHMARKS.md](../../BENCHMARKS.md#betterbench---quick-same-benchmark-as-the-avalon-tp-card).
+launch config) are in [the older runs](../../benchmarks/older-runs.md#betterbench---quick-same-benchmark-as-the-avalon-tp-card).
 Short version:
 
 ```powershell

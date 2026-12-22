@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 192 instead of 110 tokens per second, reads 4,563 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 272 instead of 157 tokens per second, reads 6,467 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 186 instead of 122 tokens per second, reads 5,974 instead of 4,068. Muse Glimmer 1.5 30B against Avalon: writes 173 instead of 84 tokens per second, reads 1,467 instead of 1,090.">
+<rect width="880" height="380" rx="14" fill="#f3f3f3"/>
+<rect x="0.5" y="0.5" width="879" height="379" rx="12" fill="#ffffff" stroke="#dedede"/>
+<rect x="24" y="22" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="42.0" y="32.5" font-size="13" font-weight="400" fill="#666666">Pyroclast</text>
+<rect x="125.4" y="22" width="12" height="12" rx="3" fill="#8a8a8a"/>
+<text x="143.4" y="32.5" font-size="13" font-weight="400" fill="#666666">The other engine, named under each model</text>
+<text x="24.0" y="131.0" font-size="15" font-weight="600" fill="#191919">NemoChonk 95B</text>
+<text x="24.0" y="150.0" font-size="12.5" font-weight="400" fill="#666666">against Avalon-TP</text>
+<path d="M24 162.5H856" stroke="#dedede"/>
+<text x="24.0" y="187.0" font-size="15" font-weight="600" fill="#191919">Qwen4 4-bit</text>
+<text x="24.0" y="206.0" font-size="12.5" font-weight="400" fill="#666666">against Avalon</text>
+<path d="M24 218.5H856" stroke="#dedede"/>
+<text x="24.0" y="243.0" font-size="15" font-weight="600" fill="#191919">Qwen4 8-bit</text>
+<text x="24.0" y="262.0" font-size="12.5" font-weight="400" fill="#666666">against Avalon</text>
+<path d="M24 274.5H856" stroke="#dedede"/>
+<text x="24.0" y="299.0" font-size="15" font-weight="600" fill="#191919">Muse Glimmer 30B</text>
+<text x="24.0" y="318.0" font-size="12.5" font-weight="400" fill="#666666">against Avalon</text>
+<text x="186.0" y="76.0" font-size="17" font-weight="600" fill="#191919">Writing</text>
+<text x="186.0" y="96.0" font-size="12.5" font-weight="400" fill="#666666">tokens per second, average of 8 tasks</text>
+<path d="M186.5 114V324" stroke="#dedede"/>
+<path d="M186.0 118h142.7a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-142.7z" fill="#257de0"/>
+<text x="339.7" y="130.0" font-size="13" font-weight="600" fill="#191919">192</text>
+<path d="M186.0 135h80.1a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-80.1z" fill="#8a8a8a"/>
+<text x="277.1" y="147.0" font-size="13" font-weight="400" fill="#666666">110</text>
+<text x="502.0" y="140.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.74x</text>
+<path d="M186.0 174h204.0a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-204.0z" fill="#257de0"/>
+<text x="401.0" y="186.0" font-size="13" font-weight="600" fill="#191919">272</text>
+<path d="M186.0 191h115.8a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-115.8z" fill="#8a8a8a"/>
+<text x="312.8" y="203.0" font-size="13" font-weight="400" fill="#666666">157</text>
+<text x="502.0" y="196.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.74x</text>
+<path d="M186.0 230h138.1a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-138.1z" fill="#257de0"/>
+<text x="335.1" y="242.0" font-size="13" font-weight="600" fill="#191919">186</text>
+<path d="M186.0 247h89.6a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-89.6z" fill="#8a8a8a"/>
+<text x="286.6" y="259.0" font-size="13" font-weight="400" fill="#666666">122</text>
+<text x="502.0" y="252.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.52x</text>
+<path d="M186.0 286h128.1a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-128.1z" fill="#257de0"/>
+<text x="325.1" y="298.0" font-size="13" font-weight="600" fill="#191919">173</text>
+<path d="M186.0 303h60.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-60.2z" fill="#8a8a8a"/>
+<text x="257.2" y="315.0" font-size="13" font-weight="400" fill="#666666">84</text>
+<text x="502.0" y="308.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">2.06x</text>
+<text x="540.0" y="76.0" font-size="17" font-weight="600" fill="#191919">Reading</text>
+<text x="540.0" y="96.0" font-size="12.5" font-weight="400" fill="#666666">tokens per second, average of 2K to 32K prompts</text>
+<path d="M540.5 114V324" stroke="#dedede"/>
+<path d="M540.0 118h142.7a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-142.7z" fill="#257de0"/>
+<text x="693.7" y="130.0" font-size="13" font-weight="600" fill="#191919">4,563</text>
+<path d="M540.0 135h42.6a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-42.6z" fill="#8a8a8a"/>
+<text x="593.6" y="147.0" font-size="13" font-weight="400" fill="#666666">1,448</text>
+<text x="856.0" y="140.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">3.15x</text>
+<path d="M540.0 174h204.0a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-204.0z" fill="#257de0"/>
+<text x="755.0" y="186.0" font-size="13" font-weight="600" fill="#191919">6,467</text>
+<path d="M540.0 191h124.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-124.2z" fill="#8a8a8a"/>
+<text x="675.2" y="203.0" font-size="13" font-weight="400" fill="#666666">3,987</text>
+<text x="856.0" y="196.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.62x</text>
+<path d="M540.0 230h188.1a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-188.1z" fill="#257de0"/>
+<text x="739.1" y="242.0" font-size="13" font-weight="600" fill="#191919">5,974</text>
+<path d="M540.0 247h126.8a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-126.8z" fill="#8a8a8a"/>
+<text x="677.8" y="259.0" font-size="13" font-weight="400" fill="#666666">4,068</text>
+<text x="856.0" y="252.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.47x</text>
+<path d="M540.0 286h43.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-43.2z" fill="#257de0"/>
+<text x="594.2" y="298.0" font-size="13" font-weight="600" fill="#191919">1,467</text>
+<path d="M540.0 303h31.1a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-31.1z" fill="#8a8a8a"/>
+<text x="582.1" y="315.0" font-size="13" font-weight="400" fill="#666666">1,090</text>
+<text x="856.0" y="308.0" font-size="18" font-weight="600" fill="#191919" text-anchor="end">1.35x</text>
+<text x="24.0" y="362.0" font-size="12.5" font-weight="400" fill="#666666">Same PC and same model file for both engines · Radeon RX 7900 XTX · measured with BetterBench · longer is better</text>
+</svg>

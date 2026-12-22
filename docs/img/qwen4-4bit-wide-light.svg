@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 804" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="Qwen4 35B-A3B 4-bit, Pyroclast against Avalon: 272.2 tok/s writing, 1.74x as fast; reading 1.29x to 3.39x as fast. All numbers are in the tables of the README.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 804" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="Qwen4 35B-A3B, 4-bit, Pyroclast against Avalon: 272.2 tokens per second writing, 1.74 times as fast; reading 1.29x to 3.39x as fast. All numbers are in the tables of docs/benchmarks.">
 <rect width="1680" height="804" rx="14" fill="#f3f3f3"/>
 <text x="40.0" y="52.0" font-size="30" font-weight="600" fill="#191919">Qwen4 35B-A3B, 4-bit: Pyroclast vs Avalon</text>
 <text x="40.0" y="78.0" font-size="14" font-weight="400" fill="#666666">UD-Q4_K_XL · one RX 7900 XTX · results from BetterBench</text>
@@ -145,6 +145,6 @@
 <text x="1470.2" y="675.5" font-size="13" font-weight="600" fill="#191919" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6,790</text>
 <path d="M1080.0 680h292.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-292.7z" fill="#f47230"/>
 <text x="1384.7" y="691.5" font-size="13" font-weight="400" fill="#666666" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">5,271</text>
-<text x="40.0" y="782.0" font-size="12.5" font-weight="400" fill="#666666">Speedup = Pyroclast divided by Avalon. Below 1x, Avalon is faster.</text>
+<text x="40.0" y="782.0" font-size="12.5" font-weight="400" fill="#666666">Speedup = Pyroclast divided by Avalon.</text>
 <text x="1640.0" y="782.0" font-size="12.5" font-weight="400" fill="#666666" text-anchor="end">github.com/AlienTekOrigin/Pyroclast</text>
 </svg>

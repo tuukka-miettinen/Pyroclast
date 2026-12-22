@@ -41,7 +41,7 @@ journalctl --user -u pyroclast -f
 Use the API while the service is running. Stop it before running a CLI command that
 loads a model or the hardware probe; there is enough VRAM for one engine at a time.
 
-The server binds to loopback on ports 8083 and 8082. Its OpenAI-compatible base URL
+By default the server binds to loopback on ports 8083 and 8082. Its OpenAI-compatible base URL
 is `http://127.0.0.1:8083/v1`. Access remotely with an SSH tunnel, for example:
 
 ```bash
@@ -221,8 +221,10 @@ tools/run-linux.sh serve --ctx 262144 --threads 8 --reserve 2 \
 The CPU cost multiplier adjusts the existing expert work split. The marker
 event pool reduces host waits, and the larger staging ring improves transfer
 overlap. The engine returns borrowed staging slots to the expert cache after
-prefill. These options default to the original routing cost, marker behavior
-and model-specific staging capacity unless explicitly set.
+prefill. Without these flags the engine uses upstream defaults. On Linux,
+upstream now rotates 32 submission markers and uses a model-specific
+staging capacity. The measured configuration above sets the staging
+capacity to 32 and uses a separate pool of 32 prefill markers.
 
 The optional `--prefill-cpu-cost-1k` scales the cost estimate with the
 number of new tokens in each chunk. Here it starts at 4 for up to 1,024
