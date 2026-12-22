@@ -208,6 +208,25 @@ Full-model Qwen4 validation requires the corresponding Unsloth GGUF files,
 which were absent on this test host. The native AVX-512 path and the other GPU
 targets remain untested on hardware in the Linux merge.
 
+## Reusing tool encodings for Hermes
+
+NemoChonk can reuse the tokenization of the tool catalog and unchanged
+string results on each tool round. To opt in for a Hermes custom provider,
+merge the following into the existing provider entry in `config.yaml`.
+
+```yaml
+providers:
+  nemochonk:
+    extra_body:
+      pyroclast_cache_tools: true
+```
+
+This changes neither the tools available to Hermes nor the model's
+reasoning setting. Up to 4 MiB of text and token data from the most
+recent opted-in prompt stays in the server process. Use only with a
+trusted server. Omit the field to disable reuse on subsequent requests.
+See [token equality checks, measurements and retention](docs/bench-results/hermes-tool-cache-20261222/README.md).
+
 ## Reusing a document with a different final question
 
 For NemoChonk, add `--tail-checkpoint on` to the server command to reuse

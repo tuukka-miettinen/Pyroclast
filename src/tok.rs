@@ -4,6 +4,55 @@ use crate::gguf::{Gguf, Value};
 use crate::unicode::RUNS;
 use std::collections::HashMap;
 
+/// Exact encodings of complete tool blocks, scoped to this tokenizer. Only the
+/// most recent opted-in prompt is kept. Never cache a partial BPE segment.
+#[derive(Default)]
+pub(crate) struct ToolBlocks {
+    entries: HashMap<Box<str>, Box<[u32]>>,
+    bytes: usize,
+}
+
+impl ToolBlocks {
+    const LIMIT: usize = 4 << 20;
+    pub(crate) fn append(&mut self, previous: &mut Self, text: &str, ids: &mut Vec<u32>, encode: impl FnOnce() -> Vec<u32>) {
+        if !(512..=Self::LIMIT).contains(&text.len()) {
+            ids.extend(encode());
+            return;
+        }
+        if let Some(tokens) = self.entries.get(text) {
+            ids.extend_from_slice(tokens);
+            return;
+        }
+        let (key, tokens) = match previous.entries.remove_entry(text) {
+            Some((key, tokens)) => (Some(key), tokens),
+            None => (None, encode().into_boxed_slice()),
+        };
+        ids.extend_from_slice(&tokens);
+        let size = text.len() + tokens.len() * 4;
+        if self.bytes + size <= Self::LIMIT && self.entries.len() < 512 {
+            self.bytes += size;
+            self.entries.insert(key.unwrap_or_else(|| text.into()), tokens);
+        }
+    }
+}
+
+#[test]
+fn exact_tool_blocks() {
+    let (mut old, mut new, mut ids) = (ToolBlocks::default(), ToolBlocks::default(), vec![1]);
+    let text = "é".repeat(256);
+    old.append(&mut ToolBlocks::default(), &text, &mut vec![], || vec![2, 3]);
+    new.append(&mut old, &text, &mut ids, || panic!("previous message missed"));
+    new.append(&mut old, &text, &mut ids, || panic!("duplicate missed"));
+    new.append(&mut old, &(text.clone() + " "), &mut ids, || vec![2, 3, 4]);
+    new.append(&mut old, "short", &mut ids, || vec![5]);
+    assert_eq!(ids, [1, 2, 3, 2, 3, 2, 3, 4, 5]);
+    assert_eq!(new.entries.len(), 2);
+    new.append(&mut old, &"x".repeat(ToolBlocks::LIMIT), &mut ids, || vec![6]);
+    assert_eq!(ids.last(), Some(&6));
+    assert_eq!(new.entries.len(), 2);
+    assert!(old.entries.is_empty());
+}
+
 pub const BOS: u32 = 1;
 pub const EOS: u32 = 2;
 pub const INST: u32 = 3;
@@ -55,7 +104,7 @@ pub mod muse {
     pub const IMG: u32 = 200092;
 }
 
-pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128] }
+pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128], pub(crate) tools: std::sync::Mutex<ToolBlocks> }
 
 fn class(c: char) -> u8 { RUNS[RUNS.partition_point(|r| r.0 <= c as u32) - 1].1 }
 
@@ -97,7 +146,7 @@ impl Tokenizer {
         }
         let mut ascii = [0; 128];
         for (i, a) in ascii.iter_mut().enumerate() { *a = class(i as u8 as char); }
-        Ok(Tokenizer { family, c, bytes, rank, base, usual, ascii })
+        Ok(Tokenizer { family, c, bytes, rank, base, usual, ascii, tools: Default::default() })
     }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
     pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }

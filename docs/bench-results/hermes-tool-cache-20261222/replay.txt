@@ -1,0 +1,5 @@
+tokens=13110 plain_ms=0.606 cached_ms=0.260
+tokens=44936 plain_ms=1.542 cached_ms=0.528
+tokens=97976 plain_ms=3.102 cached_ms=0.970
+test prompt::tests::tool_replay ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 81 filtered out; finished in 0.31s

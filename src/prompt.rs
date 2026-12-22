@@ -106,6 +106,17 @@ pub fn role(m: &J) -> &str {
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
     match tk.family { tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), _ => {} }
+    // Tool definitions and string results have a control token at both ends.
+    // Encode the whole block exactly as flush() would. All other content,
+    // including multimodal results, takes the ordinary path.
+    let cache = body.get("pyroclast_cache_tools").is_some_and(J::is_true);
+    let mut prior = if cache { std::mem::take(&mut *tk.tools.lock().unwrap()) } else { tok::ToolBlocks::default() };
+    let mut next = tok::ToolBlocks::default();
+    let mut tool_text = |o: &mut Out, text: &str| {
+        debug_assert!(o.buf.is_empty());
+        if cache { next.append(&mut prior, text, &mut o.ids, || tk.encode(text)); }
+        else { o.text(text); }
+    };
     let mut base = 0;
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
@@ -136,7 +147,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
             "user" => {
                 if !settings {
                     settings = true;
-                    if !tools.is_empty() { o.special(tok::TOOLS); o.text(&J::Arr(tools.clone()).python()); o.special(tok::TOOLS_END); }
+                    if !tools.is_empty() { o.special(tok::TOOLS); tool_text(&mut o, &J::Arr(tools.clone()).python()); o.special(tok::TOOLS_END); }
                     if effort != "none" { o.special(tok::SETTINGS); o.text(&format!("{{\"reasoning_effort\": \"{effort}\"}}")); o.special(tok::SETTINGS_END); }
                 }
                 if base == 0 { o.flush(); base = o.ids.len(); }
@@ -179,7 +190,12 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
                     let order: Vec<String> = calls.iter().filter_map(|c| c.get("id").and_then(|i| i.str()).map(|s| s.to_string())).filter(|s| !s.is_empty()).collect();
                     let known = |m: &J| order.contains(&id(m));
                     let sorted: Vec<&J> = order.iter().flat_map(|c| results.iter().copied().filter(|m| id(m) == *c).collect::<Vec<_>>()).chain(results.iter().copied().filter(|m| !known(m))).collect();
-                    for m in sorted { o.special(tok::RESULTS); content(m, &mut false, &mut o)?; o.special(tok::RESULTS_END); }
+                    for m in sorted {
+                        o.special(tok::RESULTS);
+                        if let Some(J::Str(s)) = m.get("content") { tool_text(&mut o, s); }
+                        else { content(m, &mut false, &mut o)?; }
+                        o.special(tok::RESULTS_END);
+                    }
                     results.clear();
                     calls.clear();
                 }
@@ -201,6 +217,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     } else if effort == "none" && role(msgs.last().unwrap()) != "assistant" { o.special(tok::THINK); o.special(tok::THINK_END); }
     o.flush();
     let tools = tools.iter().filter_map(|t| t.get("function")?.get("name")?.str().map(|s| s.to_string())).collect();
+    if cache { *tk.tools.lock().unwrap() = next; }
     Ok(Prompt { ids: o.ids, start, tools, base, pictures: o.pictures, begun: vec![], schemas: vec![] })
 }
 
@@ -418,6 +435,50 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "set PYROCLAST_TEST_NEMO to the NemoChonk GGUF directory"]
+    fn tool_replay() {
+        let path = std::env::var_os("PYROCLAST_TEST_NEMO").unwrap();
+        let g = crate::gguf::Gguf::open(std::path::Path::new(&path)).unwrap();
+        let tk = Tokenizer::load(&g).unwrap();
+        assert_eq!(tk.family, tok::Family::Tekken);
+        let memory = Memory::default();
+        let run = |body: &J| build(body, &tk, &memory, None).unwrap();
+        let compare = |body: &J| {
+            let mut cached = body.clone();
+            if let J::Obj(fields) = &mut cached { fields.push(("pyroclast_cache_tools".into(), J::Bool(true))); }
+            let a = run(body);
+            for _ in 0..2 {
+                let b = run(&cached);
+                assert_eq!(a.ids, b.ids);
+                assert_eq!((a.base, &a.tools, &a.start), (b.base, &b.tools, &b.start));
+            }
+        };
+        let sample = r#"{"messages":[{"role":"user","content":"read"},{"role":"assistant","reasoning_content":"review","tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}},{"id":"b","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"b","content":"DATA"},{"role":"tool","tool_call_id":"a","content":[{"type":"text","text":"DATA"}]}],"tools":[{"function":{"name":"read","description":"DESC"}}]}"#;
+        for tail in ["!", "?", " ", "🔥"] {
+            let s = sample.replace("DATA", &("ß[TOOL_RESULTS]".repeat(160) + tail)).replace("DESC", &("description ".repeat(80) + tail));
+            compare(&J::parse(&s).unwrap());
+        }
+        compare(&J::parse(r#"{"messages":[{"role":"user","content":"ok"}]}"#).unwrap());
+        if let Some(file) = std::env::var_os("PYROCLAST_TEST_REPLAY") {
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                let body = J::parse(line).unwrap();
+                compare(&body);
+                let mut cached = body.clone();
+                if let J::Obj(fields) = &mut cached { fields.push(("pyroclast_cache_tools".into(), J::Bool(true))); }
+                let mut ms = [vec![], vec![]];
+                for i in 0..32 {
+                    let k = (i / 2 + i) % 2;
+                    let t = std::time::Instant::now();
+                    let p = run(if k == 0 { &body } else { &cached });
+                    ms[k].push(t.elapsed().as_secs_f64() * 1000.);
+                    std::hint::black_box(p);
+                }
+                for v in &mut ms { v.sort_by(f64::total_cmp); }
+                println!("tokens={} plain_ms={:.3} cached_ms={:.3}", run(&body).ids.len(), (ms[0][7]+ms[0][8])/2., (ms[1][7]+ms[1][8])/2.);
+            }
+        }
+    }
     fn run(a: &mut Answer, toks: &[(u32, &[u8])]) -> (Vec<Piece>, bool) {
         let mut out = vec![];
         for &(id, b) in toks { if !a.token(id, b, id < 1000, &mut out) { return (out, false); } }
