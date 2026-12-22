@@ -1,0 +1,5 @@
+Logits from token 5,900 on of 6,000, GSQ file, --table ram --chunk 2048: groups of p_mul_k as hip::tiles chooses (tiles) and along the tokens (tokens)
+22c6384172653f3846f4121a20a34f09  tiles.decode
+22c6384172653f3846f4121a20a34f09  tokens.decode
+acb6ed81ad929da21434508de0edf43b  tiles.prefill
+acb6ed81ad929da21434508de0edf43b  tokens.prefill

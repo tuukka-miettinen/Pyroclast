@@ -19,30 +19,30 @@ Against [Avalon](https://github.com/freriadoc/Avalon), unmodified, on the same P
 
 | Task | Pyroclast | Avalon | Speedup |
 | --- | ---: | ---: | ---: |
-| Summary | 235.5 | 103.3 | 2.28x |
-| File edit | 231.6 | 92.5 | 2.50x |
-| JSON | 206.8 | 93.2 | 2.22x |
-| Math | 180.4 | 84.6 | 2.13x |
-| Reasoning | 156.2 | 80.1 | 1.95x |
-| Code | 150.4 | 78.8 | 1.91x |
-| Prose | 125.5 | 72.5 | 1.73x |
-| Chat | 121.6 | 76.0 | 1.60x |
-| **Weighted average** | **172.9** | **84.1** | **2.06x** |
+| Summary | 215.8 | 103.3 | 2.09x |
+| JSON | 203.7 | 93.2 | 2.18x |
+| File edit | 200.9 | 92.5 | 2.17x |
+| Math | 186.6 | 84.6 | 2.21x |
+| Reasoning | 181.0 | 80.1 | 2.26x |
+| Chat | 164.0 | 76.0 | 2.16x |
+| Code | 131.7 | 78.8 | 1.67x |
+| Prose | 128.4 | 72.5 | 1.77x |
+| **Weighted average** | **167.2** | **84.1** | **1.99x** |
 
 **Reading** (prompt tokens per second, median of 8, nothing reused from earlier chats)
 
 | Prompt | Pyroclast | Avalon | Speedup |
 | --- | ---: | ---: | ---: |
-| 2K tokens | 1,468 | 996 | 1.47x |
-| 8K tokens | 1,504 | 1,142 | 1.32x |
-| 16K tokens | 1,475 | 1,122 | 1.31x |
-| 32K tokens | 1,421 | 1,100 | 1.29x |
+| 2K tokens | 1,496 | 996 | 1.50x |
+| 8K tokens | 1,536 | 1,142 | 1.35x |
+| 16K tokens | 1,504 | 1,122 | 1.34x |
+| 32K tokens | 1,423 | 1,100 | 1.29x |
 
-**Time to the first token:** 158 ms against 349 ms (weighted median).
+**Time to the first token:** 161 ms against 349 ms (weighted median).
 
 <!-- end of muse -->
 
 ## Settings and saved runs
 
-Writing speed varies with the text: an earlier build of the same day reached 158.8 tokens per second in the same test.
-[Exact settings, caveats and raw results](../bench-results/2026-12-22-betterbench-muse/README.md)
+Writing speed varies with the text: two earlier builds of the same day reached 158.8 and 172.9 tokens per second in the same test.
+[Exact settings, caveats and raw results](../bench-results/2026-12-22-betterbench-muse/README.md) · [Pyroclast 0.3.0](../bench-results/v0.3.0/README.md) · [0.2.2](../bench-results/v0.2.2/README.md)

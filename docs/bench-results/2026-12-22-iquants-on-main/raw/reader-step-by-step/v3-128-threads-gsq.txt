@@ -1,0 +1,13 @@
+$ PYROCLAST_TABLE=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf cargo test --release rows::tests::drive -- --ignored --nocapture
+rows of 72 bytes, 128 threads, 117710 reads per second at the start
+  65536 rows in 102 ms: 643055 a second
+  262144 rows in 406 ms: 645621 a second
+  65536 rows after 4 s of rest in 168 ms: 391257 a second
+  65536 rows after 4 s of rest in 153 ms: 427740 a second
+  the 16 rows of a token, every 7 ms: 220 us on average, 333 at worst
+with a row now and then: rows of 72 bytes, 128 threads, 623092 reads per second at the start
+  65536 rows after 4 s of rest in 109 ms: 603604 a second
+  65536 rows after 4 s of rest in 106 ms: 618310 a second
+  the 16 rows of a token, every 7 ms: 210 us on average, 603 at worst
+test rows::tests::drive ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 21.78s

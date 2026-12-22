@@ -100,7 +100,7 @@ Use `LD_LIBRARY_PATH` for additional shared library directories.
 - NemoChonk and Qwen4 use the upstream CPU kernels in each model directory.
   The Linux tests also compare NemoChonk outputs against a scalar reference
   and check the batched and single-token AVX2 paths against each other.
-- HIP is loaded with `dlopen` on Linux. The build compiles all ten upstream Radeon targets, and runtime selects the detected chip. Only gfx1100 has been tested on hardware in the Linux fork.
+- HIP is loaded with `dlopen` on Linux. The default build compiles all 13 Radeon targets. Set `PYROCLAST_CHIPS=gfx1100` to build for the RX 7900 XTX alone. Only gfx1100 has been tested on hardware in the Linux fork.
 - Linux waits for an event's previous recording before re-recording it, and for a
   streaming stage's consumer before recycling its ready event. The original shared
   submission marker could be recorded repeatedly while still pending. HIP 7.1
@@ -109,6 +109,7 @@ Use `LD_LIBRARY_PATH` for additional shared library directories.
 - Linux uses `pread` for thread-safe tensor reads and `posix_fadvise(DONTNEED)` to
   avoid retaining the full model in page cache alongside the pinned weights.
   Set `PYROCLAST_DIRECT_IO=1` to request `O_DIRECT` for GGUF weights.
+  Qwen4 table rows streamed from SSD always request direct I/O.
   If the filesystem rejects the open, the loader falls back to buffered reads.
 - Anonymous `mmap` memory is registered with HIP; failed registrations clean up.
   The hardware probe checks unified addressing and GPU writes to registered RAM.

@@ -24,6 +24,7 @@ const KV_BLOCK: usize = 8 * KV_POS * 1280;
 /// Bytes of a block of 4096 positions of context. Keys and values at 4 bits are Qwen4's alone.
 fn kv_block(kv: Kv) -> Result<usize, String> { if kv == Kv::F16 { Ok(KV_BLOCK) } else { Err(format!("--kv {}: NemoChonk keeps its keys and values as f16 only", kv.name())) } }
 const TOPN: usize = 2048;
+const SHARES: bool = false; // no kernels for it
 const VT: usize = 8; // most tokens in one decode pass: one real token and the guesses
 const DRAFTS: usize = 3; // guesses in a row from the draft head; text that was seen before may fill the whole pass
 const RING: usize = 9; // recurrent states: one before and one after every token of a pass; kernels know this number too
@@ -41,7 +42,7 @@ const STATE: usize = 32 * (CONV + SSM);
 #[repr(C)] #[derive(Clone, Copy)] struct GdpA { x: Ptr, conv: Ptr, a: Ptr, dt: Ptr, norm: Ptr, out: Ptr, st: [Ptr; RING], c: Ptr, s: Ptr, ring: i32, t: i32, eps: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct GdpBeside { g: GdpA, f: FfnA }
 #[repr(C)] #[derive(Clone, Copy)] struct PrepBeside { a: AttnA, f: FfnA }
-#[repr(C)] #[derive(Clone, Copy)] struct Gemm { w: Ptr, s: Ptr, x: Ptr, y: Ptr, t: i32, k: i32, n: i32 }
+#[repr(C)] #[derive(Clone, Copy)] struct Gemm { w: Ptr, s: Ptr, x: Ptr, y: Ptr, t: i32, k: i32, n: i32, rows: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Gate { gate: Ptr, x: Ptr, y: Ptr, t: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct PRoute { logits: Ptr, bias: Ptr, ids: Ptr, wts: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct ExpertA { groups: Ptr, tasks: Ptr, lat: Ptr, inter: Ptr, part: Ptr }
@@ -54,7 +55,7 @@ kernels! {
     d_wide p_wide d_embed d_route d_table
     d_merge d_gdp p_gemm p_gemm_act p_gate p_route p_expert1 p_expert2 p_expert1_wide p_expert2_wide p_merge p_conv p_gdp p_gdp_blocks p_gdp_scan p_gdp_exact p_attn_exact p_gdp_norm d_attn_prep p_attn_prep d_idx_norm
     p_idx_norm p_idx_score p_idx_tiles p_dot_tiles t_row a_dot a_soft a_val d_attn_sum p_attn_sum t_hist t_pick t_count t_emit v_put s_adjust s_max s_gum s_sum s_pick d_token
-    d_copy d_flag m_norm m_norm_many m_norm_half m_sum m_pick
+    d_copy d_flag d_stamp m_norm m_norm_many m_norm_half m_sum m_pick
 }
 
 // Decode kernels that exist once per number of tokens in the pass; index with T - 1.
@@ -382,6 +383,18 @@ fn tail_boundaries() {
     }
 }
 
+/// NemoChonk has no table that could stay on the SSD (see qwen4/graph.rs).
+#[derive(Default)]
+struct Near;
+impl Near { fn new(_: &Model, _: usize) -> Near { Near } }
+impl Engine {
+    fn share_test(&self) -> Result<String, String> { Err("this model has no kernels that read experts from RAM".into()) }
+    fn step_by_step(&self) -> bool { false }
+    fn soon(&mut self, _: &[u32]) {}
+    fn now(&mut self, _: &[u32]) {}
+    fn near_over(&mut self) {}
+    fn near_next(&mut self, _: &[u32]) {}
+}
 impl Engine {
     fn expert_args(&self, _layer: usize, b: &Batch) -> ExpertA { let sc = &self.sc; ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part } }
     /// How the experts of a prompt chunk of `t` tokens run: tokens per group, threads per group, the two kernels.
@@ -393,7 +406,8 @@ impl Engine {
         self.main.launch(k[t - 1], (groups(m.n, per), 1), th, &Gemv { w: m.w, s: m.s, x, y, rows: m.n as i32 });
     }
     fn gemm(&self, m: &Mat, x: Ptr, y: Ptr, t: usize, act: bool) {
-        self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, (groups(t, 128), groups(m.n, 128)), 128, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32 });
+        let (g, rows) = hip::tiles(t, m.n);
+        self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, g, 128, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
     }
     /// Update the streams (if u1), then up to two normalized reads.
     fn wide(&self, k: Kernel, t: usize, up: Option<(Ptr, Ptr, &WriteOp)>, o1: Option<(Ptr, &ReadOp)>, o2: Option<(Ptr, &ReadOp)>) {
@@ -658,13 +672,13 @@ impl Engine {
         };
         let mac = |m: &Mat| (m.k * m.n * n) as f64;
         t("wide", 69 * 2, 0.0, &|| self.wide(k.p_wide, n, Some((sc.um, 0, &gb.awrite)), Some((sc.xa, &gb.aread)), Some((sc.xr, &gb.aread))));
-        t("gate", 56, (n * 512 * H * 2) as f64, &|| s.launch(k.p_gate, (groups(n, 128), 4), 128, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: n as i32 }));
+        t("gate", 56, (n * 512 * H * 2) as f64, &|| s.launch(k.p_gate, (4, groups(n, 128)), 256, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: n as i32 }));
         t("latent down", 56, mac(&q.down), &|| self.gemm(&q.down, sc.xr, sc.lat, n, false));
         t("route", 56, 0.0, &|| s.launch(k.p_route, (n as u32, 1), 32, &PRoute { logits: sc.logits, bias: q.bias, ids: p(self.h_route), wts: p(self.h_wts) }));
         t("GDP projection", 64, mac(&g.proj), &|| self.gemm(&g.proj, sc.xa, sc.proj, n, false));
         let z = (32 * CONV) as Ptr;
         let x = PGdp { x: sc.proj, c: sc.conv, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, conv_in: self.state[1], conv_out: self.state[2], ssm_in: self.state[1] + z, ssm_out: self.state[2] + z, o: sc.o, t: n as i32, eps, prep: sc.inter };
-        t("GDP convolution", 64, 0.0, &|| s.launch(k.p_conv, (66, n as u32), 256, &x));
+        t("GDP convolution", 64, 0.0, &|| s.launch(k.p_conv, (66, groups(n, CONV_T)), 256, &x));
         t("GDP recurrence", 64, 0.0, &|| { s.launch(k.p_gdp_blocks, (24, groups(n, 16)), 64, &x); s.launch(k.p_gdp_scan, (24, 4), 128, &x); });
         t("GDP norm", 64, 0.0, &|| s.launch(k.p_gdp_norm, (24, n as u32), 32, &x));
         t("GDP output", 64, mac(&g.out), &|| self.gemm(&g.out, sc.o, sc.um, n, false));
@@ -687,8 +701,8 @@ impl Engine {
             {
                 t(name, if wide || each < 128 { 0 } else { 56 }, w.nt as f64 * (2 * I * L) as f64, &|| for b in &w.batches {
                     let x = ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part };
-                    s.launch(shape.2, ((b.g1 - b.g0) as u32, XG.0), shape.1, &x);
-                    s.launch(shape.3, ((b.g1 - b.g0) as u32, XG.1), shape.1, &x);
+                    s.launch(shape.2, (XG.0, (b.g1 - b.g0) as u32), shape.1, &x);
+                    s.launch(shape.3, (XG.1, (b.g1 - b.g0) as u32), shape.1, &x);
                 });
             }
         }
@@ -757,7 +771,6 @@ impl Engine {
     }
 
     /// Puts what the picture reader saw where the embeddings of the pictures' tokens would be, in a chunk from `pos` on.
-    fn stamp(&self) {}
     fn place_pictures(&self, pos: usize, t: usize) {
         let rows = t.next_multiple_of(SUB).min(self.opt.chunk) / 2; // fit into sc.um
         for (at, p) in &self.pictures {
@@ -799,14 +812,20 @@ impl Engine {
         // each state and reads its input before the last step can reuse it.
         debug_assert!(recurrent <= RING);
         let mut gi = 0;
+        let host0 = Instant::now();
+        self.stamp("");
         for (b, blk) in m.blocks.iter().enumerate() {
             let mut seq = 0;
             if let Ffn::Moe(q) = &blk.ffn {
                 let sc = &self.sc;
-                s.launch(k.p_gate, (groups(t, 128), 4), 128, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: t as i32 });
+                s.launch(k.p_gate, (4, groups(t, 128)), 256, &Gate { gate: q.gate, x: sc.xr, y: sc.logits, t: t as i32 });
+                self.stamp("gate");
                 self.gemm(&q.down, sc.xr, sc.lat, t, false);
+                self.stamp("squeeze for the experts");
                 s.launch(k.p_route, (t as u32, 1), 32, &PRoute { logits: sc.logits, bias: q.bias, ids: p(self.h_route), wts: p(self.h_wts) });
+                self.stamp("route");
                 self.lat_to_ram(t);
+                self.stamp("lat_to_ram");
                 seq = self.signal();
                 self.flush();
             }
@@ -823,19 +842,24 @@ impl Engine {
                 match &blk.mixer {
                     Mixer::Gdp(g) => {
                         self.gemm(&g.proj, x, sc.proj, n, false);
+                        self.stamp("linear attention, projection");
                         let (from, to) = (self.state[(ring0 + j) % RING], self.state[(ring0 + j + 1) % RING]);
                         let (c, z) = ((gi * CONV) as Ptr, (32 * CONV + gi * SSM) as Ptr);
                         let a = PGdp { x: sc.proj, c: sc.conv, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, conv_in: from + c, conv_out: to + c, ssm_in: from + z, ssm_out: to + z, o: sc.o, t: n as i32, eps, prep: sc.inter };
-                        s.launch(k.p_conv, (66, n as u32), 256, &a);
+                        s.launch(k.p_conv, (66, groups(n, CONV_T)), 256, &a);
+                        self.stamp("linear attention, convolution");
                         match prompt_kind() {
                             Prompt::Tiles => { s.launch(k.p_gdp_blocks, (24, groups(n, 16)), 64, &a); s.launch(k.p_gdp_scan, (24, 4), 128, &a); }
                             Prompt::Fp32 => s.launch(k.p_gdp, (24, 16), 32, &a),
                             Prompt::Exact => s.launch(k.p_gdp_exact, (24, 64), 32, &a),
                         }
+                        self.stamp("linear attention, recurrence");
                         s.launch(k.p_gdp_norm, (24, n as u32), 32, &a);
+                        self.stamp("linear attention, norm");
                         self.gemm(&g.out, sc.o, um, n, false);
+                        self.stamp("linear attention, output");
                     }
-                    Mixer::Attn(a) => self.attention(a, x, um, pos + o, n),
+                    Mixer::Attn(a) => { self.attention(a, x, um, pos + o, n); self.stamp("attention"); }
                 }
             }
             if gdp { gi += 1; }
@@ -855,19 +879,26 @@ impl Engine {
                 }
                 Ffn::Moe(q) => {
                     self.wide(k.p_wide, t, Some((sc.um, 0, &blk.awrite)), Some((xf, &blk.fread)), None);
+                    self.stamp("wide");
                     for o in (0..t).step_by(TASKS) {
                         let n = TASKS.min(t - o);
                         self.gemm(&q.s1, xf + (o * H * 2) as Ptr, sc.inter, n, true);
+                        self.stamp("shared expert, up");
                         self.gemm(&q.s2, sc.inter, sc.us + (o * H * 2) as Ptr, n, false);
                     }
+                    self.stamp("shared expert, down");
                     self.flush();
                     let cpu = self.experts(q.mi, t, seq);
+                    self.stamp("waiting for the CPU's experts");
                     let sc = &self.sc;
                     s.launch(k.p_merge, (t as u32, 1), 256, &PMerge { wts: p(self.h_wts), on_gpu: p(self.h_on), part: sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, norm: q.norm, out: sc.lat, eps });
+                    self.stamp("merge");
                     self.gemm(&q.up, sc.lat, sc.uu, t, false);
+                    self.stamp("up from the experts");
                     self.wide(k.p_wide, t, Some((sc.us, sc.uu, &blk.fwrite)), r1, r2);
                 }
             }
+            self.stamp(if matches!(blk.ffn, Ffn::Dense(..)) { "dense" } else { "wide" });
             if b % 8 == 7 { self.flush(); }
         }
         self.ring = (ring0 + recurrent) % RING;
@@ -878,6 +909,7 @@ impl Engine {
         for j in recurrent - 1 - save..recurrent - 1 {
             self.mark_at(pos + ends[j], (ring0 + j + 1) % RING, false);
         }
+        self.report_stamps(t, host0.elapsed().as_secs_f64());
         let svc = self.svc.clone();
         let g = svc.cache.lock().unwrap();
         self.push_table(&g.0);
@@ -893,6 +925,7 @@ impl Engine {
             s.launch(k.p_idx_norm, (n as u32, 1), 256, &AttnA { x, nw: a.qw, nb: a.qb_b, y: um, ..base }); // um is free until the output
             self.gemm(&a.qb, um, sc.iq, n, false);
         }
+        self.stamp("attention, projections");
         let batch = sc.abatch.min(sc.score_len / end).max(1);
         let tiles = prompt_kind() == Prompt::Tiles;
         for o in (0..n).step_by(batch) {
@@ -910,13 +943,16 @@ impl Engine {
                     self.top(sc.score, sc.list, end, pos + o + 1, 1, c);
                 }
                 t.list = sc.list;
+                self.stamp("attention, search");
             }
             let g = (groups(last.min(TOPN), 64), c as u32);
             if prompt_kind() == Prompt::Exact { s.launch(k.p_attn_exact, (16, c as u32), 256, &t); continue; }
             s.launch(if tiles { k.p_dot_tiles } else { k.a_dot }, g, 32, &t);
+            self.stamp("attention, keys");
             s.launch(k.a_soft, (16, c as u32), 256, &t);
             s.launch(k.a_val, g, 32, &t);
             s.launch(k.p_attn_sum, (16, c as u32), 256, &t);
+            self.stamp("attention, softmax and values");
         }
         self.gemm(&a.out, sc.o, um, n, false);
     }

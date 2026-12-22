@@ -163,7 +163,7 @@ impl Reader for Eyes {
         // part `m` at `w` for t patches: to y, or added to `add`
         let mul = |m: Part, w: Ptr, t: usize, x: Ptr, y: Ptr, add: Ptr| {
             let (i, o) = (full(m.1), full(m.2));
-            main.launch(k.gemm, (g(t, 128), g(o, 128)), 128, &Mul { w, x, add, y, t: t as i32, k: i as i32, n: o as i32, gelu: 0, bias: w + (i * o * 2) as Ptr });
+            main.launch(k.gemm, (g(t, 128), g(o, 128)), 256, &Mul { w, x, add, y, t: t as i32, k: i as i32, n: o as i32, gelu: 0, bias: w + (i * o * 2) as Ptr });
         };
         let act = |x: Ptr, n: usize, exact: bool| main.launch(k.act, (g(n, 1024), 1), 256, &Act { x, exact: exact as i32 }); // the last group may run on into the rest of its 4096-byte page, which is free
         let (ready, done) = ([Event::new(), Event::new()], [Event::new(), Event::new()]);
@@ -182,9 +182,9 @@ impl Reader for Eyes {
             for q0 in (0..n).step_by(QUERIES) {
                 let cnt = QUERIES.min(n - q0);
                 let a = Look { q, k: kk, v, s, p, z, part, o: h, n: n as i32, np: np as i32, q0: q0 as i32, cnt: cnt as i32, parts: np.div_ceil(PART) as i32 };
-                main.launch(k.dot, ((HEADS * QUERIES / 128) as u32, g(n, 128)), 128, &a);
+                main.launch(k.dot, ((HEADS * QUERIES / 128) as u32, g(n, 128)), 256, &a);
                 main.launch(k.soft, (cnt as u32, HEADS as u32), 256, &a);
-                main.launch(k.val, ((HEADS * QUERIES / 128) as u32, a.parts as u32), 128, &a);
+                main.launch(k.val, ((HEADS * QUERIES / 128) as u32, a.parts as u32), 256, &a);
                 main.launch(k.sum, (cnt as u32, HEADS as u32), 128, &a);
             }
             mul(PARTS[1], mat[1], n, h, 0, x);

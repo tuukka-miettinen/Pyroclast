@@ -1,4 +1,4 @@
-// Pyroclast GPU kernels for NemoChonk on RDNA 3 and RDNA 4 (wave32).
+// Pyroclast GPU kernels for NemoChonk on RDNA 2, 3 and 4 (wave32).
 //
 // Decode kernels (d_*) run one token, FP32 throughout, and are queued whole tokens ahead of the GPU.
 // Prefill kernels (p_*) run many tokens with f16 activations on the WMMA matrix units, FP32 sums.
@@ -430,17 +430,19 @@ KERNEL WG(128) void p_gemm(GemmArgs a) { dense_gemm<Q8, false, 2, 2, 4, 4, 32>(a
 KERNEL WG(128) void p_gemm_act(GemmArgs a) { dense_gemm<Q8, true, 2, 2, 4, 4, 32>(a); }
 
 struct GateArgs { const f16* gate; const f16* x; f32* y; i32 T; };
-KERNEL WG(128) void p_gate(GateArgs a) {
+// Eight waves with 4 x 2 blocks each: two sums of 4 x 4 would not fit into a wave's registers, and what the compiler then keeps in memory
+// made this take four times as long.
+KERNEL WG(256) void p_gate(GateArgs a) {
     LDS Tile<128, 128, 32> m;
-    const int t0 = gid() * 128, r0 = gidy() * 128;
+    const int t0 = gidy() * 128, r0 = gid() * 128;
     auto xr = [&](int t) { return a.x + (i64)(t0 + t) * H; };
-    Acc<4, 4> hi, lo;
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)a.gate, 0, H, r0, EXPERTS, a.T - t0, xr, hi);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(a.gate + EXPERTS * H), 0, H, r0, EXPERTS, a.T - t0, xr, lo);
+    Acc<4, 2> hi, lo;
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)a.gate, 0, H, r0, EXPERTS, a.T - t0, xr, hi);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)(a.gate + EXPERTS * H), 0, H, r0, EXPERTS, a.T - t0, xr, lo);
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
-        for (int i = 0; i < 4; ++i) hi.c[j][i] += lo.c[j][i] * (1.0f / 4096.0f);
+        for (int i = 0; i < 2; ++i) hi.c[j][i] += lo.c[j][i] * (1.0f / 4096.0f);
     gemm_out<2>(hi, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * EXPERTS + r0 + r] = v; });
 }
 
@@ -459,8 +461,8 @@ struct Group { const u8* expert; u32 off; u32 cnt; };
 struct ExpertArgs { const Group* groups; const u32* tasks; const f16* lat; f16* inter; f32* part; };
 KERNEL WG(128) void p_expert1(ExpertArgs a) {
     LDS Tile<64, 256, 32> m;
-    const Group g = a.groups[gid()];
-    const int r0 = gidy() * 256;
+    const Group g = a.groups[gidy()];
+    const int r0 = gid() * 256;
     Acc<4, 4> c;
     gemm<MX4, 1, 4, 4, 4, 32>(m, g.expert, g.expert + W_NIB, L, r0, I, g.cnt, [&](int t) { return a.lat + (i64)(a.tasks[g.off + t] / KX) * L; }, c);
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
@@ -473,8 +475,8 @@ KERNEL WG(128) void p_expert2(ExpertArgs a) {
     constexpr int KS = 64;
 #endif
     LDS Tile<64, 256, KS> m;
-    const Group g = a.groups[gid()];
-    const int r0 = gidy() * 256;
+    const Group g = a.groups[gidy()];
+    const int r0 = gid() * 256;
     const u8* w = g.expert + W_NIB + W_SCL;
     Acc<4, 4> c;
     gemm<MX4C, 1, 4, 4, 4, KS>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
@@ -484,16 +486,16 @@ KERNEL WG(128) void p_expert2(ExpertArgs a) {
 // The same for up to 128 tokens: twice as many share each read and unpacking of the weights. The numbers come out the same.
 KERNEL WG(256) void p_expert1_wide(ExpertArgs a) {
     LDS Tile<128, 256, 32> m;
-    const Group g = a.groups[gid()];
-    const int r0 = gidy() * 256;
+    const Group g = a.groups[gidy()];
+    const int r0 = gid() * 256;
     Acc<4, 4> c;
     gemm<MX4, 2, 4, 4, 4, 32>(m, g.expert, g.expert + W_NIB, L, r0, I, g.cnt, [&](int t) { return a.lat + (i64)(a.tasks[g.off + t] / KX) * L; }, c);
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
 }
 KERNEL WG(256) void p_expert2_wide(ExpertArgs a) {
     LDS Tile<128, 256, 64> m;
-    const Group g = a.groups[gid()];
-    const int r0 = gidy() * 256;
+    const Group g = a.groups[gidy()];
+    const int r0 = gid() * 256;
     const u8* w = g.expert + W_NIB + W_SCL;
     Acc<4, 4> c;
     gemm<MX4C, 2, 4, 4, 4, 64>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
@@ -540,14 +542,25 @@ struct PGdpArgs {
     const f16* x; f16* c; const f32* conv; const f32* a_neg; const f32* dt_bias; const f32* norm;
     const f32* conv_in; f32* conv_out; const f32* ssm_in; f32* ssm_out; f16* o; i32 T; f32 eps; f16* prep;
 };
-// Causal 4-tap convolution + SiLU, all tokens in parallel; the last token's group writes the new conv state.
+// Causal 4-tap convolution + SiLU, all tokens in parallel, CONV_T in a group: a token needs the three before it, which are then
+// fetched once and not four times. The last token's group writes the new conv state.
+#define CONV_T 8
 KERNEL WG(256) void p_conv(PGdpArgs a) {
-    const int ch = gid() * 256 + tid(), t = gidy();
-    const f32* w = a.conv + ch * 4;
-    auto at = [&](int i) { return i >= 0 ? (f32)a.x[(i64)i * GDIM + ch] : a.conv_in[ch * 3 + 3 + i]; };
-    const f32 x3 = at(t), x2 = at(t - 1), x1 = at(t - 2), x0 = at(t - 3);
-    a.c[(i64)t * GCONV + ch] = (f16)silu(x0 * w[0] + x1 * w[1] + x2 * w[2] + x3 * w[3]);
-    if (t == a.T - 1) { f32* d = a.conv_out + ch * 3; d[0] = x1; d[1] = x2; d[2] = x3; }
+    const int ch = gid() * 256 + tid(), t0 = gidy() * CONV_T;
+    f32 w[4], x[CONV_T + 3];                               // x[i]: token t0 - 3 + i
+#pragma unroll
+    for (int i = 0; i < 4; ++i) w[i] = a.conv[ch * 4 + i];
+#pragma unroll
+    for (int i = 0; i < 3; ++i) x[i] = t0 > 0 ? (f32)a.x[(i64)(t0 - 3 + i) * GDIM + ch] : a.conv_in[ch * 3 + i];
+#pragma unroll
+    for (int i = 0; i < CONV_T; ++i) x[3 + i] = (f32)a.x[(i64)(t0 + i < a.T ? t0 + i : a.T - 1) * GDIM + ch];
+#pragma unroll
+    for (int i = 0; i < CONV_T; ++i) {
+        const int t = t0 + i;
+        const f32 x0 = x[i], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
+        if (t < a.T) a.c[(i64)t * GCONV + ch] = (f16)silu(x0 * w[0] + x1 * w[1] + x2 * w[2] + x3 * w[3]);
+        if (t == a.T - 1) { f32* d = a.conv_out + ch * 3; d[0] = x1; d[1] = x2; d[2] = x3; }
+    }
 }
 // The recurrence itself: one wave owns 4 of a head's 64 state rows and walks the tokens in order.
 KERNEL WG(32) void p_gdp(PGdpArgs a) {

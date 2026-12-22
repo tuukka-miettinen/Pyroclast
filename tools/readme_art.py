@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "docs/bench-results"
 VERSIONS = sorted((d for d in RESULTS.iterdir() if re.fullmatch(r"v\d+\.\d+\.\d+", d.name)), key=lambda d: [int(x) for x in d.name[1:].split(".")])
 NEW = VERSIONS[-1]
-SAME_PC, QWEN, MUSE = (RESULTS / d for d in ("2026-12-20-betterbench-same-pc", "2026-12-21-betterbench-qwen4-4bit-8bit", "2026-12-22-betterbench-muse"))
+SAME_PC, QWEN, QWEN3, MUSE = (RESULTS / d for d in ("2026-12-20-betterbench-same-pc", "2026-12-21-betterbench-qwen4-4bit-8bit", "2026-12-22-qwen4-3bit", "2026-12-22-betterbench-muse"))
 # name: as short as possible; image and page: docs/img/IMAGE-*.svg, docs/benchmarks/PAGE.md; writing, reading: the other engine's setups, name and saved
 # run; tops: where the axes of the two charts end; banner: what the banner says, or None; first: Pyroclast's runs until a version has its own
 MODELS = {
@@ -19,6 +19,8 @@ MODELS = {
                        writing=[("", QWEN / "avalon-4bit-writing.json")], reading=[("", QWEN / "avalon-4bit-reading.json")]),
     "qwen4-8bit": dict(name="Qwen4 8-bit", title="Qwen4 35B-A3B, 8-bit", quant="UD-Q8_K_XL", image="qwen4", page="qwen4", rival="Avalon", tops=(250, 7000), banner=None,
                        writing=[("", QWEN / "avalon-8bit-writing.json")], reading=[("", QWEN / "avalon-8bit-reading.json")]),
+    "qwen4-3bit": dict(name="Qwen4 3-bit", title="Qwen4 35B-A3B, 3-bit", quant="UD-Q3_K_XL", image="qwen4-3bit", page="qwen4", rival="Avalon", tops=(350, 7000), banner=None,
+                       writing=[("", QWEN3 / "avalon-writing.json")], reading=[("", QWEN3 / "avalon-reading.json")], first=QWEN3 / "pyroclast"),
     "muse": dict(name="Muse Glimmer 30B", title="Muse Glimmer 1.5 30B", quant="Q4_K_M", image="muse", page="muse", rival="Avalon", tops=(250, 2000), banner="Muse Glimmer 1.5 30B",
                  writing=[("", MUSE / "avalon-writing.json")], reading=[("", MUSE / "avalon-reading.json")], first=MUSE / "pyroclast"),
 }
@@ -180,7 +182,7 @@ def progress(old, new, cells):
     top = lambda rows, step: int(-(-max(max(r[1:]) for r in rows) * 1.02 // step) * step)
     for mode in BOARD:
         b, x, w = Board(880, mode), 20, 840
-        b.head(x + 4, f"What version {number(new)} improved", f"Pyroclast {number(new)} vs {number(old)} \u00b7 same RX 7900 XTX, same model files \u00b7 results from BetterBench")
+        b.head(x + 4, f"How fast is version {number(new)}?", f"Pyroclast {number(new)} vs {number(old)} \u00b7 same RX 7900 XTX, same model files \u00b7 results from BetterBench")
         cw, down = (w - 28) / 3, 116 * ((len(NAMES) - 1) // 3)
         for i, m in enumerate(NAMES): b.stat(x + i % 3 * (cw + 14), 100 + i // 3 * 116, cw, 102, f"{NAMES[m]}: reading", change(gain(m), 1), "First token after {:.0f} ms, before {:.0f} ms".format(*first(m)), False)
         names = [f"Version {number(new)}", f"Version {number(old)}"]
@@ -317,6 +319,51 @@ def quality():
 
 OUT.mkdir(exist_ok=True)
 flow()
+SMALL = RESULTS / "2026-12-22-table-on-ssd"
+
+
+def small():
+    """Qwen4 on PCs with 32 GB of RAM (docs/bench-results/2026-12-22-table-on-ssd): how it fits, cards before and now, and against Avalon."""
+    runs = {}
+    for part in (SMALL / "chats.txt").read_text(encoding="utf8").split("== ")[1:]:
+        card, when = re.match(r"(\d+) GB card.*, (\w+)", part).groups()
+        runs[int(card), when] = [float(x) for x in re.findall(r"mean ([\d.]+)", part)]
+    cards = sorted({c for c, _ in runs})
+    rows = [(f"{c} GB card", runs[c, "now"][0], runs[c, "before"][0]) for c in cards]
+    both = {}
+    for part in (SMALL / "avalon-12gb.txt").read_text(encoding="utf8").split("== ")[1:]:
+        both[part.split()[0]] = [[float(x) for x in r] for r in re.findall(r"read (\d+) tokens at ([\d.]+) tok/s, first token after ([\d.]+) s; wrote \d+ at ([\d.]+)", part)]
+    mean = lambda who, column, size=None: statistics.mean(r[column] for i, r in enumerate(both[who]) if size is None or i % 3 == size)
+    sizes = ("2K prompt", "8K prompt", "32K prompt")
+    pair = lambda column, size=None: (mean("Pyroclast", column, size), mean("Avalon", column, size))
+    write = [(n, *pair(3, i)) for i, n in enumerate(sizes)] + [("Average", *pair(3))]
+    read = [(n, *(round(v) for v in pair(1, i))) for i, n in enumerate(sizes)]
+    for mode in BOARD:
+        b = Board(880, mode)
+        h = b.panel(0, 0, 880, "Writing speed with 32 GB of RAM", "tokens per second, average of four fresh chats, longer is better", ("Now", "Before"), rows, 250, 50, names=112, room=84, versions=99)
+        b.save(f"small-cards-{mode}", h, "Writing speed with 32 GB of RAM. " + " ".join(f"{n}: {v:.0f} tokens per second instead of {o:.0f}." for n, v, o in rows))
+        b = Board(880, mode)
+        h = b.panel(0, 0, 880, "Writing", "tokens per second, longer is better", ("Pyroclast", "Avalon"), write, 160, 40, names=112, room=84, last=True)
+        h += 16 + b.panel(0, h + 16, 880, "Reading", "tokens per second, longer is better", ("Pyroclast", "Avalon"), read, 7000, 1000, names=112, room=84)
+        b.save(f"small-avalon-{mode}", h, f"12 GB of graphics memory, 32 GB of RAM. Writing: Pyroclast {write[-1][1]:.0f}, Avalon {write[-1][2]:.0f} tokens per second. Reading: " + ", ".join(f"{n} {p:,} instead of {a:,}" for n, p, a in read) + ".")
+        b, ink = Board(880, mode), BOARD[mode]
+        blue, soft = ink["c"][0], ink["soft"]
+        b.o.append(f'<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="{soft}"/></marker></defs>')
+        def place(x, w, title, size, part, what):
+            b.box(x, 20, w, 212)
+            b.text(x + 20, 50, title, 17, weight=600)
+            b.text(x + 20, 71, size, 13, True)
+            b.o.append(f'<rect x="{x + 20}" y="90" width="{w - 40}" height="10" rx="5" fill="{ink["line"]}"/><rect x="{x + 20}" y="90" width="{(w - 40) * part:.0f}" height="10" rx="5" fill="{blue}"/>')
+            for i, line in enumerate(what): b.text(x + 20, 128 + i * 21, line, 14, i > 0, 600 if i == 0 else 400)
+        place(20, 216, "SSD", "the model file", .33, ("Word table, 10.7 GiB", "Stays here. Each token", "needs only 16 tiny rows."))
+        place(332, 216, "RAM", "32 GB in the PC", .63, ("Most experts, 20 GiB", "The processor calculates", "with those the card", "does not have."))
+        place(644, 216, "Graphics card", "12, 16 or 20 GB", .9, ("Everything else", "All other parts of the", "model, the chat, and the", "busiest experts."))
+        for x, y, back, label in ((236, 128, False, ("rows",)), (548, 100, False, ("busy", "experts")), (548, 176, True, ("idle", "experts"))):
+            b.o.append(f'<path d="M{x + (90 if back else 6)} {y}H{x + (6 if back else 90)}" stroke="{soft}" stroke-width="2" marker-end="url(#a)"/>')
+            for i, l in enumerate(label): b.o.append(f'<text x="{x + 48}" y="{y + 18 + i * 15}" font-size="12.5" fill="{soft}" text-anchor="middle">{l}</text>')
+        b.save(f"small-how-{mode}", 252, "How Qwen4 fits: the word table stays on the SSD, most experts are in RAM, the busiest ones and everything else on the graphics card. Experts move between RAM and the card all the time.")
+
+
 median = statistics.median
 
 
@@ -385,6 +432,7 @@ for key, m in MODELS.items():
     mine = cells[NEW].get(key) or (writing([f"{m['first']}-writing.json"]), reading([f"{m['first']}-reading.json"]))
     done[key] = compare(key, [mine[0], *(writing([f]) for _, f in m["writing"])], [mine[1], *(reading([f]) for _, f in m["reading"])])
 overview(done)
+small()
 quality()
 hero([(m["banner"], f"{done[k]['write'][0]:.0f}", f"{done[k]['peak']:,.0f}", f"{done[k]['first'][0]:.0f}") for k, m in MODELS.items() if m["banner"]])
 fill("docs/BENCHMARKS.md", "summary", "\n".join(["| Model | Against | Writes | Speedup | Reads up to | Speedup, 2K to 32K prompts | First token |", "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]

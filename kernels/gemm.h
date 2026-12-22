@@ -5,7 +5,7 @@
 // ================================================================ prefill GEMM on the WMMA units
 // Each wave computes P*16 tokens x Q*16 weight rows in registers; TW x NW waves share one staged tile of KS columns in LDS.
 // The matrix unit does 70 T mult-adds/s, fetching operands from LDS is what limits it: big register tiles reuse each fetch.
-// How operands and results lie in the lanes differs between RDNA 3 and RDNA 4: see `mmul` in prelude.h.
+// How operands and results lie in the lanes differs between RDNA 3 and RDNA 4: see `mmul` in prelude.h, also for RDNA 2.
 // Indexed [8 columns][row], so that the lanes of a wave read adjacent 16-byte pieces: no LDS bank conflicts.
 template <int T, int N, int KS> struct Tile { f16x8 x[KS / 8][T]; f16x8 w[KS / 8][N]; };
 template <int P, int Q> struct Acc { f32x8 c[P][Q]; };
@@ -56,8 +56,8 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 m.w[off / 8][r] = lo;
                 m.w[off / 8 + 1][r] = hi;
             }
-        } else if constexpr (FMT == K4T || FMT == K5T || FMT == K6T) { // whole tiles, laid out as for Q8T
-            constexpr int BITS = FMT == K4T ? 4 : FMT == K5T ? 5 : 6;
+        } else if constexpr (FMT == K4T || FMT == K5T || FMT == K6T || FMT == I3T || FMT == I4T) { // whole tiles, laid out as for Q8T
+            constexpr int BITS = FMT == K4T ? 4 : FMT == K5T ? 5 : FMT == K6T ? 6 : FMT == I3T ? 3 : 14;
             const KParts p = kq_parts(w, (i64)rows * K);
 #pragma unroll
             for (int q = l; q < NN * (KS / 32); q += NT) {
@@ -85,6 +85,67 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
 #pragma unroll
                 for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
             }
+        } else if constexpr (FMT == KR4 || FMT == KR5 || FMT == K6 || FMT == XR4) { // rows one after the other, in a K format or IQ4_XS
+            constexpr int BITS = FMT == KR5 ? 5 : FMT == K6 ? 6 : FMT == XR4 ? 14 : 4;
+            const KParts p = kq_parts(w, (i64)rows * K);
+#pragma unroll
+            for (int q = l; q < NN * (KS / 32); q += NT) {
+                const int r = q / (KS / 32), off = (q % (KS / 32)) * 32, row = row0 + r;
+                f16x8 e[4];
+#pragma unroll
+                for (int i = 0; i < 4; ++i) e[i] = (f16x8){0, 0, 0, 0, 0, 0, 0, 0};
+                if (row < rows) {
+                    const i64 b = ((i64)row * K + k0 + off) >> 5;
+                    const u32x4 v = ((const u32x4*)p.low)[b];
+                    const f16x2 sup = ((const f16x2*)p.sup)[b >> 3];
+                    const KScale k = kq_scale<BITS>(p.sc[b], sup);
+                    u32 e0 = 0, e1 = 0;
+                    if constexpr (BITS == 5) e0 = p.ext[b];
+                    if constexpr (BITS == 6) { const u32x2 x = ((const u32x2*)p.ext)[b]; e0 = x.x; e1 = x.y; }
+                    // the byte q below 0x64 is the f16 number 1024 + q; one multiply-add then gives the weight, rounded to f16 once
+                    const f32 c0 = -(k.c0 + 1024.0f * k.a0), c1 = -(k.c1 + 1024.0f * k.a1);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i)
+#pragma unroll
+                        for (int h = 0; h < 2; ++h) {
+                            const u32 c = kq_codes<BITS>(v[i], e0, e1, i, h);
+                            const f16x2 x = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04010400u)), y = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04030402u));
+                            const f32 a = h ? k.a1 : k.a0, o = h ? c1 : c0;
+                            f16x8& d = e[h * 2 + (i >> 1)];
+                            const int at = (i & 1) * 4;
+                            d[at] = (f16)((f32)x.x * a + o); d[at + 1] = (f16)((f32)x.y * a + o); d[at + 2] = (f16)((f32)y.x * a + o); d[at + 3] = (f16)((f32)y.y * a + o);
+                        }
+                }
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+            }
+#ifdef IQ
+        } else if constexpr (FMT == IQ8T || FMT == IQ4T || FMT == IQ4XT) { // whole tiles, laid out as for Q8T: see iq_bytes
+            constexpr int FORM = FMT == IQ8T ? 0 : FMT == IQ4T ? 1 : 2;
+            const IqParts p = iq_parts(w, (i64)rows * K);
+#pragma unroll
+            for (int q = l; q < NN * (KS / 32); q += NT) {
+                const int r = q / (KS / 32), off = (q % (KS / 32)) * 32;
+                const i64 b = ((i64)row0 * K + (i64)k0 * NN + r * KS + off) >> 5;
+                const u32 meta = p.meta[b];
+                const IqBlock g = iq_bytes<FORM>(p.idx[b], p.sgn[b], meta);
+                const f32 unit = p.unit[(i64)(row0 + r) * (K / 256) + ((k0 + off) >> 8)];
+                const f32 a0 = unit * iq_scale(meta, 0), a1 = unit * iq_scale(meta, 1);
+                f16x8 e[4];
+#pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    // the byte weight + 128 below 0x64 is the f16 number 1152 + weight; one multiply-add then gives the weight, rounded to f16 once
+                    const u32 c = g.w[j] ^ 0x80808080u;
+                    const f16x2 x = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04010400u)), y = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04030402u));
+                    const f32 a = j < 4 ? a0 : a1, o = -1152.0f * a;
+                    f16x8& d = e[j >> 1];
+                    const int at = (j & 1) * 4;
+                    d[at] = (f16)((f32)x.x * a + o); d[at + 1] = (f16)((f32)x.y * a + o); d[at + 2] = (f16)((f32)y.x * a + o); d[at + 3] = (f16)((f32)y.y * a + o);
+                }
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+            }
+#endif
         } else if constexpr (FMT == MX4) {
 #pragma unroll
             for (int q = l; q < NN * (KS / 32); q += NT) {
@@ -210,6 +271,10 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 fb[i].hi = m.w[st * 2 + 1][n0 + i * 16 + n];
             }
 #endif
+#if RDNA2
+#pragma unroll
+            for (int j = 0; j < P; ++j) mmuls<FMT == BF16P, Q>(__builtin_bit_cast(Row16, fa[j]), (const Row16 (&)[Q])fb, acc.c[j]);
+#else
 #pragma unroll
             for (int j = 0; j < P; ++j)
 #pragma unroll
@@ -217,6 +282,7 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                     if constexpr (FMT == BF16P) acc.c[j][i] = mmul_b(__builtin_bit_cast(OperandB, fa[j]), __builtin_bit_cast(OperandB, fb[i]), acc.c[j][i]);
                     else acc.c[j][i] = mmul(fa[j], fb[i], acc.c[j][i]);
                 }
+#endif
         }
         barrier();
     }
@@ -233,10 +299,12 @@ template <int TW, int P, int Q, class Store> DEV void gemm_out(const Acc<P, Q>& 
             for (int q = 0; q < 8; ++q) store(mm_token(t0 + j * 16, n, q), n0 + i * 16 + (n & 15), acc.c[j][i][q]);
 }
 
-struct GemmArgs { const u8* w; const u8* s; const f16* x; f16* y; i32 T, K, N; };
+// The groups that run side by side should share what they read: neighbours go along the tokens, or with `rows` along the weight rows
+// (`rows_first` in hip.rs). The numbers are the same either way.
+struct GemmArgs { const u8* w; const u8* s; const f16* x; f16* y; i32 T, K, N, rows; };
 template <int FMT, bool ACT, int TW, int NW, int P, int Q, int KS> DEV void dense_gemm(const GemmArgs& a) {
     LDS Tile<TW * P * 16, NW * Q * 16, KS> m;
-    const int t0 = gid() * TW * P * 16, r0 = gidy() * NW * Q * 16;
+    const int t0 = (a.rows ? gidy() : gid()) * TW * P * 16, r0 = (a.rows ? gid() : gidy()) * NW * Q * 16;
     Acc<P, Q> c;
     gemm<FMT, TW, NW, P, Q, KS>(m, a.w, a.s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
     gemm_out<TW, P, Q>(c, [&](int t, int r, f32 v) {

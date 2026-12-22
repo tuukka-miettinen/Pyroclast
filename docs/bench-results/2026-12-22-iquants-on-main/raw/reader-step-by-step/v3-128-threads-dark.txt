@@ -1,0 +1,13 @@
+$ PYROCLAST_TABLE=Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf cargo test --release rows::tests::drive -- --ignored --nocapture
+rows of 256 bytes, 128 threads, 100663 reads per second at the start
+  65536 rows in 107 ms: 613248 a second
+  262144 rows in 427 ms: 613490 a second
+  65536 rows after 4 s of rest in 242 ms: 270965 a second
+  65536 rows after 4 s of rest in 243 ms: 269929 a second
+  the 16 rows of a token, every 7 ms: 245 us on average, 547 at worst
+with a row now and then: rows of 256 bytes, 128 threads, 572527 reads per second at the start
+  65536 rows after 4 s of rest in 114 ms: 574251 a second
+  65536 rows after 4 s of rest in 108 ms: 604837 a second
+  the 16 rows of a token, every 7 ms: 231 us on average, 340 at worst
+test rows::tests::drive ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 22.09s

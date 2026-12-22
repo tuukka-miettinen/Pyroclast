@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 316" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="Writing speed with 32 GB of RAM. 12 GB card: 148 tokens per second instead of 114. 16 GB card: 186 tokens per second instead of 148. 20 GB card: 210 tokens per second instead of 177.">
+<rect width="880" height="316" rx="14" fill="#0a0a0a"/>
+<rect x="0.5" y="0.5" width="879" height="315" rx="12" fill="#191919" stroke="#2e2e2e"/>
+<text x="24.0" y="40.0" font-size="21" font-weight="600" fill="#f2f2f2">Writing speed with 32 GB of RAM</text>
+<text x="24.0" y="64.0" font-size="13" font-weight="400" fill="#9c9c9c">tokens per second, average of four fresh chats, longer is better</text>
+<rect x="24" y="88" width="12" height="12" rx="3" fill="#338ced"/>
+<text x="42.0" y="98.5" font-size="13" font-weight="400" fill="#9c9c9c">Now</text>
+<rect x="85.2" y="88" width="12" height="12" rx="3" fill="#858585"/>
+<text x="103.2" y="98.5" font-size="13" font-weight="400" fill="#9c9c9c">Before</text>
+<text x="856.0" y="98.5" font-size="12.5" font-weight="500" fill="#9c9c9c" text-anchor="end">Change</text>
+<path d="M136.0 120V278" stroke="#2e2e2e"/>
+<text x="136.0" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">0</text>
+<path d="M251.6 120V278" stroke="#2e2e2e"/>
+<text x="251.6" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">50</text>
+<path d="M367.2 120V278" stroke="#2e2e2e"/>
+<text x="367.2" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">100</text>
+<path d="M482.8 120V278" stroke="#2e2e2e"/>
+<text x="482.8" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">150</text>
+<path d="M598.4 120V278" stroke="#2e2e2e"/>
+<text x="598.4" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">200</text>
+<path d="M714.0 120V278" stroke="#2e2e2e"/>
+<text x="714.0" y="297" font-size="12" fill="#9c9c9c" text-anchor="middle">250</text>
+<text x="24.0" y="147.5" font-size="14" font-weight="400" fill="#f2f2f2">12 GB card</text>
+<text x="856.0" y="148.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">+30%</text>
+<path d="M136.0 128h338.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-338.2z" fill="#338ced"/>
+<text x="486.2" y="139.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">148.0</text>
+<text x="530.2" y="139.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Now</text>
+<path d="M136.0 144h259.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-259.8z" fill="#858585"/>
+<text x="407.8" y="155.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">114.1</text>
+<text x="451.8" y="155.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Before</text>
+<text x="24.0" y="199.5" font-size="14" font-weight="400" fill="#f2f2f2">16 GB card</text>
+<text x="856.0" y="200.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">+26%</text>
+<path d="M136.0 180h426.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-426.7z" fill="#338ced"/>
+<text x="574.7" y="191.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">186.3</text>
+<path d="M136.0 196h338.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-338.9z" fill="#858585"/>
+<text x="486.9" y="207.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">148.3</text>
+<text x="24.0" y="251.5" font-size="14" font-weight="400" fill="#f2f2f2">20 GB card</text>
+<text x="856.0" y="252.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">+18%</text>
+<path d="M136.0 232h481.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-481.1z" fill="#338ced"/>
+<text x="629.1" y="243.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">209.8</text>
+<path d="M136.0 248h405.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-405.5z" fill="#858585"/>
+<text x="553.5" y="259.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">177.1</text>
+</svg>

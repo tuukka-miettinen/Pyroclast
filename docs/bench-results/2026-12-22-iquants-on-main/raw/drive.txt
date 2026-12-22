@@ -1,0 +1,48 @@
+$ PYROCLAST_TABLE=Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf cargo test --release rows::tests::drive -- --ignored --nocapture
+rows of 72 bytes, 128 threads, 118079 reads per second at the start
+  65536 rows in 103 ms: 638249 a second
+  262144 rows in 410 ms: 640029 a second
+  65536 rows after 4 s of rest in 157 ms: 416350 a second
+  65536 rows after 4 s of rest in 157 ms: 418522 a second
+  the 16 rows of a token, every 7 ms: 219 us on average, 1465 at worst
+  the 16 rows of a token, every 15 ms: 298 us on average, 449 at worst
+with a row now and then: rows of 72 bytes, 128 threads, 627394 reads per second at the start
+  65536 rows after 4 s of rest in 107 ms: 612855 a second
+  65536 rows after 4 s of rest in 103 ms: 637474 a second
+  the 16 rows of a token, every 7 ms: 192 us on average, 795 at worst
+  the 16 rows of a token, every 15 ms: 191 us on average, 330 at worst
+test rows::tests::drive ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 30.99s
+
+$ PYROCLAST_TABLE=Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf cargo test --release rows::tests::drive -- --ignored --nocapture
+rows of 256 bytes, 128 threads, 100654 reads per second at the start
+  65536 rows in 105 ms: 621373 a second
+  262144 rows in 427 ms: 614296 a second
+  65536 rows after 4 s of rest in 245 ms: 266958 a second
+  65536 rows after 4 s of rest in 254 ms: 258160 a second
+  the 16 rows of a token, every 7 ms: 250 us on average, 538 at worst
+  the 16 rows of a token, every 15 ms: 335 us on average, 856 at worst
+with a row now and then: rows of 256 bytes, 128 threads, 570174 reads per second at the start
+  65536 rows after 4 s of rest in 111 ms: 589760 a second
+  65536 rows after 4 s of rest in 108 ms: 606538 a second
+  the 16 rows of a token, every 7 ms: 231 us on average, 401 at worst
+  the 16 rows of a token, every 15 ms: 234 us on average, 411 at worst
+test rows::tests::drive ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 31.32s
+
+$ PYROCLAST_TABLE=Dark-Frost-35B-NVFP4-Q8dense.gguf cargo test --release rows::tests::drive -- --ignored --nocapture
+rows of 128 bytes, 128 threads, 105299 reads per second at the start
+  65536 rows in 106 ms: 619415 a second
+  262144 rows in 414 ms: 633733 a second
+  65536 rows after 4 s of rest in 192 ms: 341413 a second
+  65536 rows after 4 s of rest in 179 ms: 365350 a second
+  the 16 rows of a token, every 7 ms: 244 us on average, 441 at worst
+  the 16 rows of a token, every 15 ms: 334 us on average, 838 at worst
+with a row now and then: rows of 128 bytes, 128 threads, 577909 reads per second at the start
+  65536 rows after 4 s of rest in 108 ms: 609222 a second
+  65536 rows after 4 s of rest in 105 ms: 625947 a second
+  the 16 rows of a token, every 7 ms: 213 us on average, 476 at worst
+  the 16 rows of a token, every 15 ms: 212 us on average, 573 at worst
+test rows::tests::drive ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 31.09s
+

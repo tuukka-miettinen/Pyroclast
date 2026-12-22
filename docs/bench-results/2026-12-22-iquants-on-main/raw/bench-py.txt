@@ -1,0 +1,25 @@
+Pyroclast at http://127.0.0.1:8083: 10240 of 10240 experts in VRAM, context 524,288
+warmup                     completed    0.10 s, 415 tok/s read, 101 tok/s wrote
+performance-short-r1       truncated    2.34 s, 597 tok/s read, 228 tok/s wrote
+performance-prompt-4k-r1   truncated    3.18 s, 6174 tok/s read, 225 tok/s wrote
+performance-prompt-16k-r1  truncated    6.07 s, 6056 tok/s read, 214 tok/s wrote
+performance-short-r2       truncated    2.35 s, 214 tok/s read, 245 tok/s wrote
+performance-prompt-4k-r2   truncated    3.20 s, 6184 tok/s read, 223 tok/s wrote
+performance-prompt-16k-r2  truncated    5.97 s, 6062 tok/s read, 223 tok/s wrote
+performance-short-r3       truncated    2.43 s, 207 tok/s read, 236 tok/s wrote
+performance-prompt-4k-r3   truncated    3.18 s, 6190 tok/s read, 226 tok/s wrote
+performance-prompt-16k-r3  truncated    5.95 s, 6058 tok/s read, 225 tok/s wrote
+sanity-I1                  completed    0.29 s, 179 tok/s read, 478 tok/s wrote | PASS
+sanity-I2                  completed    0.22 s, 623 tok/s read, 142 tok/s wrote | FAIL: answer is not one JSON value: Expecting value: line 1 column 1 (char 0)
+sanity-I3                  completed    0.13 s, 569 tok/s read, 406 tok/s wrote | PASS
+sanity-I4                  completed    0.09 s, 470 tok/s read, 111 tok/s wrote | PASS
+sanity-R1                  completed    0.94 s, 6238 tok/s read, 182 tok/s wrote | PASS
+sanity-R2                  completed    1.02 s, 5688 tok/s read, 198 tok/s wrote | PASS
+sanity-R3                  completed    3.72 s, 6031 tok/s read, 181 tok/s wrote | PASS
+sanity-R4                  completed    4.02 s, 5711 tok/s read, 258 tok/s wrote | FAIL: answer is not one JSON value: Expecting value: line 1 column 1 (char 0)
+sanity-T1                  completed    0.39 s, 654 tok/s read, 314 tok/s wrote | PASS
+sanity-T2                  completed    0.28 s, 1678 tok/s read, 264 tok/s wrote | PASS
+sanity-T3                  completed    0.29 s, 1755 tok/s read, 322 tok/s wrote | PASS
+sanity-T4                  completed    0.25 s, 1671 tok/s read, 324 tok/s wrote | PASS
+
+wrote standard-dark-frost/2026-12-22-pyroclast-xtx-182309  (sanity 10/12)

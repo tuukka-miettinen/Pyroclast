@@ -1,0 +1,42 @@
+ok      health on both ports  | qwen4, context 524288, 10240 experts in VRAM
+ok      models  | Qwen4-Dark-Frost-35B-RCO-Imatrix-IQ3_XXS
+ok      web pages refused, proxies served  | [200, 200, 403, 403, 403]
+ok      short answer without reasoning  | 391
+ok      streamed answer with reasoning  | ☕ Air molecules scatter short blue light waves in every direction, so the sky looks blue — which is why skywat
+ok      drafted tokens reported  | 25 of 54 right, 61 written
+ok      stats
+ok      tool calls  | [{'city': 'Oslo'}, {'city': 'Lima'}]
+ok      answer from the tool results  | Here's the current weather in both cities:  - **Oslo:** -3°C with snow ❄️ - **Lima:** 24°C and sunny ☀️  Quite
+ok      earlier part of the chat reused  | read 28 of 344 tokens
+ok      an answer sent back with other spaces is not read again  | wrote 188, then read 14 tokens
+ok      a new chat does not read the same instructions again  | read 4092, then 13 tokens
+fizz:11: SyntaxWarning: "\ " is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\ "? A raw string is also an option.
+ok      a whole file as tool argument is valid Python  | 1462 characters
+ok      forced tool
+ok      required tool
+ok      stop string  | 7 8 9 10 11 
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt  | request (600023 tokens) exceeds the available context size (524288 tokens), try 
+ok      JSON by a schema  | {   "name": "Ada Lovelace",   "age": 36,   "city": "London" }
+ok      the schema holds even against the wish for a poem  | {   "mood": "wild",   "score": 0.9,   "lines": [     "The sea keeps no secrets,",     "only rhythms —",     "salt vowels repeated",     "against the s
+ok      any JSON object  | {"instruction": "List three fruits with their colours.", "response": "1. Apple – red\n2. Banana – ye
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing  | {'none': 200, 'zero': 200, 'frequency': 13, 'presence': 200, 'repeat': 1, 'vllm': 1}
+ok      sees a picture  | 123 tokens in 664 ms: red, blue
+ok      goes on talking about a picture without reading it again  | read 24 of 207 tokens
+ok      another picture of the same size is not mixed up with it  | The picture shows a **green circle**.
+ok      two pictures in one message  | Second
+ok      a picture from a tool  | Green
+ok      damaged pictures and links get error 400
+ok      client leaves while the answer is written  | free after 0.1 s
+ok      client leaves while a long prompt is read  | free after 0.1 s
+ok      the cancelled prompt sent again is read correctly  | 16384 of 73381 tokens reused; **Line 4321: 4066** **Line 77: 9343**
+ok      context grows while writing  | 3821 to 4713 tokens
+ok      switching between two long chats keeps both  | reused 12535 and 12494 of 12536 tokens, ready in 198 ms
+ok      same text after a switch as without one  | 300 tokens: Item 650 has code **13752** (owner Cy).  Items 640–649:  | Item | Code | Owner | |------|-
+ok      the restored chat knows its own document  | code 13752
+ok      four requests at once, answers not mixed up
+ok      idle again
+ALL CHECKS PASSED

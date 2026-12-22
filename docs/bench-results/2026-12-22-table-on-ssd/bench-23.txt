@@ -1,0 +1,78 @@
+=== 20-32: exit 0, 16 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 20 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 4.00
+  RAM is short: the word table for the layers (10.7 GiB) stays on the drive: 565 thousand reads per second
+  page-locked 0.3 GiB of RAM in 0.0 s
+  weights loaded after 3.0 s (2.36 GiB in VRAM)
+  page-locked 20.1 GiB of RAM in 2.5 s
+  RAM is short: 1408 experts stay in VRAM only, the other 9088 take 20.1 GiB of RAM
+  ready after 10.8 s: 5759 of 10240 experts in VRAM, context up to 335872, prompts in chunks of 16384, 90 us per expert over PCIe
+  reading prompts: this processor takes 1.5 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 3.1 times to calculate, and gets less to do
+round 1: read 8000 tokens in 1.226 s = 6523 tok/s  (waiting 0.91, planning 0.01, CPU 0.19, end 0.00 s)
+         wrote 256 tokens: 280.6 tok/s, 96.5% of experts in VRAM, 11.1 cold per token, CPU 0.49 ms per token, 260 swaps, 2.74 tokens per pass (163 of 205 guesses right)
+round 2: read 8000 tokens in 1.161 s = 6893 tok/s  (waiting 1.05, planning 0.01, CPU 0.02, end 0.01 s)
+         wrote 256 tokens: 239.0 tok/s, 86.7% of experts in VRAM, 42.7 cold per token, CPU 1.71 ms per token, 358 swaps, 3.19 tokens per pass (176 of 196 guesses right)
+=== 16-32: exit 0, 15 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 16 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 4.00
+  RAM is short: the word table for the layers (10.7 GiB) stays on the drive: 415 thousand reads per second
+  page-locked 0.3 GiB of RAM in 0.0 s
+  weights loaded after 1.3 s (2.36 GiB in VRAM)
+  page-locked 20.1 GiB of RAM in 2.3 s
+  RAM is short: 1408 experts stay in VRAM only, the other 9088 take 20.1 GiB of RAM
+  ready after 8.7 s: 3925 of 10240 experts in VRAM, context up to 151552, prompts in chunks of 16384, 90 us per expert over PCIe
+  reading prompts: this processor takes 1.5 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 3.1 times to calculate, and gets less to do
+round 1: read 8000 tokens in 1.212 s = 6599 tok/s  (waiting 0.89, planning 0.01, CPU 0.20, end 0.00 s)
+         wrote 256 tokens: 213.4 tok/s, 89.5% of experts in VRAM, 33.6 cold per token, CPU 1.43 ms per token, 462 swaps, 2.58 tokens per pass (157 of 206 guesses right)
+round 2: read 8000 tokens in 1.163 s = 6877 tok/s  (waiting 1.07, planning 0.01, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 138.0 tok/s, 74.4% of experts in VRAM, 82.0 cold per token, CPU 3.11 ms per token, 526 swaps, 2.16 tokens per pass (138 of 203 guesses right)
+=== 12-32: exit 0, 17 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 12 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 3.25
+  RAM is short: the word table for the layers (10.7 GiB) stays on the drive: 496 thousand reads per second
+  page-locked 0.3 GiB of RAM in 0.0 s
+  weights loaded after 1.3 s (2.36 GiB in VRAM)
+  page-locked 20.2 GiB of RAM in 2.2 s
+  RAM is short: 1344 experts stay in VRAM only, the other 9152 take 20.2 GiB of RAM
+  ready after 8.5 s: 2436 of 10240 experts in VRAM, context up to 73728, prompts in chunks of 4096, 90 us per expert over PCIe
+  reading prompts: this processor takes 1.5 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 3.1 times to calculate, and gets less to do
+round 1: read 8000 tokens in 1.448 s = 5523 tok/s  (waiting 0.87, planning 0.02, CPU 0.50, end 0.00 s)
+         wrote 256 tokens: 144.9 tok/s, 73.2% of experts in VRAM, 85.6 cold per token, CPU 3.41 ms per token, 304 swaps, 2.60 tokens per pass (158 of 201 guesses right)
+round 2: read 8000 tokens in 1.335 s = 5994 tok/s  (waiting 0.88, planning 0.02, CPU 0.39, end 0.00 s)
+         wrote 256 tokens: 106.6 tok/s, 49.9% of experts in VRAM, 160.2 cold per token, CPU 6.11 ms per token, 320 swaps, 2.55 tokens per pass (156 of 172 guesses right)
+=== 8-32: exit 1, 2 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 8 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 2.00
+  RAM is short: the word table for the layers (10.7 GiB) stays on the drive: 494 thousand reads per second
+  page-locked 0.3 GiB of RAM in 0.0 s
+  weights loaded after 1.3 s (2.36 GiB in VRAM)
+not enough RAM: 22.6 GiB is free, and with the VRAM this graphics card has left 1.0 more is needed.
+Close other programs, or use a smaller model file.
+=== 24-32: exit 0, 16 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 4.00
+  RAM is short: with --table disk the word table for the layers (10.7 GiB) would stay on the SSD, for a longer context
+  page-locked 11.0 GiB of RAM in 1.0 s
+  weights loaded after 4.8 s (2.36 GiB in VRAM)
+  page-locked 9.6 GiB of RAM in 1.1 s
+  RAM is short: 6208 experts stay in VRAM only, the other 4288 take 9.6 GiB of RAM
+  ready after 11.1 s: 7585 of 10240 experts in VRAM, context up to 81920, prompts in chunks of 8192, 90 us per expert over PCIe
+  reading prompts: this processor takes 1.5 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 3.1 times to calculate, and gets less to do
+round 1: read 8000 tokens in 1.125 s = 7112 tok/s  (waiting 1.04, planning 0.01, CPU 0.05, end 0.01 s)
+         wrote 256 tokens: 288.6 tok/s, 96.9% of experts in VRAM, 9.8 cold per token, CPU 0.42 ms per token, 343 swaps, 2.74 tokens per pass (163 of 203 guesses right)
+round 2: read 8000 tokens in 1.121 s = 7134 tok/s  (waiting 1.08, planning 0.01, CPU 0.01, end 0.01 s)
+         wrote 256 tokens: 230.4 tok/s, 91.5% of experts in VRAM, 27.1 cold per token, CPU 1.10 ms per token, 392 swaps, 2.43 tokens per pass (151 of 194 guesses right)
+=== 24-32-q8: exit 0, 19 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 4.00
+  RAM is short: the word table for the layers (20.3 GiB) stays on the drive: 625 thousand reads per second
+  page-locked 0.5 GiB of RAM in 0.1 s
+  weights loaded after 1.9 s (3.86 GiB in VRAM)
+  page-locked 19.9 GiB of RAM in 2.1 s
+  RAM is short: 4224 experts stay in VRAM only, the other 6272 take 19.9 GiB of RAM
+  ready after 11.2 s: 4752 of 10240 experts in VRAM, context up to 36864, prompts in chunks of 4096, 128 us per expert over PCIe
+  reading prompts: this processor takes 1.0 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 3.0 times to calculate, and gets less to do
+round 1: read 8000 tokens in 1.397 s = 5725 tok/s  (waiting 0.85, planning 0.01, CPU 0.47, end 0.00 s)
+         wrote 256 tokens: 149.6 tok/s, 85.0% of experts in VRAM, 47.9 cold per token, CPU 2.44 ms per token, 304 swaps, 2.50 tokens per pass (154 of 202 guesses right)
+round 2: read 8000 tokens in 1.265 s = 6326 tok/s  (waiting 0.85, planning 0.01, CPU 0.35, end 0.00 s)
+         wrote 256 tokens: 122.1 tok/s, 68.7% of experts in VRAM, 100.0 cold per token, CPU 4.64 ms per token, 304 swaps, 2.71 tokens per pass (162 of 175 guesses right)
+=== 20-32-ram (--table ram): exit 1, 5 s
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 20 GiB), processor with 16 cores, AVX2 | other programs hold 1.8 GiB of VRAM, reserving 4.00
+  page-locked 11.0 GiB of RAM in 1.0 s
+  weights loaded after 4.8 s (2.36 GiB in VRAM)
+not enough RAM: 12.0 GiB is free, and with the VRAM this graphics card has left 1.6 more is needed.
+Close other programs, or use a smaller model file.

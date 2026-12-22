@@ -387,6 +387,8 @@ KERNEL WG(256) void d_copy(CopyArgs a) {
     ((u32x4*)a.dst)[i] = ((const u32x4*)a.src)[i];
 }
 struct FlagArgs { u32* flag; u32 v; };
+struct StampArgs { u64* out; };
+KERNEL WG(1) void d_stamp(StampArgs a) { *(volatile u64*)a.out = __builtin_readsteadycounter(); }
 KERNEL WG(1) void d_flag(FlagArgs a) {
     __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "");
     host_store(a.flag, a.v);

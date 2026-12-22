@@ -35,6 +35,14 @@ impl Store {
     /// An expert's copy in RAM; it must have one.
     #[inline] pub fn at(&self, e: usize) -> *const u8 { self.addr(self.place[e].load(Acquire)) }
     pub fn has(&self, e: usize) -> bool { self.place[e].load(Acquire) != NONE }
+    /// Its place in page-locked RAM, if it has one.
+    pub fn locked_place(&self, e: usize) -> Option<u32> { self.place.get(e).map(|p| p.load(Acquire)).filter(|&p| (p as usize) < self.locked) }
+    /// The address of the page-locked RAM for the GPU, if all of it is one piece there.
+    pub fn for_gpu(&self) -> Option<Ptr> {
+        let at = |p: usize| crate::hip::device_ptr(self.addr(p as u32)).ok();
+        let base = if self.locked > 0 { at(0)? } else { return None };
+        (0..self.locked).all(|p| at(p) == Some(base + (p * self.slot) as Ptr)).then_some(base)
+    }
     /// Whether the GPU can fetch it by itself.
     pub fn is_locked(&self, e: usize) -> bool { (self.place[e].load(Acquire) as usize) < self.locked }
 

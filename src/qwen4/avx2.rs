@@ -1,10 +1,11 @@
 // The experts' maths with AVX2, for processors without AVX-512. It does the same sums in the same order as avx512.rs, eight numbers
 // at a time instead of sixteen, so the results are the same to the last bit: change both together.
 use super::experts::{place, TILE};
-use super::kq::{ext_at, Matrix, Scales};
+use super::iq;
+use super::kq::{ext_at, Matrix, Scales, NL};
 use super::nv::UE;
 use crate::cpu::sum16;
-use crate::gguf::{Q5_K, Q6_K};
+use crate::gguf::{IQ4_XS, Q5_K, Q6_K};
 use std::arch::x86_64::*;
 
 /// x / (1 + e^-x)
@@ -119,6 +120,7 @@ unsafe fn k_block<const TY: u32>(low: *const u8, ext: *const u32, k: usize) -> [
     let v = _mm256_broadcastsi128_si256(_mm_loadu_si128(low.add(k * 16) as _));
     let mut q = _mm256_and_si256(_mm256_srlv_epi64(v, _mm256_setr_epi64x(0, 0, 4, 4)), _mm256_set1_epi8(15));
     let upper = |p: *const u32| _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(p.read_unaligned() as i32), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)), _mm256_set1_epi8(1));
+    if TY == IQ4_XS { q = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128(NL.as_ptr() as _)), q); }
     if TY == Q5_K { q = _mm256_or_si256(q, _mm256_slli_epi16::<4>(upper(ext.add(k)))); }
     if TY == Q6_K { q = _mm256_or_si256(q, _mm256_or_si256(_mm256_slli_epi16::<4>(upper(ext.add(k * 2))), _mm256_slli_epi16::<5>(upper(ext.add(k * 2 + 1))))); }
     let (a, b) = (_mm256_castsi256_si128(q), _mm256_extracti128_si256::<1>(q));
@@ -239,6 +241,76 @@ pub unsafe fn n_gemm<const KB: usize>(m: *const u8, n: usize, x: &[*const f32], 
             let pp = piece.0.as_mut_ptr();
             for b in 0..NR * 2 {
                 let v = n_block(m, sc, at + b);
+                for i in 0..4 { _mm256_store_ps(pp.add(b * 32 + i * 8), v[i]); }
+            }
+            meet(&piece, x, c * 32, &mut a);
+        }
+        for (t, yt) in y.iter().enumerate() { for r in 0..NR { *yt.add(q + r) = sum16(a[t][r]); } }
+    }
+}
+
+// ---------------------------------------------------------------- i-quants, see iq.rs
+/// 32 weights as four vectors of f32, each times its scale: exact.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn i_block(m: iq::Matrix, g: &iq::Grids, k: usize, unit: f32) -> [__m256; 4] {
+    let (w, s, meta) = m.raw(g, k);
+    let w = _mm256_set_epi64x(w[3] as i64, w[2] as i64, w[1] as i64, w[0] as i64);
+    // bit i of the signs as byte i: all ones where the weight is negative
+    let s = _mm256_shuffle_epi8(_mm256_set1_epi32(s as i32), _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3));
+    let bit = _mm256_set1_epi64x(0x8040_2010_0804_0201u64 as i64);
+    let s = _mm256_cmpeq_epi8(_mm256_and_si256(s, bit), bit);
+    let w = _mm256_sub_epi8(_mm256_xor_si256(w, s), s);
+    let (lo, hi) = (_mm256_castsi256_si128(w), _mm256_extracti128_si256::<1>(w));
+    let v = |c: __m128i, i: usize| _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(c)), _mm256_set1_ps(iq::Matrix::scale(meta, i, unit)));
+    [v(lo, 0), v(_mm_unpackhi_epi64(lo, lo), 0), v(hi, 1), v(_mm_unpackhi_epi64(hi, hi), 1)]
+}
+/// The next 64 columns of `rows` rows: indices, signs and scales.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn i_ahead(m: iq::Matrix, at: usize, rows: usize) {
+    for (part, size) in [(0, 8), (iq::sgn_at(m.n), 4), (iq::meta_at(m.n), 2)] {
+        for l in 0..rows * 2 * size / 64 { _mm_prefetch::<_MM_HINT_T0>(m.m.add(part + (at + TILE * 2) * size + l * 64) as _); }
+    }
+}
+/// 32 rows from row `q` on, times x.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn i_rows32<const KB: usize>(m: iq::Matrix, q: usize, x: *const f32, out: &mut [f32; 32]) {
+    let g = iq::tables();
+    let mut a = [[_mm256_setzero_ps(); 2]; 32];
+    for c in (0..KB).step_by(2) {
+        let at = place(q, c, KB);
+        if c + 2 < KB { i_ahead(m, at, 32); }
+        let xp = x.add(c * 32);
+        let x = |i: usize| _mm256_loadu_ps(xp.add(i * 8));
+        for r in 0..32 {
+            let unit = m.unit(q + r, c, KB);
+            let u = i_block(m, g, at + r * 2, unit);
+            let w = i_block(m, g, at + r * 2 + 1, unit);
+            for h in 0..2 {
+                let d = _mm256_fmadd_ps(u[2 + h], x(2 + h), _mm256_mul_ps(u[h], x(h)));
+                let e = _mm256_fmadd_ps(w[2 + h], x(6 + h), _mm256_mul_ps(w[h], x(4 + h)));
+                a[r][h] = _mm256_add_ps(a[r][h], _mm256_add_ps(d, e));
+            }
+        }
+    }
+    for r in 0..32 { out[r] = sum16(a[r]); }
+}
+/// Y[t][r] = W[r] . X[t] for up to 32 tokens: a piece of NR rows x 64 columns is decoded once into L1 and meets all of them.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn i_gemm<const KB: usize>(m: iq::Matrix, x: &[*const f32], rows: usize, y: &[*mut f32]) {
+    let mut piece = Piece([0.0; NR * 64]);
+    let g = iq::tables();
+    for q in (0..rows).step_by(NR) {
+        let mut a: Sums = [[[_mm256_setzero_ps(); 2]; NR]; 32];
+        for c in (0..KB).step_by(2) {
+            let at = place(q, c, KB);
+            if c + 2 < KB { i_ahead(m, at, NR); }
+            let pp = piece.0.as_mut_ptr();
+            for b in 0..NR * 2 {
+                let v = i_block(m, g, at + b, m.unit(q + b / 2, c, KB));
                 for i in 0..4 { _mm256_store_ps(pp.add(b * 32 + i * 8), v[i]); }
             }
             meet(&piece, x, c * 32, &mut a);

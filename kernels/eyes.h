@@ -21,10 +21,11 @@ struct VGemmArgs {
     const f32* bias;
 #endif
 };
-KERNEL WG(128) void v_gemm(VGemmArgs a) {
+// Eight waves with 4 x 2 blocks each, here and below: two or three sums of 4 x 4 would not fit into a wave's registers.
+KERNEL WG(256) void v_gemm(VGemmArgs a) {
     LDS Tile<128, 128, 32> m;
     const int t0 = gid() * 128, r0 = gidy() * 128;
-    Acc<4, 4> c, rest;
+    Acc<4, 2> c, rest;
     auto part = [&](int t, int k, bool left) {
         const f32x8 v = *(const f32x8*)(a.x + (i64)(t0 + t) * a.K + k);
         typedef u16 u16x8 __attribute__((ext_vector_type(8)));
@@ -33,8 +34,8 @@ KERNEL WG(128) void v_gemm(VGemmArgs a) {
         for (int i = 0; i < 8; ++i) { const u16 h = to_bf16(v[i]); o[i] = left ? to_bf16(v[i] - as_f32((u32)h << 16)) : h; }
         return __builtin_bit_cast(f16x8, o);
     };
-    gemm<BF16P, 2, 2, 4, 4, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, false); }, c);
-    gemm<BF16P, 2, 2, 4, 4, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, true); }, rest);
+    gemm<BF16P, 2, 4, 4, 2, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, false); }, c);
+    gemm<BF16P, 2, 4, 4, 2, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, true); }, rest);
     plus(c, rest);
     gemm_out<2>(c, [&](int t, int r, f32 v) {
         if (t0 + t >= a.T || r0 + r >= a.N) return;
@@ -55,19 +56,19 @@ struct VLookArgs { const f16* q; const f16* k; const f16* v; f32* s; f16* p; f32
 };
 // (a + a') * (b + b') without a' * b', which is below what f32 resolves
 
-KERNEL WG(128) void v_dot(VLookArgs a) {
+KERNEL WG(256) void v_dot(VLookArgs a) {
     LDS Tile<128, 128, 32> m;
     const int h = gid() / (VQ / 128), t0 = gid() % (VQ / 128) * 128, r0 = gidy() * 128;
-    Acc<4, 4> c, rest;
+    Acc<4, 2> c, rest;
     const f16* q = a.q + ((i64)h * a.n + a.q0) * VK;
     const f16* k = a.k + (i64)h * a.n * VK;
     const i64 left = (i64)a.n * 16 * VK;
     auto xr = [&](int t) { return q + (i64)(t0 + t) * VK; };
     auto xl = [&](int t) { return q + left + (i64)(t0 + t) * VK; };
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xr, c);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(k + left), 0, VK, r0, a.n, a.cnt - t0, xr, rest);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xr, c);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)(k + left), 0, VK, r0, a.n, a.cnt - t0, xr, rest);
     plus(c, rest);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
     plus(c, rest);
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * VQ + t0 + t) * a.np + r0 + r] = v * VSCALE; });
 }
@@ -97,18 +98,18 @@ KERNEL WG(256) void v_soft(VLookArgs a) {
     barrier();
     if (l == 0) { z = 0; for (int i = 0; i < 8; ++i) z += r[i]; a.z[row] = 1.0f / z; }
 }
-KERNEL WG(128) void v_val(VLookArgs a) {
+KERNEL WG(256) void v_val(VLookArgs a) {
     LDS Tile<128, 128, 32> m;
     const int h = gid() / (VQ / 128), t0 = gid() % (VQ / 128) * 128, k0 = gidy() * 1024, len = a.np - k0 < 1024 ? a.np - k0 : 1024;
-    Acc<4, 4> c, rest;
+    Acc<4, 2> c, rest;
     const f16* p = a.p + (i64)(h * VQ + t0) * a.np + k0;
     const f16* v = a.v + (i64)h * VK * a.np + k0;
     auto xr = [&](int t) { return p + (i64)t * a.np; };
     auto xl = [&](int t) { return p + (i64)(16 * VQ + t) * a.np; };
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xr, c, len);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)(v + (i64)16 * VK * a.np), 0, a.np, 0, VK, a.cnt - t0, xr, rest, len);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xr, c, len);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)(v + (i64)16 * VK * a.np), 0, a.np, 0, VK, a.cnt - t0, xr, rest, len);
     plus(c, rest);
-    gemm<F16P, 2, 2, 4, 4, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xl, rest, len);
+    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xl, rest, len);
     plus(c, rest);
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt) a.part[((i64)(h * VQ + t0 + t) * a.parts + gidy()) * 128 + r] = v; });
 }

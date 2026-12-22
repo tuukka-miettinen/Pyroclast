@@ -19,31 +19,31 @@ Against [Avalon-TP](https://github.com/chaples55/Avalon-TP) on the same PC, in t
 
 | Task | Pyroclast | Avalon-TP<br>DFlash2 drafts | Avalon-TP<br>MTP drafts | Speedup<br>over the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| File edit | 216.4 | 125.1 | 113.3 | 1.73x |
-| Math | 210.8 | 126.7 | 115.7 | 1.66x |
-| JSON | 209.2 | 118.1 | 111.3 | 1.77x |
-| Code | 196.8 | 111.9 | 108.1 | 1.76x |
-| Summary | 181.8 | 116.6 | 112.4 | 1.56x |
-| Reasoning | 180.7 | 94.6 | 104.5 | 1.73x |
-| Prose | 170.5 | 104.2 | 98.9 | 1.64x |
-| Chat | 161.3 | 82.8 | 85.3 | 1.89x |
-| **Weighted average** | **191.9** | **110.0** | **107.4** | **1.74x** |
+| JSON | 218.8 | 118.1 | 111.3 | 1.85x |
+| Math | 218.6 | 126.7 | 115.7 | 1.73x |
+| File edit | 218.4 | 125.1 | 113.3 | 1.75x |
+| Summary | 202.9 | 116.6 | 112.4 | 1.74x |
+| Code | 194.1 | 111.9 | 108.1 | 1.74x |
+| Reasoning | 174.2 | 94.6 | 104.5 | 1.67x |
+| Chat | 164.4 | 82.8 | 85.3 | 1.93x |
+| Prose | 161.3 | 104.2 | 98.9 | 1.55x |
+| **Weighted average** | **192.2** | **110.0** | **107.4** | **1.75x** |
 
 **Reading** (prompt tokens per second, median of 8, nothing reused from earlier chats)
 
 | Prompt | Pyroclast | Avalon-TP<br>16,384-token blocks | Avalon-TP<br>4,096-token blocks | Speedup<br>over the faster one |
 | --- | ---: | ---: | ---: | ---: |
-| 2K tokens | 4,011 | 721 | 818 | 4.90x |
-| 8K tokens | 4,767 | 1,477 | 1,176 | 3.23x |
-| 16K tokens | 4,791 | 1,814 | 1,330 | 2.64x |
-| 32K tokens | 4,682 | 1,783 | 1,311 | 2.63x |
+| 2K tokens | 4,356 | 721 | 818 | 5.33x |
+| 8K tokens | 5,186 | 1,477 | 1,176 | 3.51x |
+| 16K tokens | 5,350 | 1,814 | 1,330 | 2.95x |
+| 32K tokens | 5,281 | 1,783 | 1,311 | 2.96x |
 
-**Time to the first token:** 173 ms against 867 ms (weighted median).
+**Time to the first token:** 171 ms against 867 ms (weighted median).
 
 <!-- end of nemochonk -->
 
-Same thinking effort for both. Pyroclast 0.2.0 ran on 21 December, Avalon-TP on the 20th, before the graphics card's power limit was lowered;
-that can only have helped Avalon-TP. Avalon-TP is tuned for other
+Same thinking effort for both. Pyroclast 0.3.0 ran on 22 December, Avalon-TP on the 20th. The graphics card's power limit was changed in between, so it may
+not have been the same for both. Avalon-TP is tuned for other
 hardware (RX 7900 XT) and needed a small fix to finish the test here. Its author measured it on one and two RX 7900 XT:
 [those numbers](older-runs.md#betterbench---quick-same-benchmark-as-the-avalon-tp-card).
 
@@ -72,7 +72,7 @@ Measured one by one with an early version.
 
 ## Saved runs
 
-[Pyroclast 0.2.0](../bench-results/v0.2.0/README.md) ·
+[Pyroclast 0.3.0](../bench-results/v0.3.0/README.md) · [0.2.2](../bench-results/v0.2.2/README.md) · [0.2.0](../bench-results/v0.2.0/README.md) ·
 [side by side with Avalon-TP](../bench-results/2026-12-20-betterbench-same-pc/README.md) ·
 [old against new version](../bench-results/2026-12-20-betterbench-faster/README.md) ·
 [what made it faster](../bench-results/2026-12-20-skip-zeros/README.md) ·

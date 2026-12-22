@@ -1,0 +1,21 @@
+$ cargo build --release --features as-rdna4
+$ pyroclast iq-test (as-rdna4)
+133 lines "off by"
+iq-test: PASS
+$ pyroclast search-test (as-rdna4)
+      6 search-test: PASS
+
+Logits of the last 60 of 6,000 tokens (ids6000.txt), PYROCLAST_PROMPT_GDN=fp32 PYROCLAST_PROMPT_ATTN=fp32, normal build against as-rdna4:
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table ram, decode: the same 59596800 bytes
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table ram, prefill: the same 59596800 bytes
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk, decode: the same 59596800 bytes
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk, prefill: the same 59596800 bytes
+  Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf , decode: the same 59596800 bytes
+  Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf , prefill: the same 59596800 bytes
+Logits of the last 60 of 6,000 tokens (ids6000.txt), default settings, normal build against as-rdna4:
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table ram, decode: DIFFERENT (46245024 of 59596800 bytes)
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table ram, prefill: DIFFERENT (46189441 of 59596800 bytes)
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk, decode: DIFFERENT (46245024 of 59596800 bytes)
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk, prefill: DIFFERENT (46189441 of 59596800 bytes)
+  Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf , decode: DIFFERENT (47141757 of 59596800 bytes)
+  Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf , prefill: DIFFERENT (47122978 of 59596800 bytes)

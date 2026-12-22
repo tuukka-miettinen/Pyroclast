@@ -1,4 +1,4 @@
-// Pyroclast GPU kernels for Muse Glimmer 1.5 30B on RDNA 3 and RDNA 4 (wave32): a dense model, all of it in VRAM.
+// Pyroclast GPU kernels for Muse Glimmer 1.5 30B on RDNA 2, 3 and 4 (wave32): a dense model, all of it in VRAM.
 //
 // d_*: a pass over 1 to 16 tokens. One matrix operand has 16 rows, so 16 tokens cost hardly more than one: the time goes into
 //      reading the weights. They are multiplied as the whole numbers of the file, their scales are applied to the FP32 sums.
@@ -149,6 +149,7 @@ KERNEL WG(512) void d_mul_k6(MulArgs a) { mul_all<K6T, InDown>(a, [&](int t, int
 // The output head; its scores are bent into -20 .. 20.
 DEV f32 bend(f32 v) { return 20.0f * __ocml_tanh_f32(v * (1.0f / 20.0f)); }
 KERNEL WG(256) void d_head(MulArgs a) { mul_all<Q8T, InHead>(a, [&](int t, int r, f32 v) { a.y[(i64)t * VOCAB_ROW + r] = bend(v * a.scale); }); }
+KERNEL WG(256) void d_head_k4(MulArgs a) { mul_all<K4T, InHead>(a, [&](int t, int r, f32 v) { a.y[(i64)t * VOCAB_ROW + r] = bend(v * a.scale); }); }
 // Gate and up together: 32 rows of one, 32 of the other, and so on. silu(gate) * up goes on as the next input, with its sums.
 template <int FMT> DEV void ffn(const MulArgs& a) {
     LDS InPair::Parts part;
@@ -213,7 +214,8 @@ template <int FMT> DEV void decoded(const Coded& c, f16x8 (&e)[4]) {
 }
 template <int FMT, class Out> DEV void pmul(const MulArgs& a, Out out) {
     LDS Tile<128, 128, 32> m;
-    const int l = tid(), wave = l >> 5, n = l & 15, t0 = gid() * 128, r0 = gidy() * 128, cnt = a.T - t0, K = a.K;
+    const int l = tid(), wave = l >> 5, n = l & 15, K = a.K;
+    const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * 128, cnt = a.T - t0; // see `launch_mul`
     const int tw = (wave & 1) * 64, rw = (wave >> 1) * 64; // the first token and row of this wave
     const KParts parts = kq_parts(a.w, (i64)a.N * K);
     Acc<4, 4> acc;
@@ -318,6 +320,47 @@ KERNEL WG(256) void m_embed(EmbedArgs a) {
     if (l < LANES)
 #pragma unroll
         for (int i = 0; i < 32; ++i) a.h[(i64)t * WIDE + l * 32 + i] = v[i] * k;
+}
+// Tokens from the Q4_K table in RAM, normed unless `plain`.
+KERNEL WG(256) void m_embed_k4(EmbedArgs a) {
+    LDS f32 r[8];
+    const int t = gid(), l = tid();
+    f32 v[32];
+#pragma unroll
+    for (int i = 0; i < 32; ++i) v[i] = 0;
+    if (l < LANES) {
+        const int sup = l >> 3, c = l & 7;
+        const u8* b = a.table + (i64)a.ids[t] * (WIDE / 256 * 144) + sup * 144;
+        const f32 d = (f32) * (const f16*)b, mn = (f32) * (const f16*)(b + 2);
+        const u8* s = b + 4;
+        u32 sc6, low6;
+        if (c < 4) { sc6 = s[c] & 63; low6 = s[c + 4] & 63; }
+        else { const int j = c - 4; sc6 = (s[j + 8] & 15) | ((u32)(s[j] >> 6) << 4); low6 = (s[j + 8] >> 4) | ((u32)(s[j + 4] >> 6) << 4); }
+        const f32 a0 = d * (f32)sc6, o0 = mn * (f32)low6;
+        const u8* qs = b + 16 + (c >> 1) * 32;
+#pragma unroll
+        for (int i = 0; i < 32; ++i) {
+            const u32 q = (c & 1) ? (qs[i] >> 4) : (qs[i] & 15);
+            v[i] = a0 * (f32)q - o0;
+        }
+    }
+    f32 k = rsqrt(mean_square(r, [&](int i) { return v[i]; }) + 1e-5f);
+    if (a.plain) k = 1;
+    if (l < LANES)
+#pragma unroll
+        for (int i = 0; i < 32; ++i) a.h[(i64)t * WIDE + l * 32 + i] = v[i] * k;
+}
+// Block sums of up to 16 f16 rows: what the K4T decode kernels need for the low part of Q4_K weights.
+struct SumsArgs { const f16* x; f32* sx; i32 K; };
+KERNEL WG(256) void m_sums(SumsArgs a) {
+    const int t = gid(), l = tid(), blocks = a.K >> 5;
+    for (int b = l; b < blocks; b += 256) {
+        const f16* x = a.x + (i64)t * a.K + b * 32;
+        f32 s = 0;
+#pragma unroll
+        for (int i = 0; i < 32; ++i) s += (f32)x[i];
+        a.sx[b * 16 + slot_of(t)] = s;
+    }
 }
 // Ends one half of a block and begins the next: h += norm(y) * wy; x = norm(h) * wx, with the sums of x for `mul16` (sx may be 0).
 // y may be 0. `tap`: a copy of h for the draft model, whose input is TAPS of them side by side, or 0.

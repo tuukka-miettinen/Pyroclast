@@ -1,0 +1,23 @@
+qwen4i-gfx1030.co: 204 kernels, in memory: d_enter_moe 7, p_gdn_scan 38; qwen4-gfx1030.co: d_enter_moe 7, p_gdn_scan 38
+qwen4i-gfx1031.co: 204 kernels, in memory: d_enter_moe 7, p_gdn_scan 38; qwen4-gfx1031.co: d_enter_moe 7, p_gdn_scan 38
+qwen4i-gfx1032.co: 204 kernels, in memory: d_enter_moe 7, p_gdn_scan 38; qwen4-gfx1032.co: d_enter_moe 7, p_gdn_scan 38
+qwen4i-gfx1100.co: 204 kernels, in memory: d_enter_moe 5, p_gdn_scan 18; qwen4-gfx1100.co: d_enter_moe 5, p_gdn_scan 18
+qwen4i-gfx1101.co: 204 kernels, in memory: d_enter_moe 5, p_gdn_scan 18; qwen4-gfx1101.co: d_enter_moe 5, p_gdn_scan 18
+qwen4i-gfx1102.co: 204 kernels, in memory: d_enter_moe 2; qwen4-gfx1102.co: d_enter_moe 2
+qwen4i-gfx1103.co: 204 kernels, in memory: d_enter_moe 2; qwen4-gfx1103.co: d_enter_moe 2
+qwen4i-gfx1150.co: 204 kernels, in memory: d_enter_moe 2; qwen4-gfx1150.co: d_enter_moe 2
+qwen4i-gfx1151.co: 204 kernels, in memory: d_enter_moe 5, p_gdn_scan 18; qwen4-gfx1151.co: d_enter_moe 5, p_gdn_scan 18
+qwen4i-gfx1152.co: 204 kernels, in memory: d_enter_moe 2; qwen4-gfx1152.co: d_enter_moe 2
+qwen4i-gfx1153.co: 204 kernels, in memory: d_enter_moe 2; qwen4-gfx1153.co: d_enter_moe 2
+qwen4i-gfx1200.co: 204 kernels, in memory: p_gdn_scan 5; qwen4-gfx1200.co: p_gdn_scan 5
+qwen4i-gfx1201.co: 204 kernels, in memory: p_gdn_scan 5; qwen4-gfx1201.co: p_gdn_scan 5
+the same kernels keep the same number of values in memory in 13 of 13 pairs of files
+  p_mul_k: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  p_expert1: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  p_expert2: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_ffn1: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_ffn1_both: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_ffn2_t4: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_ffn2_both_t4: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_mulk_2048_t4: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  d_mulk_4096_t4: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

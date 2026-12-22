@@ -27,6 +27,8 @@ pub const ROWS: usize = 128; // rows of W2 in one piece
 pub const PIECES: usize = L / ROWS;
 /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
 pub const COST: (f64, f64) = (35.0, 1.6);
+/// What `time_cpu` finds on the same PC: microseconds per expert with 1 token and with 32. PYROCLAST_PACE=1 prints them.
+pub const TIMED: (f64, f64) = (38.2, 133.0);
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) { if wide() { avx512::layer2(e, inter, q, out) } else { avx2::layer2(e, inter, q, out) } }
 /// Brings W2 from the order of the file (rows of blocks: one scale, then 16 bytes for 32 columns) into the one above.

@@ -214,7 +214,7 @@ pub mod tests {
     }
     /// Microseconds the pool needs for experts that lie in RAM, with both kinds of kernels: `cargo test --release speed -- --ignored --nocapture`. ONLY=Qwen4 leaves the others out.
     #[test] #[ignore] fn speed() {
-        use crate::{nemochonk::maths as n, qwen4::{experts as q8, kq, maths as q}};
+        use crate::{nemochonk::maths as n, qwen4::{experts as q8, iq, kq, maths as q}};
         let threads = cores().len().clamp(1, 16);
         pin(0);
         let pool = Pool::new(threads);
@@ -228,14 +228,17 @@ pub mod tests {
         });
         let median = |mut v: Vec<f64>| { v.sort_by(f64::total_cmp); v[v.len() / 2] };
         println!("{threads} threads; decode: three experts at a time, one token; prompts: whole experts, one per thread, us per expert");
-        for (name, slot, dim, mid) in [("NemoChonk", n::SLOT, n::L, n::I), ("Qwen4 8-bit", q8::SLOT, q8::H, q8::M), ("Qwen4 4-bit", kq::SLOT, q8::H, q8::M)] {
+        for (name, slot, dim, mid) in [("NemoChonk", n::SLOT, n::L, n::I), ("Qwen4 8-bit", q8::SLOT, q8::H, q8::M), ("Qwen4 4-bit", kq::SLOT, q8::H, q8::M), ("Qwen4 IQ2", iq::SLOT, q8::H, q8::M), ("Qwen4 IQ3", iq::SLOT, q8::H, q8::M)] {
             if std::env::var("ONLY").is_ok_and(|o| !name.contains(&o)) { continue; }
-            let kind = (name == "Qwen4 4-bit") as usize; // gate and up in 4 bits, down in 5
+            // 4-bit: gate and up in 4 bits, down in 5. i-quants: both matrices in groups of 8 weights, or both in groups of 4
+            let kind = match name { "Qwen4 4-bit" => 1, "Qwen4 IQ2" => q::IQ + iq::kind(iq::EIGHT, iq::EIGHT) as usize, "Qwen4 IQ3" => q::IQ + iq::kind(iq::FOUR, iq::FOUR) as usize, _ => 0 };
             match name {
                 // exponents of scales near 2^-10; the first block of 32 columns pulls all rows down, so that 5 of 6 become zero
                 "NemoChonk" => fill(&|at, x| { let p = at % n::SLOT; let q = p % (n::W_NIB + n::W_SCL); if q >= n::W_NIB { 0x7575_7575_7575_7575 } else if p < n::W_NIB && p % (n::L / 2) < 16 { 0xCCCC_CCCC_CCCC_CCCC } else { x } }),
                 "Qwen4 8-bit" => fill(&|at, x| { let p = at % q8::SLOT; let q = if p < q8::W1 + q8::S1 { p >= q8::W1 } else { p >= q8::W1 + q8::S1 + q8::W2 }; if q { 0x1111_1111_1111_1111 } else { x } }),
-                _ => fill(&|_, x| x & 0x1FFF_1FFF_1FFF_1FFF),
+                "Qwen4 4-bit" => fill(&|_, x| x & 0x1FFF_1FFF_1FFF_1FFF),
+                // indices into all of the codebooks for 8 weights, IQ1_M's 4096 entries included; an f32 near 1e-4 per 256 weights
+                _ => fill(&|at, x| { let p = at % iq::SLOT; let (p, n) = if p < iq::DOWN_AT { (p, iq::N1) } else { (p - iq::DOWN_AT, iq::N2) }; if p >= iq::unit_at(n) { 0x38D1_B717_38D1_B717 } else if p < iq::sgn_at(n) { x & 0x0FFF_0FFF_0FFF_0FFF } else { x } }),
             }
             let x: Vec<Vec<f32>> = (0..32).map(|t| (0..dim).map(|i| if name == "NemoChonk" && i < 32 { 0.7 } else { ((i * 7919 + t * 104729) % 2001) as f32 / 1000.0 - 1.0 }).collect()).collect();
             let all = SETS / slot;

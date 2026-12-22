@@ -1,0 +1,17 @@
+tune --card N --ram 23 --threads 8 --simd avx2 --set swaps --to 16,16: four chats, 350 tokens each, twice (the second time the cache is warm)
+== 12 GB card, --ram 23, UD-Q4_K_XL
+  ready after 8.5 s: 2550 of 10240 experts in VRAM, context up to 65536, prompts in chunks of 8192, 90 us per expert over PCIe
+swaps    16:  138.3  157.7  163.6  149.8  | mean 151.8 tok/s | 1.85 tokens per pass, 56% right, 81.6% of experts in VRAM, per pass 148.0 cold, 106.7 read from RAM, CPU 5.02 ms
+swaps    16:  155.6  164.7  161.8  165.0  | mean 161.7 tok/s | 1.91 tokens per pass, 60% right, 82.8% of experts in VRAM, per pass 138.2 cold, 101.0 read from RAM, CPU 4.70 ms
+== 12 GB card, --ram 23, UD-Q3_K_XL
+  ready after 7.2 s: 3367 of 10240 experts in VRAM, context up to 184320, prompts in chunks of 16384, 70 us per expert over PCIe
+swaps    16:  181.0  214.1  196.9  209.0  | mean 199.4 tok/s | 1.93 tokens per pass, 60% right, 89.4% of experts in VRAM, per pass 86.4 cold, 66.5 read from RAM, CPU 2.40 ms
+swaps    16:  202.6  214.4  198.0  216.4  | mean 207.6 tok/s | 1.98 tokens per pass, 62% right, 90.1% of experts in VRAM, per pass 81.2 cold, 63.5 read from RAM, CPU 2.26 ms
+== 16 GB card, --ram 23, UD-Q4_K_XL
+  ready after 8.7 s: 4040 of 10240 experts in VRAM, context up to 163840, prompts in chunks of 16384, 90 us per expert over PCIe
+swaps    16:  160.9  197.2  199.2  197.5  | mean 187.2 tok/s | 1.85 tokens per pass, 55% right, 92.0% of experts in VRAM, per pass 65.2 cold, 52.0 read from RAM, CPU 2.45 ms
+swaps    16:  195.5  188.7  200.9  189.9  | mean 193.6 tok/s | 1.90 tokens per pass, 60% right, 91.6% of experts in VRAM, per pass 67.4 cold, 53.8 read from RAM, CPU 2.51 ms
+== 16 GB card, --ram 23, UD-Q3_K_XL
+  ready after 7.4 s: 5285 of 10240 experts in VRAM, context up to 331776, prompts in chunks of 16384, 70 us per expert over PCIe
+swaps    16:  182.6  226.3  218.3  233.5  | mean 213.3 tok/s | 1.98 tokens per pass, 60% right, 92.5% of experts in VRAM, per pass 63.1 cold, 52.3 read from RAM, CPU 1.85 ms
+swaps    16:  217.6  230.9  221.2  233.2  | mean 225.6 tok/s | 1.95 tokens per pass, 61% right, 94.9% of experts in VRAM, per pass 41.9 cold, 35.0 read from RAM, CPU 1.23 ms

@@ -2,9 +2,14 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+// The codebooks of the i-quants: the kernels get them as a header.
+#[allow(dead_code)]
+#[path = "src/qwen4/grids.rs"]
+mod grids;
 
-/// Every RDNA 3 (gfx110x), RDNA 3.5 (gfx115x) and RDNA 4 (gfx120x) chip this compiler knows as a product.
-const CHIPS: [&str; 10] = ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"];
+/// Every RDNA 3 (gfx110x), RDNA 3.5 (gfx115x) and RDNA 4 (gfx120x) chip this compiler knows as a product, and the RDNA 2 cards with
+/// 8 GB or more (gfx1030 to 1032). RDNA 2 inside processors is far too slow.
+const CHIPS: [&str; 13] = ["gfx1030", "gfx1031", "gfx1032", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"];
 
 fn first(paths: Vec<PathBuf>, what: &str) -> PathBuf {
     paths.into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{what} not found; set PYROCLAST_CLANG and PYROCLAST_DEVICE_LIBS"))
@@ -14,6 +19,8 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     for key in ["PYROCLAST_ROCM", "PYROCLAST_CLANG", "PYROCLAST_DEVICE_LIBS"] { println!("cargo:rerun-if-env-changed={key}"); }
     println!("cargo:rerun-if-changed=kernels");
+    println!("cargo:rerun-if-changed=src/qwen4/grids.rs");
+    std::fs::write(out.join("grids.h"), grids::header()).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
     let rocm = std::env::var_os("PYROCLAST_ROCM").map(PathBuf::from)
@@ -33,18 +40,20 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PYROCLAST_CHIPS");
     // The test build runs the RDNA 4 code on an RDNA 3 card, see kernels/prelude.h.
     let as_rdna4 = std::env::var_os("CARGO_FEATURE_AS_RDNA4").is_some();
+    let as_rdna2 = std::env::var_os("CARGO_FEATURE_AS_RDNA2").is_some(); // the same for RDNA 2
+    if as_rdna2 && as_rdna4 { panic!("as-rdna2 and as-rdna4 exclude each other"); }
     let chips: Vec<String> = match std::env::var("PYROCLAST_CHIPS") {
         Ok(c) => c.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
-        Err(_) => CHIPS.iter().filter(|c| !as_rdna4 || c.starts_with("gfx110")).map(|c| c.to_string()).collect(),
+        Err(_) => CHIPS.iter().filter(|c| !(as_rdna4 || as_rdna2) || c.starts_with("gfx110")).map(|c| c.to_string()).collect(),
     };
     if let Some(c) = chips.iter().find(|c| !CHIPS.contains(&c.as_str())) { panic!("PYROCLAST_CHIPS: {c} is not one of {}", CHIPS.join(", ")); }
     // the long ones first, so that the short ones fill the gaps
-    let jobs: Vec<(&str, &String)> = ["nemochonk", "qwen4", "qwen4k", "qwen4n", "muse", "probe"].iter().flat_map(|n| chips.iter().map(move |c| (*n, c))).collect();
+    let jobs: Vec<(&str, &String)> = ["nemochonk", "qwen4", "qwen4k", "qwen4k3", "qwen4n", "qwen4i", "muse", "probe"].iter().flat_map(|n| chips.iter().map(move |c| (*n, c))).collect();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len()).min(4);
     std::thread::scope(|s| for _ in 0..threads {
         s.spawn(|| while let Some((name, chip)) = jobs.get(next.fetch_add(1, Relaxed)) {
-            // qwen4k, qwen4n: the kernels of Qwen4 once more, for 4-bit files and for files with NVFP4 experts
+            // qwen4k, qwen4k3, qwen4n, qwen4i: the kernels of Qwen4 once more, for 4-bit files, 3-bit files, files with NVFP4 experts and files with experts in i-quants
             let src = root.join("kernels").join(format!("{}.cpp", if name.starts_with("qwen4") { "qwen4" } else { name }));
             let st = Command::new(&clang)
                 .args(["-x", "hip", "--offload-device-only", "--no-gpu-bundle-output"])
@@ -52,8 +61,11 @@ fn main() {
                 .args(["-nogpuinc", "-nostdinc", "-O3", "-std=c++20", "-ffp-contract=fast", "-fno-math-errno"])
                 .args(["-mno-wavefrontsize64", "-Wall", "-Wno-unused-function"])
                 .args(as_rdna4.then_some("-DAS_RDNA4"))
-                .args((*name == "qwen4k").then_some("-DK4"))
+                .args(as_rdna2.then_some("-DAS_RDNA2"))
+                .args(name.starts_with("qwen4k").then_some("-DK4"))
+                .args((*name == "qwen4k3").then_some("-DK3"))
                 .args((*name == "qwen4n").then_some("-DNV4"))
+                .args((*name == "qwen4i").then(|| ["-DIQ".to_string(), format!("-I{}", out.display())]).into_iter().flatten())
                 .arg(format!("--rocm-path={}", rocm.display()))
                 .arg(format!("--rocm-device-lib-path={}", device_libs.display()))
                 .arg("-o").arg(out.join(format!("{name}-{chip}.co"))).arg(&src)
@@ -62,6 +74,6 @@ fn main() {
             if !st.success() { panic!("kernel compile failed: {} for {chip}", src.display()); }
         });
     });
-    let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\")),\n")).collect();
+    let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\"), include_bytes!(\"qwen4k3-{c}.co\"), include_bytes!(\"qwen4i-{c}.co\")),\n")).collect();
     std::fs::write(out.join("codes.rs"), format!("&[\n{list}]\n")).unwrap();
 }

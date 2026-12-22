@@ -73,6 +73,96 @@ KERNEL WG(128) void v_mul(VGemmArgs a) {
         if (a.add) a.add[i] += v; else a.y[i] = v;
     });
 }
+// v_mul for the INT4 picture reader: BF16, Q8_0 or Q4_1 weights as they lie in the file; `ystride` and `ycol` place q, k and v.
+struct VQArgs { const u8* w; const f32* x; f32* add; f32* y; const f32* bias; i32 T, K, N, fmt, ystride, ycol; };
+KERNEL WG(128) void v_mul_q(VQArgs a) {
+    LDS f16x8 x[2][4][128], w[4][128];
+    const int t0 = gid() * 128, r0 = gidy() * 128, l = tid(), wave = l >> 5, n = l & 15, tw = (wave & 1) * 64, rw = (wave >> 1) * 64;
+    typedef u16 u16x8 __attribute__((ext_vector_type(8)));
+    Acc<4, 4> c;
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) c.c[j][i] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll 1
+    for (int k0 = 0; k0 < a.K; k0 += 32) {
+#pragma unroll
+        for (int q = l; q < 512; q += 128) {
+            const int t = q >> 2, part = q & 3;
+            u16x8 hi = {0, 0, 0, 0, 0, 0, 0, 0}, lo = hi;
+            if (t0 + t < a.T) {
+                const f32x8 v = *(const f32x8*)(a.x + (i64)(t0 + t) * a.K + k0 + part * 8);
+#pragma unroll
+                for (int i = 0; i < 8; ++i) { hi[i] = to_bf16(v[i]); lo[i] = to_bf16(v[i] - as_f32((u32)hi[i] << 16)); }
+            }
+            x[0][part][t] = __builtin_bit_cast(f16x8, hi);
+            x[1][part][t] = __builtin_bit_cast(f16x8, lo);
+        }
+#pragma unroll
+        for (int q = l; q < 512; q += 128) {
+            const int r = q >> 2, part = q & 3;
+            f16x8 v = {0, 0, 0, 0, 0, 0, 0, 0};
+            if (r0 + r < a.N) {
+                const int row = r0 + r;
+                if (a.fmt == 0) {
+                    v = *(const f16x8*)((const f16*)a.w + (i64)row * a.K + k0 + part * 8);
+                } else if (a.fmt == 1) {
+                    const u8* b = a.w + ((i64)row * (a.K >> 5) + (k0 >> 5)) * 34;
+                    const f16 sc = *(const f16*)b;
+                    const i8* qs = (const i8*)(b + 2) + part * 8;
+                    u16x8 bf;
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) bf[i] = to_bf16((f32)qs[i] * (f32)sc);
+                    v = __builtin_bit_cast(f16x8, bf);
+                } else {
+                    const u8* b = a.w + ((i64)row * (a.K >> 5) + (k0 >> 5)) * 20;
+                    const f16 d = *(const f16*)b, m = *(const f16*)(b + 2);
+                    const u8* qs = b + 4;
+                    u16x8 bf;
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        const int j = part * 8 + i;
+                        const u8 byte = qs[j & 15];
+                        const u32 q4 = j < 16 ? (byte & 15) : (byte >> 4);
+                        bf[i] = to_bf16((f32)d * (f32)q4 + (f32)m);
+                    }
+                    v = __builtin_bit_cast(f16x8, bf);
+                }
+            }
+            w[part][r] = v;
+        }
+        barrier();
+        if (t0 + tw < a.T)
+#pragma unroll
+            for (int st = 0; st < 2; ++st) {
+                auto get = [&](const f16x8 (&m)[4][128], int row) {
+#if RDNA4
+                    return m[st * 2 + ((l >> 4) & 1)][row];
+#else
+                    Operand o; o.lo = m[st * 2][row]; o.hi = m[st * 2 + 1][row]; return o;
+#endif
+                };
+                Operand fb[4];
+#pragma unroll
+                for (int i = 0; i < 4; ++i) fb[i] = get(w, rw + i * 16 + n);
+#pragma unroll
+                for (int half = 1; half >= 0; --half)
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const Operand fa = get(x[half], tw + j * 16 + n);
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) c.c[j][i] = mmul_b(__builtin_bit_cast(OperandB, fa), __builtin_bit_cast(OperandB, fb[i]), c.c[j][i]);
+                    }
+            }
+        barrier();
+    }
+    gemm_out<2>(c, [&](int t, int r, f32 v) {
+        if (t0 + t >= a.T || r0 + r >= a.N) return;
+        v += a.bias[r0 + r];
+        const i64 i = (i64)(t0 + t) * a.ystride + a.ycol + r0 + r;
+        if (a.add) a.add[i] += v; else a.y[i] = v;
+    });
+}
 struct VNormArgs { const f32* x; const f32* w; f32* y; i32 n; f32 eps; };  // w = factors, then what is added
 KERNEL WG(128) void v_norm(VNormArgs a) {
     LDS f32 sums[4];

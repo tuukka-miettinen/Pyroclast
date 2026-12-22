@@ -1,0 +1,12 @@
+$ pyroclast same --at 5000 --text sample-before-merge.txt --model Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (38.1 GiB) stays on the drive: 100 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.1 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+prompt 5000, temperature 0, text 548160d6: control 200/200 identical, guessed 200/200 identical (64 passes, 136 guesses right, 286 against 133 tok/s)
+prompt 5000, temperature 0.7, text 7ce74a84: control 200/200 identical, guessed 200/200 identical (102 passes, 98 guesses right, 197 against 133 tok/s)
+prompt 5000, temperature 1, text 676d0296: control 200/200 identical, guessed 200/200 identical (105 passes, 95 guesses right, 194 against 133 tok/s)
+exit=0
+

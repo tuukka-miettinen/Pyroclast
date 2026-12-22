@@ -1,0 +1,239 @@
+$ pyroclast iq-test
+experts: gate and up IQ1_M, down IQ2_XXS (kind 0)
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.1e-4
+  processor                                            off by 2.2e-7
+  processor, a token alone                             off by 2.2e-7
+experts: gate and up IQ2_XXS, down IQ3_S (kind 3)
+  decode, first half                                   off by 9.3e-8
+  decode, second half                                  off by 1.3e-7
+  decode, first half                                   off by 9.3e-8
+  decode, second half                                  off by 1.3e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.3e-4
+  processor                                            off by 1.8e-7
+  processor, a token alone                             off by 1.8e-7
+experts: gate and up IQ2_XS, down IQ3_XXS (kind 6)
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.2e-4
+  processor                                            off by 2.1e-7
+  processor, a token alone                             off by 2.1e-7
+experts: gate and up IQ3_S, down IQ2_S (kind 1)
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.7e-4
+  prompt, second half                                  off by 4.2e-4
+  processor                                            off by 2.1e-7
+  processor, a token alone                             off by 2.1e-7
+experts: gate and up IQ3_S, down IQ3_S (kind 4)
+  decode, first half                                   off by 1.1e-7
+  decode, second half                                  off by 1.5e-7
+  decode, first half                                   off by 1.1e-7
+  decode, second half                                  off by 1.5e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.1e-4
+  processor                                            off by 2.2e-7
+  processor, a token alone                             off by 2.2e-7
+experts: gate and up IQ3_S, down IQ3_XXS (kind 7)
+  decode, first half                                   off by 1.4e-7
+  decode, second half                                  off by 1.7e-7
+  decode, first half                                   off by 1.4e-7
+  decode, second half                                  off by 1.7e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.7e-4
+  prompt, second half                                  off by 4.3e-4
+  processor                                            off by 2.2e-7
+  processor, a token alone                             off by 2.2e-7
+experts: gate and up IQ3_XXS, down IQ1_M (kind 2)
+  decode, first half                                   off by 1.2e-7
+  decode, second half                                  off by 1.5e-7
+  decode, first half                                   off by 1.2e-7
+  decode, second half                                  off by 1.5e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.7e-4
+  prompt, second half                                  off by 4.3e-4
+  processor                                            off by 1.9e-7
+  processor, a token alone                             off by 1.9e-7
+experts: gate and up IQ3_XXS, down IQ3_S (kind 5)
+  decode, first half                                   off by 1.0e-7
+  decode, second half                                  off by 1.5e-7
+  decode, first half                                   off by 1.0e-7
+  decode, second half                                  off by 1.5e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.5e-4
+  processor                                            off by 2.2e-7
+  processor, a token alone                             off by 2.2e-7
+experts: gate and up IQ3_XXS, down IQ3_XXS (kind 8)
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, first half                                   off by 1.3e-7
+  decode, second half                                  off by 1.6e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.6e-4
+  prompt, second half                                  off by 4.3e-4
+  processor                                            off by 1.9e-7
+  processor, a token alone                             off by 1.9e-7
+experts: gate and up IQ2_S, down IQ2_XS (kind 0)
+  decode, first half                                   off by 1.1e-7
+  decode, second half                                  off by 1.5e-7
+  decode, first half                                   off by 1.1e-7
+  decode, second half                                  off by 1.5e-7
+  decode, shared expert 2                              off by 6.8e-8
+  prompt, first half (f16 weights and results)         off by 3.7e-4
+  prompt, second half                                  off by 4.1e-4
+  processor                                            off by 1.8e-7
+  processor, a token alone                             off by 1.8e-7
+a projection in Q4_K, 200 rows of 2048
+  decode, token 1 of 1                                 off by 8.3e-8
+  decode, token 2 of 2                                 off by 6.8e-8
+  decode, token 3 of 3                                 off by 7.7e-8
+  decode, token 4 of 4                                 off by 1.1e-7
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in Q5_K, 132 rows of 2048
+  decode, token 1 of 1                                 off by 8.2e-8
+  decode, token 2 of 2                                 off by 6.3e-8
+  decode, token 3 of 3                                 off by 7.0e-8
+  decode, token 4 of 4                                 off by 8.6e-8
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in IQ4_XS, 260 rows of 2048
+  decode, token 1 of 1                                 off by 7.1e-8
+  decode, token 2 of 2                                 off by 7.6e-8
+  decode, token 3 of 3                                 off by 6.9e-8
+  decode, token 4 of 4                                 off by 8.0e-8
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in Q4_K, 136 rows of 4096
+  decode, token 1 of 1                                 off by 7.0e-8
+  decode, token 2 of 2                                 off by 9.4e-8
+  decode, token 3 of 3                                 off by 8.5e-8
+  decode, token 4 of 4                                 off by 9.4e-8
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in Q5_K, 64 rows of 4096
+  decode, token 1 of 1                                 off by 6.8e-8
+  decode, token 2 of 2                                 off by 1.0e-7
+  decode, token 3 of 3                                 off by 7.2e-8
+  decode, token 4 of 4                                 off by 1.1e-7
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in Q6_K, 132 rows of 4096
+  decode, token 1 of 1                                 off by 7.0e-8
+  decode, token 2 of 2                                 off by 9.5e-8
+  decode, token 3 of 3                                 off by 8.2e-8
+  decode, token 4 of 4                                 off by 7.2e-8
+  prompt (f16 weights and results)                     off by 2.9e-4
+  prompt, groups along the rows                        off by 2.9e-4
+a projection in IQ4_XS, 4 rows of 4096
+  decode, token 1 of 1                                 off by 8.1e-8
+  decode, token 2 of 2                                 off by 4.3e-8
+  decode, token 3 of 3                                 off by 5.8e-8
+  decode, token 4 of 4                                 off by 9.6e-8
+  prompt (f16 weights and results)                     off by 3.4e-4
+  prompt, groups along the rows                        off by 3.4e-4
+words as bf16
+  a word in all four streams                           off by 0.0e0
+iq-test: PASS
+exit=0
+
+$ pyroclast kv-test
+  decode, int8: 0 of 5636096 bytes differ from kvq.rs; on these numbers keys are off by 1.1 %, values by 1.5 % of their size
+  decode, nvfp4: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 9.4 %, values by 9.7 % of their size
+  decode, q4_0: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 13.0 %, values by 18.5 % of their size
+  prompts, int8: 0 of 5636096 bytes differ from kvq.rs; on these numbers keys are off by 1.1 %, values by 1.5 % of their size
+  prompts, nvfp4: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 9.4 %, values by 9.7 % of their size
+  prompts, q4_0: 0 of 3670016 bytes differ from kvq.rs; on these numbers keys are off by 13.0 %, values by 18.5 % of their size
+kv-test: PASS
+exit=0
+
+$ pyroclast nv-test
+experts in NVFP4
+  decode, first half                           off by 1.3e-7
+  decode, second half                          off by 1.6e-7
+  decode, first half                           off by 1.3e-7
+  decode, second half                          off by 1.6e-7
+  prompt, first half (f16 results)             off by 2.1e-4
+  prompt, second half                          off by 2.1e-4
+  processor                                    off by 1.4e-7
+  processor, a token alone                     off by 1.4e-7
+a mixer's squeeze as f16
+  decode, token 1 of 1                         off by 1.3e-7
+  decode, token 2 of 2                         off by 1.3e-7
+  decode, token 3 of 3                         off by 1.3e-7
+  decode, token 4 of 4                         off by 1.2e-7
+  prompt (f16 results)                         off by 2.1e-4
+nv-test: PASS
+exit=0
+
+$ pyroclast search-test
+   1990 positions, 128 tokens: before 32 + 70 us, now 35 us (of that 1 for the scores, 5 for p_rest); per chunk of 16384 tokens 131 ms before, 45 now
+        scored again, for six kinds of data: 0..529 0..529 0..529 0..528 0..529 0..529
+search-test: PASS
+   2050 positions, 128 tokens: before 32 + 75 us, now 42 us (of that 3 for the scores, 7 for p_rest); per chunk of 16384 tokens 137 ms before, 54 now
+        scored again, for six kinds of data: 0..544 0..544 0..544 0..544 0..544 0..544
+search-test: PASS
+   5003 positions, 128 tokens: before 54 + 75 us, now 43 us (of that -3 for the scores, 7 for p_rest); per chunk of 16384 tokens 165 ms before, 55 now
+        scored again, for six kinds of data: 523..553 521..556 512..607 530..1266 523..1282 514..705
+search-test: PASS
+  16384 positions, 128 tokens: before 109 + 68 us, now 42 us (of that -26 for the scores, 5 for p_rest); per chunk of 16384 tokens 227 ms before, 54 now
+        scored again, for six kinds of data: 529..575 523..573 512..704 539..767 527..4127 517..537
+search-test: PASS
+  65537 positions, 128 tokens: before 211 + 159 us, now 74 us (of that 40 for the scores, 1 for p_rest); per chunk of 16384 tokens 474 ms before, 95 now
+        scored again, for six kinds of data: 531..584 525..597 512..1274 558..864 535..16416 516..543
+search-test: PASS
+ 131070 positions, 128 tokens: before 437 + 225 us, now 125 us (of that 114 for the scores, 2 for p_rest); per chunk of 16384 tokens 848 ms before, 160 now
+        scored again, for six kinds of data: 534..599 536..604 512..2043 572..783 540..32799 520..547
+search-test: PASS
+exit=0
+
+$ pyroclast table-test --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+65536 rows of 72 bytes: looked up in 0.04 ms, read in 98.7 ms; the drive gave 115926 random rows per second at the start
+d_ple_here: 4096 tokens, the same bits as d_ple_rows (57166 different values)
+p_ple_here: 4096 tokens, the same bits as p_ple_rows (15239 different values)
+exit=0
+
+$ pyroclast share-test --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --card 12
+Pyroclast 0.3.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 12 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 1.50
+  RAM is short: with --table disk the word table for the layers (10.7 GiB) would stay on the SSD, for a longer context
+  page-locked 11.7 GiB of RAM in 2.1 s
+  weights loaded after 6.2 s (1.95 GiB in VRAM)
+  page-locked 10.5 GiB of RAM in 2.0 s
+  RAM is short: 2688 experts stay in VRAM only, the other 7808 take 10.5 GiB of RAM
+  ready after 12.3 s: 5815 of 10240 experts in VRAM, context up to 94208, prompts in chunks of 16384, 55 us per expert over PCIe
+  layer 3, 188 experts, device address = RAM address: true, one grid: true
+     1 experts: RAM 80.4 us VRAM 27.3 us RAM 76.3 us
+     2 experts: RAM 130.4 us VRAM 29.5 us RAM 129.9 us
+     4 experts: RAM 233.5 us VRAM 31.7 us RAM 231.8 us
+     8 experts: RAM 431.9 us VRAM 31.6 us RAM 426.1 us
+    16 experts: RAM 839.8 us VRAM 48.2 us RAM 839.1 us
+    half from RAM, half from VRAM in one launch, same bits: 32768 of 32768
+    same bits: 32768 of 32768, not zero: 32768
+  layer 20, 189 experts, device address = RAM address: true, one grid: true
+     1 experts: RAM 69.9 us VRAM 13.8 us RAM 68.3 us
+     2 experts: RAM 125.6 us VRAM 14.3 us RAM 125.4 us
+     4 experts: RAM 224.1 us VRAM 19.3 us RAM 224.4 us
+     8 experts: RAM 430.5 us VRAM 25.9 us RAM 432.2 us
+    16 experts: RAM 841.2 us VRAM 41.5 us RAM 838.0 us
+    half from RAM, half from VRAM in one launch, same bits: 32768 of 32768
+    same bits: 32768 of 32768, not zero: 32768
+  d_route_share, 400 made-up passes: 0 tokens wrong; of 4028 missing experts the GPU took 1695
+131072 values from RAM and from VRAM have the same bits, and d_route_share chooses as it should
+exit=0
+

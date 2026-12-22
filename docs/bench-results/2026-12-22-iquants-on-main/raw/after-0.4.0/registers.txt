@@ -1,0 +1,28 @@
+104 files, 16302 kernels, 128 of them keep values in memory; new or more than before: 19
+  muse-*.co: 8 in 13 files
+  nemochonk-*.co: 25 in 13 files
+  probe-*.co: 0 in 13 files
+  qwen4-*.co: 19 in 13 files
+  qwen4i-*.co: 19 in 13 files
+  qwen4k-*.co: 19 in 13 files
+  qwen4k3-*.co: 19 in 13 files
+  qwen4n-*.co: 19 in 13 files
+  qwen4i-gfx1030.co: d_enter_moe keeps 7 values in memory (new)
+  qwen4i-gfx1030.co: p_gdn_scan keeps 38 values in memory (new)
+  qwen4i-gfx1031.co: d_enter_moe keeps 7 values in memory (new)
+  qwen4i-gfx1031.co: p_gdn_scan keeps 38 values in memory (new)
+  qwen4i-gfx1032.co: d_enter_moe keeps 7 values in memory (new)
+  qwen4i-gfx1032.co: p_gdn_scan keeps 38 values in memory (new)
+  qwen4i-gfx1100.co: d_enter_moe keeps 5 values in memory (new)
+  qwen4i-gfx1100.co: p_gdn_scan keeps 18 values in memory (new)
+  qwen4i-gfx1101.co: d_enter_moe keeps 5 values in memory (new)
+  qwen4i-gfx1101.co: p_gdn_scan keeps 18 values in memory (new)
+  qwen4i-gfx1102.co: d_enter_moe keeps 2 values in memory (new)
+  qwen4i-gfx1103.co: d_enter_moe keeps 2 values in memory (new)
+  qwen4i-gfx1150.co: d_enter_moe keeps 2 values in memory (new)
+  qwen4i-gfx1151.co: d_enter_moe keeps 5 values in memory (new)
+  qwen4i-gfx1151.co: p_gdn_scan keeps 18 values in memory (new)
+  qwen4i-gfx1152.co: d_enter_moe keeps 2 values in memory (new)
+  qwen4i-gfx1153.co: d_enter_moe keeps 2 values in memory (new)
+  qwen4i-gfx1200.co: p_gdn_scan keeps 5 values in memory (new)
+  qwen4i-gfx1201.co: p_gdn_scan keeps 5 values in memory (new)

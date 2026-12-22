@@ -1,4 +1,4 @@
-// The weights of Muse Glimmer 1.5 30B (Q4_K_M with Q8_0 attention): all in VRAM but the token table, which stays in RAM.
+// The weights of Muse Glimmer 1.5 30B (Q4_K_M, or the INT4 file with all Q4_K): all in VRAM but the token table, which stays in RAM.
 //
 // Matrices lie in tiles of 128 rows, a tile in steps of 32 columns (see kernels/muse.cpp). Nothing is rounded: the numbers of the
 // file are only put in another order.
@@ -31,8 +31,14 @@ impl Mat {
 }
 #[derive(Clone, Copy)]
 pub struct Block { pub norm: Ptr, pub qkgv: Mat, pub q_norm: Ptr, pub k_norm: Ptr, pub out: Mat, pub post: Ptr, pub ffn_norm: Ptr, pub pair: Mat, pub down: Mat, pub ffn_post: Ptr }
+/// A BF16 matrix row by row, as it lies in the draft model's file; the kernel reads it as it is.
+#[derive(Clone, Copy)]
+pub struct Bf16Mat { pub w: Ptr, pub k: usize, pub rows: usize }
+/// A small draft model matrix: Q4_0 or Q4_K as a Mat, or BF16 as it lies in the file.
+#[derive(Clone, Copy)]
+pub enum Weight { Mat(Mat), Bf16(Bf16Mat) }
 pub struct Model { pub blocks: Vec<Block>, pub norm: Ptr, pub head: Mat, /// where the GPU sees the token table
-    pub table: Ptr, pub table_bytes: usize, pub scale: f32, pub ctx: usize, pub vram: usize }
+    pub table: Ptr, pub table_bytes: usize, pub table_ty: u32, pub scale: f32, pub ctx: usize, pub vram: usize }
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
@@ -66,7 +72,7 @@ impl<'a> Loader<'a> {
         let ty = self.g.tensor(&parts[0].0)?.ty;
         for (name, rows) in parts {
             let t = self.g.tensor(name)?;
-            if !kinds.contains(&t.ty) || t.ty != ty { return Err(format!("{name}: numbers of type {} are not supported here (the Q4_K_M file is)", t.ty)); }
+            if !kinds.contains(&t.ty) || t.ty != ty { return Err(format!("{name}: numbers of type {} are not supported here (the Q4_K_M and INT4 files are)", t.ty)); }
             // the file may name further dimensions of 1
             if t.dims[0] != k || t.count() != k * rows { return Err(format!("{name}: expected {k} x {rows}, found {:?}", t.dims)); }
         }
@@ -77,6 +83,23 @@ impl<'a> Loader<'a> {
         let step = ((8 << 20) / (128 * k)).max(1);
         for t0 in (0..n / 128).step_by(step) { self.jobs.push(Job { parts: parts.to_vec(), pair, to, t0, t1: (t0 + step).min(n / 128) }); }
         Ok(to)
+    }
+    /// A BF16 matrix: row by row, exactly as the file has it.
+    pub fn bf16(&mut self, name: &str, k: usize, rows: usize) -> Result<Bf16Mat, String> {
+        let t = self.g.tensor(name)?;
+        if t.ty != crate::gguf::BF16 || t.dims[0] != k || t.count() != k * rows { return Err(format!("{name}: expected {k} x {rows} as BF16")); }
+        let n = k * rows * 2;
+        let p = self.get(n)?;
+        let mut buf = Aligned::new();
+        let d = self.g.read(t, 0, k * rows, &mut buf)?;
+        self.s.copy_h2d(p, d.as_ptr() as _, n);
+        self.s.sync();
+        Ok(Bf16Mat { w: p, k, rows })
+    }
+    /// A draft model matrix that is either quantized (Q4_0 or Q4_K) or BF16.
+    pub fn weight(&mut self, name: &str, k: usize, rows: usize) -> Result<Weight, String> {
+        if self.g.tensor(name)?.ty == crate::gguf::BF16 { return self.bf16(name, k, rows).map(Weight::Bf16); }
+        self.mat(&[(name.to_string(), rows)], false, k, &[Q4_0, Q4_K]).map(Weight::Mat)
     }
 }
 
@@ -162,16 +185,16 @@ impl Model {
             let n = |x: &str| format!("blk.{i}.{x}.weight");
             blocks.push(Block {
                 norm: l.floats(&n("attn_norm"), H)?, q_norm: l.floats(&n("attn_q_norm"), HD)?, k_norm: l.floats(&n("attn_k_norm"), HD)?,
-                qkgv: l.mat(&[(n("attn_q"), ATT), (n("attn_gate"), ATT), (n("attn_k"), KEYS), (n("attn_v"), KEYS)], false, H, &[Q8_0])?,
-                out: l.mat(&[(n("attn_output"), H)], false, ATT, &[Q8_0])?, post: l.floats(&n("post_attention_norm"), H)?,
+                qkgv: l.mat(&[(n("attn_q"), ATT), (n("attn_gate"), ATT), (n("attn_k"), KEYS), (n("attn_v"), KEYS)], false, H, &[Q8_0, Q4_K])?,
+                out: l.mat(&[(n("attn_output"), H)], false, ATT, &[Q8_0, Q4_K])?, post: l.floats(&n("post_attention_norm"), H)?,
                 ffn_norm: l.floats(&n("ffn_norm"), H)?, pair: l.mat(&[(n("ffn_gate"), MIDDLE), (n("ffn_up"), MIDDLE)], true, H, &[Q4_K])?,
                 down: l.mat(&[(n("ffn_down"), H)], false, MIDDLE, &[Q4_K, Q6_K])?, ffn_post: l.floats(&n("post_ffw_norm"), H)?,
             });
         }
         let norm = l.floats("output_norm.weight", H)?;
-        let head = l.mat(&[("output.weight".into(), VOCAB)], false, H, &[Q8_0])?;
+        let head = l.mat(&[("output.weight".into(), VOCAB)], false, H, &[Q8_0, Q4_K])?;
         let t = g.tensor("token_embd.weight")?;
-        if t.ty != Q8_0 || t.count() != VOCAB * H { return Err("token_embd.weight: expected Q8_0".into()); }
+        if !matches!(t.ty, Q8_0 | Q4_K) || t.count() != VOCAB * H { return Err("token_embd.weight: expected Q8_0 or Q4_K".into()); }
         let table_bytes = t.bytes_of(VOCAB * H).next_multiple_of(4096);
         let (host, table) = mem::gpu_host(table_bytes)?;
 
@@ -200,7 +223,7 @@ impl Model {
             });
         });
         if let Some(e) = err.into_inner().unwrap() { return Err(e); }
-        Ok(Model { blocks, norm, head, table, table_bytes, scale: number("logit_scale") as f32, ctx: g.int("muse-glimmer.context_length").unwrap_or(1 << 20) as usize, vram: l.vram })
+        Ok(Model { blocks, norm, head, table, table_bytes, table_ty: t.ty, scale: number("logit_scale") as f32, ctx: g.int("muse-glimmer.context_length").unwrap_or(1 << 20) as usize, vram: l.vram })
     }
 }
 

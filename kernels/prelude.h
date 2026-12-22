@@ -1,4 +1,4 @@
-// Pyroclast GPU prelude: the few HIP keywords and RDNA 3 / RDNA 4 builtins the kernels use, without the HIP headers.
+// Pyroclast GPU prelude: the few HIP keywords and RDNA 2 / 3 / 4 builtins the kernels use, without the HIP headers.
 #pragma once
 
 // build.rs compiles every kernel once per chip. RDNA4 chooses between the two kinds of matrix units, see `mmul`.
@@ -7,6 +7,13 @@
 #define RDNA4 1
 #else
 #define RDNA4 0
+#endif
+// RDNA 2 has no matrix units: ordinary instructions do their work, in the data order of RDNA 3. AS_RDNA2 (cargo feature `as-rdna2`)
+// is for tests: RDNA 3 chips run that code.
+#if defined(__GFX10__) || defined(AS_RDNA2)
+#define RDNA2 1
+#else
+#define RDNA2 0
 #endif
 
 #define KERNEL extern "C" __attribute__((global))
@@ -129,6 +136,41 @@ APART f32x8 mmul_b(bf16x8 t, bf16x8 w, f32x8 c) {
 typedef f16x16 Operand;
 typedef bf16x16 OperandB;
 DEV int mm_token(int first, int n, int i) { return first + 2 * i + (n >> 4); }
+#if RDNA2
+// The products of 16 token rows with Q operands of weight rows, 16 columns. A lane computes tokens 2i + n / 16, so it needs their
+// rows: lane 2i of each half hands its row to all lanes of its half, once for all Q. Products of f16 are exact in the FP32 sums.
+typedef f16 f16x2s __attribute__((ext_vector_type(2)));
+struct Row16 { u32 w[8]; };
+template <bool BF> DEV f32 dot2(u32 a, u32 b, f32 c) {
+    if constexpr (BF) return c + as_f32(a << 16) * as_f32(b << 16) + as_f32(a & 0xFFFF0000u) * as_f32(b & 0xFFFF0000u);
+    else return __builtin_amdgcn_fdot2(__builtin_bit_cast(f16x2s, a), __builtin_bit_cast(f16x2s, b), c, false);
+}
+template <bool BF, int Q> DEV void mmuls(Row16 t, const Row16 (&w)[Q], f32x8 (&c)[Q]) {
+    const bool up = (tid() & 16) != 0;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) { const u32 o = xmask<1>(t.w[k]); t.w[k] = up ? o : t.w[k]; }   // upper half: lane 2i holds row 2i + 1
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const u32 from = 0x11111111u * (u32)(2 * i);
+        u32 row[8];
+#pragma unroll
+        for (int k = 0; k < 8; ++k) row[k] = __builtin_amdgcn_permlane16(t.w[k], t.w[k], from, from, true, false);
+#pragma unroll
+        for (int q = 0; q < Q; ++q)
+#pragma unroll
+            for (int k = 0; k < 8; ++k) c[q][i] = dot2<BF>(row[k], w[q].w[k], c[q][i]);
+    }
+}
+// Not inlined: attention multiplies dozens of times per kernel.
+template <bool BF> static __attribute__((device)) __attribute__((noinline)) f32x8 mmul1(Row16 t, Row16 w, f32x8 c) {
+    const Row16 ws[1] = {w}; f32x8 cs[1] = {c};
+    mmuls<BF, 1>(t, ws, cs);
+    return cs[0];
+}
+DEV f32x8 mmul(f16x16 t, f16x16 w, f32x8 c) { return mmul1<false>(__builtin_bit_cast(Row16, t), __builtin_bit_cast(Row16, w), c); }
+DEV f32x8 mmul_b(bf16x16 t, bf16x16 w, f32x8 c) { return mmul1<true>(__builtin_bit_cast(Row16, t), __builtin_bit_cast(Row16, w), c); }
+#else
 DEV f32x8 mmul(f16x16 t, f16x16 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(t, w, c); }
 DEV f32x8 mmul_b(bf16x16 t, bf16x16 w, f32x8 c) { return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(t, w, c); }
+#endif
 #endif

@@ -1,0 +1,41 @@
+ok      health on both ports  | qwen4, context 315392, 10240 experts in VRAM
+FAILED  models  | Dark-Frost-35B-NVFP4-Q8dense
+ok      web pages refused, proxies served  | [200, 200, 403, 403, 403]
+ok      short answer without reasoning  | 391
+ok      streamed answer with reasoning  | Air molecules scatter short blue wavelengths much more than long red ones (Rayleigh scattering), so the sky gl
+ok      drafted tokens reported  | 39 of 83 right, 87 written
+ok      stats
+ok      tool calls  | [{'city': 'Oslo'}, {'city': 'Lima'}]
+ok      answer from the tool results  | Here's the current weather in both cities:  - **Oslo:** -3°C with snow ❄️ - **Lima:** 24°C and sunny ☀️  Quite
+ok      earlier part of the chat reused  | read 28 of 356 tokens
+ok      an answer sent back with other spaces is not read again  | wrote 312, then read 14 tokens
+ok      a new chat does not read the same instructions again  | read 4092, then 13 tokens
+ok      a whole file as tool argument is valid Python  | 910 characters
+ok      forced tool
+ok      required tool
+ok      stop string  | 7 8 9 10 11 
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt  | request (600023 tokens) exceeds the available context size (315392 tokens), try 
+ok      JSON by a schema  | {   "name": "Ada Lovelace",   "age": 36,   "city": "London" }
+ok      the schema holds even against the wish for a poem  | {   "mood": "wild",   "score": 1,   "lines": [     "The sea keeps no promises",     "it only keeps returning—",     "pulling the sand back",     "like
+ok      any JSON object  | {   "fruits": [     {       "name": "Banana",       "colour": "Yellow"     },     {       "name": "S
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing  | {'none': 200, 'zero': 200, 'frequency': 10, 'presence': 200, 'repeat': 3, 'vllm': 1}
+ok      sees a picture  | 123 tokens in 797 ms: red, blue
+ok      goes on talking about a picture without reading it again  | read 24 of 250 tokens
+ok      another picture of the same size is not mixed up with it  | The picture shows a **green circle**.
+ok      two pictures in one message  | Second
+ok      a picture from a tool  | Green
+ok      damaged pictures and links get error 400
+ok      client leaves while the answer is written  | free after 0.1 s
+ok      client leaves while a long prompt is read  | free after 0.1 s
+ok      the cancelled prompt sent again is read correctly  | 16384 of 73381 tokens reused; **Line 4321:** 4066 **Line 77:** 9343
+ok      context grows while writing  | 3821 to 4713 tokens
+ok      switching between two long chats keeps both  | reused 12531 and 12490 of 12532 tokens, ready in 204 ms
+ok      same text after a switch as without one  | 300 tokens: **Item 650:** code **13752**, owner **Cy**  **Items 640–649:**  | Item | Code | Owner | |-
+ok      the restored chat knows its own document  | code 13752
+FAILED  four requests at once, answers not mixed up
+ok      idle again
+2 CHECKS FAILED

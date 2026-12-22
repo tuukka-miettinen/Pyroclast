@@ -30,6 +30,11 @@ const WIDE: usize = 1024; // patches per pass of the wide layers
 #[repr(C)] #[derive(Clone, Copy)] struct Sum { part: Ptr, z: Ptr, o: Ptr, order: Ptr, parts: i32, most: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Fold { x: Ptr, y: Ptr, gw: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Act { x: Ptr }
+#[repr(C)] #[derive(Clone, Copy)] struct QMul { w: Ptr, x: Ptr, add: Ptr, y: Ptr, bias: Ptr, t: i32, k: i32, n: i32, fmt: i32, ystride: i32, ycol: i32 }
+#[derive(Clone, Copy)] struct QPart { fmt: i32, w: usize, bias: usize, k: usize, n: usize, ycol: usize }
+struct Quant { parts: [QPart; 6], norms: usize }
+/// (name, inputs, outputs, column of queries in the 3D-wide output of the first three)
+const QSLOTS: [(&str, usize, usize, usize); 6] = [("attn_q", D, D, 0), ("attn_k", D, D, D), ("attn_v", D, D, 2 * D), ("attn_out", D, D, 0), ("ffn_up", D, F, 0), ("ffn_down", F, D, 0)];
 
 /// (name, inputs, outputs): bf16 weights, then f32 numbers to add.
 type Part = (&'static str, usize, usize);
@@ -66,10 +71,10 @@ fn learned(table: &[f32], gw: usize, gh: usize, x: usize, y: usize, out: &mut [f
     } }
 }
 
-pub struct Eyes { w: *mut u8, locked: bool, first: Vec<f32>, places: Vec<f32>, start: Vec<f32>, eps: f32, k: Kernels }
+pub struct Eyes { w: *mut u8, locked: bool, first: Vec<f32>, places: Vec<f32>, start: Vec<f32>, eps: f32, k: Kernels, quant: Option<Quant>, layer_stride: usize, tail_off: usize }
 unsafe impl Send for Eyes {}
 #[derive(Clone, Copy)]
-struct Kernels { norm: Kernel, gemm: Kernel, split: Kernel, dot: Kernel, soft: Kernel, val: Kernel, sum: Kernel, fold: Kernel, act: Kernel }
+struct Kernels { norm: Kernel, gemm: Kernel, gemm_q: Kernel, split: Kernel, dot: Kernel, soft: Kernel, val: Kernel, sum: Kernel, fold: Kernel, act: Kernel }
 
 impl Eyes {
     /// Hands out the working memory for `gw` x `gh` patches from `at` on; returns it and where it ends.
@@ -93,30 +98,67 @@ impl Reader for Eyes {
         if (int("block_count"), int("embedding_length"), int("feed_forward_length"), int("attention.head_count"), int("patch_size"), int("spatial_merge_size"), int("projection_dim")) != (LAYERS, D, F, HEADS, PATCH, 2, H) || Kind::of(&g) != Some(Kind::Muse) {
             return Err(format!("{} is not the picture reader of Muse Glimmer 1.5 30B", file.display()));
         }
-        let size = (LAYERS * LAYER + TAIL).next_multiple_of(4096);
+        let floats = |n: &str, len: usize| g.floats(n).and_then(|v| if v.len() == len { Ok(v) } else { Err(format!("{n}: unexpected size")) });
+        let legacy = (0..LAYERS).all(|l| QSLOTS.iter().all(|&(name, _, _, _)| g.tensor(&format!("v.blk.{l}.{name}.weight")).is_ok_and(|t| [gguf::BF16, gguf::F16].contains(&t.ty))));
+        let (layer_stride, quant): (usize, Option<Quant>) = if legacy { (LAYER, None) } else {
+            let mut at = 0usize;
+            let mut parts = [QPart { fmt: 0, w: 0, bias: 0, k: 0, n: 0, ycol: 0 }; 6];
+            for (i, &(name, k, n, ycol)) in QSLOTS.iter().enumerate() {
+                let t = g.tensor(&format!("v.blk.0.{name}.weight"))?;
+                let fmt = match t.ty { gguf::BF16 | gguf::F16 => 0, gguf::Q8_0 => 1, gguf::Q4_1 => 2, ty => return Err(format!("v.blk.0.{name}.weight: type {ty} is not supported in the picture reader of Muse Glimmer 1.5 30B")) };
+                if t.dims[0] != k || t.count() != k * n { return Err(format!("v.blk.0.{name}.weight: unexpected size")); }
+                let wb = match fmt { 0 => k * n * 2, 1 => (k / 32 * 34) * n, _ => (k / 32 * 20) * n };
+                at = at.next_multiple_of(16);
+                let w = at; at += wb;
+                at = at.next_multiple_of(4);
+                let bias = at; at += n * 4;
+                parts[i] = QPart { fmt, w, bias, k, n, ycol };
+            }
+            let norms = at.next_multiple_of(4);
+            let stride = (norms + 4 * D * 4).next_multiple_of(4096);
+            if stride > LAYER { return Err("the picture reader layout is larger than expected".into()); }
+            (stride, Some(Quant { parts, norms }))
+        };
+        let tail_off = LAYERS * layer_stride;
+        let size = (tail_off + TAIL).next_multiple_of(4096);
         let w = mem::big_host(size)?;
         let locked = mem::lock(w, 1, size, 256 << 20) == 1;
-        let floats = |n: &str, len: usize| g.floats(n).and_then(|v| if v.len() == len { Ok(v) } else { Err(format!("{n}: unexpected size")) });
         let put = |at: usize, v: &[f32]| unsafe { std::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, w.add(at), v.len() * 4) };
-        // (name, weights, where they go)
-        let mut jobs: Vec<(String, usize, usize)> = vec![];
-        for l in 0..LAYERS {
-            let mut at = l * LAYER;
-            for p in PARTS {
-                let names: &[&str] = if p.0.is_empty() { &["attn_q", "attn_k", "attn_v"] } else { &[p.0] };
-                let each = p.2 / names.len();
-                for (i, n) in names.iter().enumerate() {
-                    jobs.push((format!("v.blk.{l}.{n}.weight"), p.1 * each, at + i * p.1 * each * 2));
-                    put(at + p.1 * p.2 * 2 + i * each * 4, &floats(&format!("v.blk.{l}.{n}.bias"), each)?);
+        // (name, elements, where it goes, format): 0 = BF16/F16 made BF16 here, 1 = Q8_0, 2 = Q4_1 as in the file
+        let mut jobs: Vec<(String, usize, usize, i32)> = vec![];
+        if let Some(q) = &quant {
+            for l in 0..LAYERS {
+                let base = l * layer_stride;
+                for (i, &(name, k, n, _)) in QSLOTS.iter().enumerate() {
+                    let part = q.parts[i];
+                    let tensor = format!("v.blk.{l}.{name}.weight");
+                    let t = g.tensor(&tensor)?;
+                    let ok = t.dims[0] == k && t.count() == k * n && match part.fmt { 0 => [gguf::BF16, gguf::F16].contains(&t.ty), 1 => t.ty == gguf::Q8_0, _ => t.ty == gguf::Q4_1 };
+                    if !ok { return Err(format!("{tensor}: unexpected type or size")); }
+                    jobs.push((tensor, k * n, base + part.w, part.fmt));
+                    put(base + part.bias, &floats(&format!("v.blk.{l}.{name}.bias"), n)?);
                 }
-                at += bytes(p);
+                for (i, name) in ["ln1.weight", "ln1.bias", "ln2.weight", "ln2.bias"].iter().enumerate() { put(base + q.norms + i * D * 4, &floats(&format!("v.blk.{l}.{name}"), D)?); }
             }
-            for (i, n) in ["ln1.weight", "ln1.bias", "ln2.weight", "ln2.bias"].iter().enumerate() { put(at + i * D * 4, &floats(&format!("v.blk.{l}.{n}"), D)?); }
+        } else {
+            for l in 0..LAYERS {
+                let mut at = l * LAYER;
+                for p in PARTS {
+                    let names: &[&str] = if p.0.is_empty() { &["attn_q", "attn_k", "attn_v"] } else { &[p.0] };
+                    let each = p.2 / names.len();
+                    for (i, n) in names.iter().enumerate() {
+                        jobs.push((format!("v.blk.{l}.{n}.weight"), p.1 * each, at + i * p.1 * each * 2, 0));
+                        put(at + p.1 * p.2 * 2 + i * each * 4, &floats(&format!("v.blk.{l}.{n}.bias"), each)?);
+                    }
+                    at += bytes(p);
+                }
+                for (i, n) in ["ln1.weight", "ln1.bias", "ln2.weight", "ln2.bias"].iter().enumerate() { put(at + i * D * 4, &floats(&format!("v.blk.{l}.{n}"), D)?); }
+            }
         }
-        let mut at = LAYERS * LAYER;
-        for p in ENDS { jobs.push((format!("{}.weight", p.0), p.1 * p.2, at)); put(at + p.1 * p.2 * 2, &vec![0.0; p.2]); at += bytes(p); }
+        let mut at = tail_off;
+        for p in ENDS { jobs.push((format!("{}.weight", p.0), p.1 * p.2, at, 0)); put(at + p.1 * p.2 * 2, &vec![0.0; p.2]); at += bytes(p); }
         for (i, n) in ["v.post_ln.weight", "v.post_ln.bias"].iter().enumerate() { put(at + i * D * 4, &floats(n, D)?); }
-        for j in &jobs { let t = g.tensor(&j.0)?; if ![gguf::BF16, gguf::F16].contains(&t.ty) || t.count() != j.1 { return Err(format!("{}: unexpected type or size", j.0)); } }
+        for j in &jobs { let t = g.tensor(&j.0)?; if (j.3 == 0 && ![gguf::BF16, gguf::F16].contains(&t.ty)) || t.count() != j.1 { return Err(format!("{}: unexpected type or size", j.0)); } }
         jobs.sort_by_key(|j| g.tensor(&j.0).unwrap().off);
         let (next, err, to) = (AtomicUsize::new(0), Mutex::new(None), w as usize);
         std::thread::scope(|s| for _ in 0..8 {
@@ -124,7 +166,8 @@ impl Reader for Eyes {
                 let mut buf = Aligned::new();
                 while let Some(j) = jobs.get(next.fetch_add(1, Relaxed)) {
                     let t = g.tensor(&j.0).unwrap();
-                    match g.read(t, 0, j.1, &mut buf).and_then(|d| crate::picture::as_bf16(d, t.ty, &j.0)) { Ok(d) => unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (to + j.2) as *mut u8, d.len()) }, Err(e) => { *err.lock().unwrap() = Some(e); break; } }
+                    let got = g.read(t, 0, j.1, &mut buf).and_then(|d| if j.3 == 0 { crate::picture::as_bf16(d, t.ty, &j.0) } else { Ok(std::borrow::Cow::Borrowed(d)) });
+                    match got { Ok(d) => unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (to + j.2) as *mut u8, d.len()) }, Err(e) => { *err.lock().unwrap() = Some(e); break; } }
                 }
             });
         });
@@ -135,10 +178,10 @@ impl Reader for Eyes {
         for o in 0..D { for k in 0..PX { first[k * D + o] = a[o * PX + k] + b[o * PX + k]; } }
         let module = Module::load(hip::gpu().muse())?;
         let k = |n: &str| module.get(n);
-        let k = Kernels { norm: k("v_norm"), gemm: k("v_mul"), split: k("v_split"), dot: k("v_dot"), soft: k("v_soft"), val: k("v_val"), sum: k("v_sum"), fold: k("v_fold"), act: k("v_act") };
+        let k = Kernels { norm: k("v_norm"), gemm: k("v_mul"), gemm_q: k("v_mul_q"), split: k("v_split"), dot: k("v_dot"), soft: k("v_soft"), val: k("v_val"), sum: k("v_sum"), fold: k("v_fold"), act: k("v_act") };
         std::mem::forget(module);
         let eps = match g.meta.get("clip.vision.attention.layer_norm_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
-        Ok(Eyes { w, locked, first, places: floats("v.position_embd.weight", SIDE * SIDE * D)?, start: [floats("v.pre_ln.weight", D)?, floats("v.pre_ln.bias", D)?].concat(), eps, k })
+        Ok(Eyes { w, locked, first, places: floats("v.position_embd.weight", SIDE * SIDE * D)?, start: [floats("v.pre_ln.weight", D)?, floats("v.pre_ln.bias", D)?].concat(), eps, k, quant, layer_stride, tail_off })
     }
 
     fn room(p: &Picture) -> usize { Self::lay(0, p.gw * 2, p.gh * 2).1 as usize }
@@ -189,21 +232,33 @@ impl Reader for Eyes {
         // part `m` at `w` for t patches: to y, or added to `add`
         let mul = |m: Part, w: Ptr, t: usize, x: Ptr, y: Ptr, add: Ptr| main.launch(k.gemm, (g(t, 128), g(m.2, 128)), 128, &Mul { w, x, add, y, t: t as i32, k: m.1 as i32, n: m.2 as i32, gelu: 0, bias: w + (m.1 * m.2 * 2) as Ptr });
         let act = |x: Ptr, n: usize| main.launch(k.act, (g(n, 1024), 1), 256, &Act { x }); // the last group may run on into the rest of its 4096-byte page, which is free
+        let qmul = |p: QPart, w: Ptr, t: usize, xx: Ptr, yy: Ptr, add: Ptr, ystride: usize| main.launch(k.gemm_q, (g(t, 128), g(p.n, 128)), 128, &QMul { w: w + p.w as Ptr, x: xx, add, y: yy, bias: w + p.bias as Ptr, t: t as i32, k: p.k as i32, n: p.n as i32, fmt: p.fmt, ystride: ystride as i32, ycol: p.ycol as i32 });
+        let qp = self.quant.as_ref().map(|q| (q.parts, q.norms));
         let (ready, done) = ([Event::new(), Event::new()], [Event::new(), Event::new()]);
         for l in 0..LAYERS {
             // one layer's weights travel while the one before computes
             let (i, w) = (l % 2, [wa, wb][l % 2]);
             copy.wait_event(done[i]);
-            fetch(w, l * LAYER, LAYER);
+            fetch(w, l * self.layer_stride, self.layer_stride);
             copy.record(ready[i]);
             main.wait_event(ready[i]);
-            let mut at = w;
-            let mat: [Ptr; 4] = PARTS.map(|m| { let p = at; at += bytes(m) as Ptr; p });
+            let (norms_at, old_mat) = if let Some((_, norms)) = &qp {
+                (w + *norms as Ptr, None)
+            } else {
+                let mut at = w;
+                let mat: [Ptr; 4] = PARTS.map(|m| { let p = at; at += bytes(m) as Ptr; p });
+                (at, Some(mat))
+            };
             let (place, order, groups) = if whole_picture(l) { (far, order + (n * 4) as Ptr, &one.2) } else { (near, order, &squared.2) };
-            norm(at, h);
+            norm(norms_at, h);
             for o in (0..n).step_by(WIDE) {
                 let c = WIDE.min(n - o);
-                mul(PARTS[0], mat[0], c, h + (o * D * 4) as Ptr, ta, 0);
+                let hx = h + (o * D * 4) as Ptr;
+                if let Some((parts, _)) = &qp {
+                    for p in &parts[..3] { qmul(*p, w, c, hx, ta, 0, 3 * D); }
+                } else {
+                    mul(PARTS[0], old_mat.unwrap()[0], c, hx, ta, 0);
+                }
                 main.launch(k.split, (c as u32, 1), 256, &Split { x: ta, rot, place, q, k: kk, v, t0: o as i32, gw: gw as i32 });
             }
             for s0 in groups {
@@ -212,26 +267,36 @@ impl Reader for Eyes {
                 for q0 in (0..cnt_all).step_by(most) {
                     let cnt = most.min(cnt_all - q0);
                     let a = Look { q: q + off, k: kk + off, v: v + off, s, p, z, part, o: 0, n: s0.n, np: s0.np, q0: q0 as i32, cnt: cnt as i32, parts: np.div_ceil(PART) as i32, most: most as i32 };
-                    main.launch(k.dot, ((HEADS * most / 128) as u32, g(cnt_all, 128)), 128, &a);
+                    main.launch(k.dot, ((HEADS * most / 128) as u32, g(cnt_all, 128)), 256, &a);
                     main.launch(k.soft, (cnt as u32, HEADS as u32), 256, &a);
-                    main.launch(k.val, ((HEADS * most / 128) as u32, a.parts as u32), 128, &a);
+                    main.launch(k.val, ((HEADS * most / 128) as u32, a.parts as u32), 256, &a);
                     main.launch(k.sum, (cnt as u32, HEADS as u32), 128, &Sum { part, z, o: h, order: order + ((s0.i as usize + q0) * 4) as Ptr, parts: a.parts, most: a.most });
                 }
             }
-            mul(PARTS[1], mat[1], n, h, 0, x);
-            norm(at + (2 * D * 4) as Ptr, h);
+            if let Some((parts, _)) = &qp {
+                qmul(parts[3], w, n, h, 0, x, D);
+            } else {
+                mul(PARTS[1], old_mat.unwrap()[1], n, h, 0, x);
+            }
+            norm(norms_at + (2 * D * 4) as Ptr, h);
             for o in (0..n).step_by(WIDE) {
                 let (c, off) = (WIDE.min(n - o), (o * D * 4) as Ptr);
-                mul(PARTS[2], mat[2], c, h + off, ta, 0);
-                act(ta, c * F);
-                mul(PARTS[3], mat[3], c, ta, 0, x + off);
+                if let Some((parts, _)) = &qp {
+                    qmul(parts[4], w, c, h + off, ta, 0, F);
+                    act(ta, c * F);
+                    qmul(parts[5], w, c, ta, 0, x + off, D);
+                } else {
+                    mul(PARTS[2], old_mat.unwrap()[2], c, h + off, ta, 0);
+                    act(ta, c * F);
+                    mul(PARTS[3], old_mat.unwrap()[3], c, ta, 0, x + off);
+                }
             }
             main.record(done[i]);
         }
         // four patches become one, then the model's own width
         main.sync();
         copy.sync();
-        fetch(q, LAYERS * LAYER, TAIL);
+        fetch(q, self.tail_off, TAIL);
         copy.sync();
         let cells = n / 4;
         let mut at = q;

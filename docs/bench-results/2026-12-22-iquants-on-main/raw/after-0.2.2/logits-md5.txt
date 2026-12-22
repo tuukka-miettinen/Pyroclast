@@ -1,0 +1,9 @@
+$ pyroclast logits --ids ids6000.txt --from 5900 --out ram|disk --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table ram|disk --chunk 2048; md5sum *.decode *.prefill
+22c6384172653f3846f4121a20a34f09  disk.decode
+22c6384172653f3846f4121a20a34f09  ram.decode
+acb6ed81ad929da21434508de0edf43b  disk.prefill
+acb6ed81ad929da21434508de0edf43b  ram.prefill
+99328000 disk.decode
+99328000 disk.prefill
+99328000 ram.decode
+99328000 ram.prefill

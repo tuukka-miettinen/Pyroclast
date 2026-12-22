@@ -1,0 +1,25 @@
+$ PYROCLAST_IQ_FILE=Dark-Frost-...-00001-of-00002.gguf cargo test --release iq::tests::real_files -- --ignored --nocapture
+running 1 test
+blk.0.attn_qkv_gate.weight           type 12, 1048576 weights from block 100: 0 differ, by 0.0e0 of the largest at most
+blk.0.ffn_down_exps.weight           type 21, 1048576 weights from block 900000: 0 differ, by 0.0e0 of the largest at most
+blk.0.ffn_gate_exps.weight           type 16, 1048576 weights from block 5: 0 differ, by 0.0e0 of the largest at most
+blk.0.ssm_out.weight                 type 14, 1048576 weights from block 3000: 0 differ, by 0.0e0 of the largest at most
+blk.1.attn_qkv_gate.weight           type 23, 1048576 weights from block 9000: 0 differ, by 0.0e0 of the largest at most
+blk.1.ffn_down_exps.weight           type 16, 1048576 weights from block 123456: 0 differ, by 0.0e0 of the largest at most
+blk.1.ffn_gate_exps.weight           type 29, 1048576 weights from block 0: 0 differ, by 0.0e0 of the largest at most
+blk.1.ffn_up_exps.weight             type 29, 1048576 weights from block 70001: 0 differ, by 0.0e0 of the largest at most
+blk.12.attn_qkv_gate.weight          type 13, 1048576 weights from block 50: 0 differ, by 0.0e0 of the largest at most
+blk.12.ffn_gate_exps.weight          type 17, 1048576 weights from block 400000: 0 differ, by 0.0e0 of the largest at most
+blk.13.ffn_up_exps.weight            type 18, 1048576 weights from block 1: 0 differ, by 0.0e0 of the largest at most
+blk.2.ffn_down_exps.weight           type 17, 1048576 weights from block 31: 0 differ, by 0.0e0 of the largest at most
+blk.3.attn_q.weight                  type 23, 1048576 weights from block 0: 0 differ, by 0.0e0 of the largest at most
+blk.3.ffn_down_exps.weight           type 22, 1048576 weights from block 1000000: 0 differ, by 0.0e0 of the largest at most
+blk.3.ffn_gate_exps.weight           type 22, 1048576 weights from block 77: 0 differ, by 0.0e0 of the largest at most
+blk.40.ffn_gate_exps.weight          type 12, 1048576 weights from block 40000: 0 differ, by 0.0e0 of the largest at most
+blk.7.ffn_down_exps.weight           type 21, 1048576 weights from block 1020000: 0 differ, by 0.0e0 of the largest at most
+blk.7.ffn_gate_exps.weight           type 21, 1048576 weights from block 1000: 0 differ, by 0.0e0 of the largest at most
+blk.8.ffn_down_exps.weight           type 18, 1048576 weights from block 650000: 0 differ, by 0.0e0 of the largest at most
+output.weight                        type 14, 1048576 weights from block 1000000: 0 differ, by 0.0e0 of the largest at most
+types seen: {12, 13, 14, 16, 17, 18, 21, 22, 23, 29}
+test qwen4::iq::tests::real_files ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.23s

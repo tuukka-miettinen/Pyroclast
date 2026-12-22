@@ -1,0 +1,22 @@
+position      1: mean KL 0.000001, worst 0.000005, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position     60: mean KL 0.000305, worst 0.001626, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position   1500: mean KL 0.003593, worst 0.012131, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position   2040: mean KL 0.001905, worst 0.009655, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 513 blocks match a plain sort exactly (from 0 to 512); scores recomputed on the CPU differ by at most 2.9e-6 (best score 12.64)
+position   2200: mean KL 0.001034, worst 0.011003, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 553 blocks match a plain sort exactly (from 0 to 552); scores recomputed on the CPU differ by at most 1.9e-6 (best score 10.96)
+position   3000: mean KL 0.000043, worst 0.000472, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 753 blocks match a plain sort exactly (from 0 to 752); scores recomputed on the CPU differ by at most 2.4e-6 (best score 11.57)
+position   5000: mean KL 0.000043, worst 0.000508, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 1253 blocks match a plain sort exactly (from 0 to 1252); scores recomputed on the CPU differ by at most 1.9e-6 (best score 13.44)
+drawing: nucleus: same (94 different tokens), 3 tokens 154 us instead of 456; top 40: same (72 different tokens), 3 tokens 73 us instead of 205; greedy: same (4 different tokens), 3 tokens 9 us instead of 22; all: same (97 different tokens), 3 tokens 24 us instead of 47

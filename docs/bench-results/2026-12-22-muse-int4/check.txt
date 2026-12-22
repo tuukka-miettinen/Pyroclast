@@ -1,0 +1,22 @@
+position      1: mean KL 0.000001, worst 0.000001, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position     60: mean KL 0.000000, worst 0.000001, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position   1500: mean KL 0.000000, worst 0.000001, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position   2040: mean KL 0.000000, worst 0.000002, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position   2200: mean KL 0.000001, worst 0.000004, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position   3000: mean KL 0.000000, worst 0.000000, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+position   5000: mean KL 0.000009, worst 0.000102, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes, 9: yes, 10: yes, 11: yes, 12: yes, 13: yes, 14: yes, 15: yes, 16: yes
+  indexer: none in this engine; guesses that branch: identical to the last bit
+drawing: the kernels of the other engines

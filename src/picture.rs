@@ -296,7 +296,8 @@ pub fn as_bf16<'a>(d: &'a [u8], ty: u32, name: &str) -> Result<std::borrow::Cow<
 pub fn usable(file: &Path, kind: Kind) -> Result<(), String> {
     let g = Gguf::open(file)?;
     if Kind::of(&g) != Some(kind) { return Err(format!("{} is not a picture reader for this model", file.display())); }
-    match g.tensors.values().find(|t| t.dims.len() > 1 && ![gguf::BF16, gguf::F16, gguf::F32].contains(&t.ty)) {
+    let quant = kind == Kind::Muse;
+    match g.tensors.values().find(|t| t.dims.len() > 1 && ![gguf::BF16, gguf::F16, gguf::F32].contains(&t.ty) && !(quant && [gguf::Q8_0, gguf::Q4_1].contains(&t.ty))) {
         Some(t) => Err(format!("{}: {} is quantized; pictures need the BF16 or the F16 file", file.display(), t.name)),
         None => Ok(()),
     }
@@ -388,7 +389,7 @@ impl Reader for Eyes {
         main.sync();
         let g = |n: usize, per: usize| n.div_ceil(per) as u32;
         let norm = |w: Ptr, y: Ptr| main.launch(k.norm, (n as u32, 1), 256, &Norm { x, w, y, n: D as i32, eps: self.eps });
-        let mul = |t: usize, kk: usize, n: usize, a: Mul| main.launch(k.gemm, (g(t, 128), g(n, 128)), 128, &Mul { t: t as i32, k: kk as i32, n: n as i32, ..a });
+        let mul = |t: usize, kk: usize, n: usize, a: Mul| main.launch(k.gemm, (g(t, 128), g(n, 128)), 256, &Mul { t: t as i32, k: kk as i32, n: n as i32, ..a });
         let m0 = Mul { w: 0, x: 0, add: 0, y: 0, t: 0, k: 0, n: 0, gelu: 0 };
         norm(wa + (TAIL - 2 * D * 4) as Ptr, x);
         main.sync();
@@ -410,9 +411,9 @@ impl Reader for Eyes {
             for q0 in (0..n).step_by(QUERIES) {
                 let cnt = QUERIES.min(n - q0);
                 let a = Look { q, k: kk, v, s, p, z, part, o: h, n: n as i32, np: np as i32, q0: q0 as i32, cnt: cnt as i32, parts: np.div_ceil(PART) as i32 };
-                main.launch(k.dot, ((HEADS * QUERIES / 128) as u32, g(n, 128)), 128, &a);
+                main.launch(k.dot, ((HEADS * QUERIES / 128) as u32, g(n, 128)), 256, &a);
                 main.launch(k.soft, (cnt as u32, HEADS as u32), 256, &a);
-                main.launch(k.val, ((HEADS * QUERIES / 128) as u32, a.parts as u32), 128, &a);
+                main.launch(k.val, ((HEADS * QUERIES / 128) as u32, a.parts as u32), 256, &a);
                 main.launch(k.sum, (cnt as u32, HEADS as u32), 128, &a);
             }
             mul(n, D, D, Mul { w: mat[3], x: h, add: x, ..m0 });
@@ -471,7 +472,7 @@ pub fn see(reader: &Path, file: &str, out: Option<&str>, card: Option<usize>) ->
 /// Whether `need` more bytes fit on the card beside `used` GiB, with some left for Windows.
 fn fits(need: usize, used: f64, total: usize) -> bool { let g = (1u64 << 30) as f64; used + need as f64 / g <= total as f64 / g - 0.6 }
 /// The same as things are now.
-pub fn fits_now(need: usize) -> bool { fits(need, crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid).unwrap_or(0.0), hip::mem_info().1) }
+pub fn fits_now(need: usize) -> bool { fits(need, crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid, &hip::gpu().pci).unwrap_or(0.0), hip::mem_info().1) }
 fn see_with<E: Reader>(kind: Kind, reader: &Path, file: &str, out: Option<&str>, card: Option<usize>) -> Result<(), String> {
     let t = std::time::Instant::now();
     let img = open(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)?;
@@ -482,7 +483,7 @@ fn see_with<E: Reader>(kind: Kind, reader: &Path, file: &str, out: Option<&str>,
     let (t, need, (free, total)) = (std::time::Instant::now(), E::room(&p), hip::mem_info());
     let g = (1u64 << 30) as f64;
     // a server may be running beside this: leave Windows some VRAM, or it starts moving things to RAM
-    let used = crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid).unwrap_or(0.0);
+    let used = crate::win::of_card(&crate::win::vram_in_use(), hip::gpu().luid, &hip::gpu().pci).unwrap_or(0.0);
     println!("needs {:.2} GiB of VRAM for now; in use by all programs {used:.2}, free {:.2}", need as f64 / g, free as f64 / g);
     if !fits(need, used, total) { return Err("not enough free VRAM for this picture now".into()); }
     let e = E::load(reader)?;

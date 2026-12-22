@@ -7,7 +7,7 @@ use std::time::Instant;
 static GEMMS: &[(&str, u32, usize, usize, i32, i32)] = &[("p_gemm", 128, 128, 128, 3072, 18432), ("p_gemm", 128, 128, 128, 4096, 3072)];
 
 /// Do the matrix units lay out their operands and results the way the kernels assume (see `mmul` in kernels/prelude.h)?
-/// Checked with inputs that have a single 1: A[r][k] * B[c][k] must land at result [r][c] and nowhere else.
+/// On RDNA 2, which has none: does the code in their place do so? Checked with inputs that have a single 1: A[r][k] * B[c][k] must land at result [r][c] and nowhere else.
 pub fn matrix_units() -> Result<(), String> {
     let (m, s) = (Module::load(gpu().probe())?, Stream::new());
     let wm = m.get("p_wmma");
@@ -40,6 +40,19 @@ pub fn matrix_units() -> Result<(), String> {
     if wrong.is_empty() { Ok(()) } else { Err(format!("the matrix units of this card ({}) order their data differently than expected:\n  {}", gpu().chip, wrong.join("\n  "))) }
 }
 
+/// Do products of the smallest f16 numbers (subnormals) survive?
+fn tiny_kept() -> bool {
+    let Ok(m) = Module::load(gpu().probe()) else { return false };
+    let s = Stream::new();
+    let (ha, hb, hc) = (host_alloc(1024, true) as *mut u16, host_alloc(1024, true) as *mut u16, host_alloc(1024, true) as *mut f32);
+    unsafe { for i in 0..512 { *ha.add(i) = 0x0010; *hb.add(i) = 0x3C00; } } // 2^-20 and 1
+    s.launch(m.get("p_wmma"), (1, 1), 32, &(ha as Ptr, hb as Ptr, hc as Ptr));
+    s.sync();
+    let kept = unsafe { std::slice::from_raw_parts(hc, 256) }.iter().all(|&x| x == 16.0 / 1048576.0);
+    for p in [ha as *mut u8, hb as _, hc as _] { host_free(p); }
+    kept
+}
+
 pub fn run(card: Option<usize>) -> Result<(), String> {
     init(card)?;
     let m = Module::load(gpu().probe())?;
@@ -48,7 +61,8 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
     println!("GPU            {} ({}, {}) | {:.1} of {:.1} GiB free by HIP's count", gpu().name, gpu().chip, gpu().family(), gib(free), gib(total));
     let ev = Event::new();
 
-    println!("matrix units   {}", match matrix_units() { Ok(()) => "data order as assumed".into(), Err(e) => e });
+    println!("matrix units   {}{}", if gpu().rdna2() { "none on this card, ordinary instructions do their work: " } else { "" }, match matrix_units() { Ok(()) => "data order as assumed".into(), Err(e) => e });
+    println!("tiny numbers   {}", if tiny_kept() { "f16 numbers below 0.00006 count in products" } else { "f16 numbers below 0.00006 count as 0 in products" });
     // --- one big allocation ---
     for g in [17usize, 16, 15, 12, 8, 4] {
         if let Ok(p) = try_malloc(g << 30) {

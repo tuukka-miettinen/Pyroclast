@@ -1,0 +1,26 @@
+== --kv int8
+at once 0 0 'token-0-0' | think: None
+at once 0 1 'token-1-37' | think: None
+at once 0 2 'TOKEN-2-74' | think: None
+at once 0 3 'token-3-111' | think: None
+at once 1 0 'token-0-0' | think: None
+at once 1 1 'token-1-37' | think: None
+at once 1 2 'TOKEN-2-74' | think: None
+at once 1 3 'token-3-111' | think: None
+alone 0 'token-0-0' | think: None
+alone 1 'token-1-37' | think: None
+alone 2 'TOKEN-2-74' | think: None
+alone 3 'token-3-111' | think: None
+== --kv f16
+at once 0 0 'token-0-0' | think: None
+at once 0 1 'token-1-37' | think: None
+at once 0 2 'TOKEN-2-74' | think: None
+at once 0 3 'token-3-111' | think: None
+at once 1 0 'token-0-0' | think: None
+at once 1 1 'token-1-37' | think: None
+at once 1 2 'TOKEN-2-74' | think: None
+at once 1 3 'token-3-111' | think: None
+alone 0 'token-0-0' | think: None
+alone 1 'token-1-37' | think: None
+alone 2 'TOKEN-2-74' | think: None
+alone 3 'token-3-111' | think: None

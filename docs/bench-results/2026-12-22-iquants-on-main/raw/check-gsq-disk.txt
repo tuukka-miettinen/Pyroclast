@@ -1,0 +1,31 @@
+$ pyroclast check --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (10.7 GiB) stays on the drive: 118 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.3 s
+  weights loaded after 1.7 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.0 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+position      1: mean KL 0.000141, worst 0.000648, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position     60: mean KL 0.005015, worst 0.039196, same best token 11/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position   1500: mean KL 0.000001, worst 0.000012, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: context too short for the indexer
+position   2040: mean KL 0.000000, worst 0.000002, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 513 blocks match a plain sort exactly (from 0 to 512); scores recomputed on the CPU differ by at most 2.9e-6 (best score 14.30)
+position   2200: mean KL 0.000040, worst 0.000121, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 553 blocks match a plain sort exactly (from 0 to 552); scores recomputed on the CPU differ by at most 2.4e-6 (best score 12.70)
+position   3000: mean KL 0.000146, worst 0.001143, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 753 blocks match a plain sort exactly (from 0 to 752); scores recomputed on the CPU differ by at most 2.4e-6 (best score 12.89)
+position   5000: mean KL 0.001193, worst 0.003677, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes
+  indexer: the 512 chosen of 1253 blocks match a plain sort exactly (from 0 to 1252); scores recomputed on the CPU differ by at most 2.4e-6 (best score 13.44)
+drawing: nucleus: same (94 different tokens), 3 tokens 208 us instead of 617; top 40: same (72 different tokens), 3 tokens 100 us instead of 286; greedy: same (4 different tokens), 3 tokens 12 us instead of 34; all: same (97 different tokens), 3 tokens 27 us instead of 67
+exit=0
+

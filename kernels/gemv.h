@@ -17,14 +17,20 @@ DEV f32 act(f32 x) { return x; }
 #endif
 
 // ================================================================ weight formats
-enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, NV4T: see below
+enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T, I3T, I4T, KR4, KR5, XR4, IQ8T, IQ4T, IQ4XT }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, XR4, NV4T, IQ*: see below
 
 // The K formats of 4-bit files, 4 to 6 bits per weight (see src/qwen4/kq.rs): the low four bits of 32 weights in 16 bytes, byte j
 // holding weights j and j + 16; two bytes per 32 weights to scale them; two f16 per 256 weights of a row; the upper bits.
 // Word i of the low bits has weights 4i .. 4i + 3 (`second`: 16 more); a byte of the result is one weight's whole number q.
+// Two formats of 3-bit files lie the same way, without upper bits: BITS 3 (IQ3_S: q = (v + 15) / 2 of the odd numbers v from -15 to 15)
+// and BITS 14 (IQ4_XS: 4 bits pick one of 16 numbers; q is that number + 128).
 template <int BITS> DEV u32 kq_codes(u32 low, u32 e0, u32 e1, int i, bool second) {
     u32 q = (second ? low >> 4 : low) & 0x0F0F0F0Fu;
-    if constexpr (BITS >= 5) q |= (e0 >> (second ? 4 + i : i) & 0x01010101u) << 4;
+    if constexpr (BITS == 14) {
+        const u32 c = q & 0x07070707u, top = q >> 3 & 0x01010101u, m = (top << 8) - top;
+        return (__builtin_amdgcn_perm(0xF1D9C5B5u, 0xA6998D81u, c) & m) | (__builtin_amdgcn_perm(0x766A5D4Fu, 0x3F2D1801u, c) & ~m);
+    }
+    if constexpr (BITS == 5 || BITS == 6) q |= (e0 >> (second ? 4 + i : i) & 0x01010101u) << 4;
     if constexpr (BITS == 6) q |= (e1 >> (second ? 4 + i : i) & 0x01010101u) << 5;
     return q;
 }
@@ -33,12 +39,15 @@ struct KScale { f32 a0, a1, c0, c1; };
 template <int BITS, class Two> DEV KScale kq_scale(u32 sc, Two d) {
     KScale k;
     if constexpr (BITS == 6) { k.a0 = (f32)d.x * (f32)(i32)(i8)sc; k.a1 = (f32)d.x * (f32)(i32)(i8)(sc >> 8); k.c0 = 32.0f * k.a0; k.c1 = 32.0f * k.a1; }
+    else if constexpr (BITS == 3) { const f32 a = (f32)d.x * (f32)(sc & 255); k.a0 = k.a1 = 2.0f * a; k.c0 = k.c1 = 15.0f * a; }
+    else if constexpr (BITS == 14) { k.a0 = k.a1 = (f32)d.x * (f32)(i32)(i8)sc; k.c0 = k.c1 = 128.0f * k.a0; }
     else { k.a0 = k.a1 = (f32)d.x * (f32)(sc & 255); k.c0 = k.c1 = (f32)d.y * (f32)(sc >> 8 & 255); }
     return k;
 }
 // The parts of a matrix of n weights.
 struct KParts { const u8* low; const u16* sc; const u8* sup; const u32* ext; };
 DEV KParts kq_parts(const u8* w, i64 n) { return {w, (const u16*)(w + n / 2), w + n / 2 + n / 16, (const u32*)(w + n / 2 + n / 16 + n / 64)}; }
+// KR4, KR5: Q4_K and Q5_K with their rows one after the other, as K6 is for the output head. XR4: IQ4_XS the same way (BITS 14).
 
 // MXFP4 block: 16 bytes, byte j = element j (low nibble) and element j + 16 (high nibble).
 // 2*|value| as f16 has a zero low byte for all 8 codes, so one v_perm looks up four weights.
@@ -52,6 +61,54 @@ DEV f32 e8m0(u8 e) { return as_f32((u32)e << 23); }        // 2^(e-127); e = 0 r
 // NVFP4 (see src/qwen4/nv.rs), in tiles: blocks like MXFP4's, but each half of a block has its own scale, two bytes per block
 // behind all the weights. Half of such a scale: 4 bits of exponent, 3 of mantissa.
 DEV f32 ue4m3(u32 c) { return c < 8 ? (f32)c * (1.0f / 1024.0f) : as_f32((c << 20) + 0x3B800000u); }
+#ifdef IQ
+// The i-quants of files with 2 to 3 bits per weight (see src/qwen4/iq.rs), in tiles. 32 weights are 8 bytes of indices, 4 bytes of
+// signs and 2 bytes with their scales; 256 weights of a row share one f32. An index picks the sizes of 8 weights (FORM 0: four
+// u16) or of 4 (FORM 1 and 2: eight bytes, their ninth bits behind the scales) from a codebook: grids.h, which build.rs writes
+// from src/qwen4/grids.rs, has 2 or 3 bits per weight there, and the few sizes there are come from a register.
+#include "grids.h"
+// Four numbers of 2 bits, or two of 3 bits, to a byte each. Shifts and ors: a product would carry from one copy into the next.
+DEV u32 iq_two(u32 e) { return (e | e << 6 | e << 12 | e << 18) & 0x03030303u; }
+DEV u32 iq_three(u32 e) { return (e | e << 5) & 0x0707u; }
+// The 32 weights of a block as bytes with their signs: word j has weights 4j .. 4j + 3.
+struct IqBlock { u32 w[8]; };
+template <int FORM> DEV IqBlock iq_bytes(u32x2 idx, u32 sgn, u32 meta) {
+    IqBlock r;
+    if constexpr (FORM == 0) {
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            u32 i = idx[g >> 1] >> (g & 1) * 16 & 0xFFFFu;
+            // IQ1_M's codebook follows the others: three sizes, -1, 0 and 1, plus an eighth or (the indices after it) minus an eighth
+            const bool one = i >= GRID2_ONE, minus = i >= GRID2_ONE + 2048u;
+            if (minus) i -= 2048u;
+            const u32 e = GRID2[i];
+            const u32 sizes = minus ? 0x0007FFF7u : one ? 0x000901F9u : 0x3C2B1908u;
+            r.w[g * 2] = __builtin_amdgcn_perm(0u, sizes, iq_two(e & 255u));
+            r.w[g * 2 + 1] = __builtin_amdgcn_perm(0u, sizes, iq_two(e >> 8));
+        }
+    } else {
+        constexpr u32 base = FORM == 2 ? GRID3_X : 0u;
+        constexpr u32 hi = FORM == 2 ? 0x3E342C24u : 0x0F0D0B09u, lo = FORM == 2 ? 0x1C140C04u : 0x07050301u;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const u32 e = GRID3[base + (idx[j >> 2] >> (j & 3) * 8 & 255u) + (meta >> (8 + j) & 1u) * 256u];
+            r.w[j] = __builtin_amdgcn_perm(hi, lo, iq_three(e & 63u) | iq_three(e >> 6) << 16);
+        }
+    }
+    // minus where the bit of the sign is set. No size is 0, so nothing is carried from byte to byte
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const u32 one = ((sgn >> j * 4 & 15u) * 0x00204081u) & 0x01010101u;
+        r.w[j] = (r.w[j] ^ one * 255u) + one;
+    }
+    return r;
+}
+// What the first and the second 16 weights of a block are multiplied by, besides their f32.
+DEV f32 iq_scale(u32 meta, int half) { return (f32)(2 * (meta >> half * 4 & 15u) + 1); }
+// The parts of a matrix of n weights.
+struct IqParts { const u32x2* idx; const u32* sgn; const u16* meta; const f32* unit; };
+DEV IqParts iq_parts(const u8* w, i64 n) { return {(const u32x2*)w, (const u32*)(w + n / 4), (const u16*)(w + n / 4 + n / 8), (const f32*)(w + n / 4 + n / 8 + n / 16)}; }
+#endif
 
 // ================================================================ decode GEMV
 // LPR lanes work on one row, BPL blocks of 32 weights per lane, NW waves share a row, RW row-steps per wave.

@@ -1,0 +1,56 @@
+$ pyroclast bench --model Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (38.1 GiB) stays on the drive: 101 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.3 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.1 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 4096 tokens in 0.731 s = 5602 tok/s  (waiting 0.63, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 316.7 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 3.59 tokens per pass (185 of 195 guesses right)
+round 2: read 4096 tokens in 0.723 s = 5669 tok/s  (waiting 0.64, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 251.1 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.66 tokens per pass (160 of 209 guesses right)
+round 3: read 4096 tokens in 0.712 s = 5750 tok/s  (waiting 0.63, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 279.1 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 3.04 tokens per pass (172 of 206 guesses right)
+exit=0
+
+$ pyroclast bench --model Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf --table disk --pp 40000 --rounds 2
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (38.1 GiB) stays on the drive: 101 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.0 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 40000 tokens in 6.727 s = 5946 tok/s  (waiting 6.25, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 231.4 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.43 tokens per pass (151 of 211 guesses right)
+round 2: read 40000 tokens in 6.631 s = 6032 tok/s  (waiting 6.27, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 221.7 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.32 tokens per pass (146 of 217 guesses right)
+exit=0
+
+$ pyroclast bench --model Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (38.1 GiB) stays on the drive: 101 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.1 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 4096 tokens in 0.725 s = 5648 tok/s  (waiting 0.63, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 317.4 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 3.59 tokens per pass (185 of 195 guesses right)
+round 2: read 4096 tokens in 0.717 s = 5713 tok/s  (waiting 0.63, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 252.2 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.66 tokens per pass (160 of 209 guesses right)
+round 3: read 4096 tokens in 0.707 s = 5796 tok/s  (waiting 0.63, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 280.2 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 3.04 tokens per pass (172 of 206 guesses right)
+exit=0
+
+$ pyroclast bench --model Dark-Frost-35B-RCO-Imatrix-IQ3_XXS-00001-of-00002.gguf --table disk --pp 40000 --rounds 2
+Pyroclast 0.2.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (38.1 GiB) stays on the drive: 100 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.0 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 40000 tokens in 6.699 s = 5971 tok/s  (waiting 6.23, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 232.0 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.43 tokens per pass (151 of 211 guesses right)
+round 2: read 40000 tokens in 6.598 s = 6062 tok/s  (waiting 6.23, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 222.0 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.32 tokens per pass (146 of 217 guesses right)
+exit=0
+

@@ -1,8 +1,9 @@
 // The experts' maths with AVX-512. avx2.rs does the same sums in the same order: change both together.
 use super::experts::{place, TILE};
-use super::kq::{ext_at, Matrix, Scales};
+use super::iq;
+use super::kq::{ext_at, Matrix, Scales, NL};
 use super::nv::UE;
-use crate::gguf::{Q5_K, Q6_K};
+use crate::gguf::{IQ4_XS, Q5_K, Q6_K};
 use std::arch::x86_64::*;
 
 /// x / (1 + e^-x)
@@ -107,6 +108,7 @@ unsafe fn k_block<const TY: u32>(low: *const u8, ext: *const u32, k: usize) -> (
     let f = _mm_set1_epi8(15);
     let mut q = _mm256_set_m128i(_mm_and_si128(_mm_srli_epi16::<4>(v), f), _mm_and_si128(v, f));
     let upper = |p: *const u32| _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(p.read_unaligned() as i32), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)), _mm256_set1_epi8(1));
+    if TY == IQ4_XS { q = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128(NL.as_ptr() as _)), q); }
     if TY == Q5_K { q = _mm256_or_si256(q, _mm256_slli_epi16::<4>(upper(ext.add(k)))); }
     if TY == Q6_K { q = _mm256_or_si256(q, _mm256_or_si256(_mm256_slli_epi16::<4>(upper(ext.add(k * 2))), _mm256_slli_epi16::<5>(upper(ext.add(k * 2 + 1))))); }
     (_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_castsi256_si128(q))), _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_extracti128_si256::<1>(q))))
@@ -232,6 +234,82 @@ pub unsafe fn n_gemm<const KB: usize>(m: *const u8, n: usize, x: &[*const f32], 
             if c + 2 < KB { for l in 0..8 { _mm_prefetch::<_MM_HINT_T0>(m.add((at + TILE * 2) * 16 + l * 64) as _); } }
             for b in 0..32 {
                 let (lo, hi) = n_block(m, sc, at + b);
+                _mm512_store_ps(pp.add(b * 32), lo);
+                _mm512_store_ps(pp.add(b * 32 + 16), hi);
+            }
+            for (t, xt) in x.iter().enumerate() {
+                let xp = xt.add(c * 32);
+                let v = [_mm512_loadu_ps(xp), _mm512_loadu_ps(xp.add(16)), _mm512_loadu_ps(xp.add(32)), _mm512_loadu_ps(xp.add(48))];
+                let at = a.get_unchecked_mut(t);
+                for r in 0..16 {
+                    let rp = pp.add(r * 64);
+                    let d = _mm512_fmadd_ps(_mm512_load_ps(rp.add(16)), v[1], _mm512_mul_ps(_mm512_load_ps(rp), v[0]));
+                    let e = _mm512_fmadd_ps(_mm512_load_ps(rp.add(48)), v[3], _mm512_mul_ps(_mm512_load_ps(rp.add(32)), v[2]));
+                    at[r] = _mm512_add_ps(at[r], _mm512_add_ps(d, e));
+                }
+            }
+        }
+        for (t, yt) in y.iter().enumerate() { for r in 0..16 { *yt.add(q + r) = _mm512_reduce_add_ps(a[t][r]); } }
+    }
+}
+
+// ---------------------------------------------------------------- i-quants, see iq.rs
+/// 32 weights as two vectors of f32, each times its scale: exact.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
+unsafe fn i_block(m: iq::Matrix, g: &iq::Grids, k: usize, unit: f32) -> (__m512, __m512) {
+    let (w, s, meta) = m.raw(g, k);
+    let w = _mm256_set_epi64x(w[3] as i64, w[2] as i64, w[1] as i64, w[0] as i64);
+    let w = _mm256_mask_sub_epi8(w, s, _mm256_setzero_si256(), w);
+    let v = |c: __m128i, i: usize| _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(c)), _mm512_set1_ps(iq::Matrix::scale(meta, i, unit)));
+    (v(_mm256_castsi256_si128(w), 0), v(_mm256_extracti128_si256::<1>(w), 1))
+}
+/// The next 64 columns of `rows` rows: indices, signs and scales.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
+unsafe fn i_ahead(m: iq::Matrix, at: usize, rows: usize) {
+    for (part, size) in [(0, 8), (iq::sgn_at(m.n), 4), (iq::meta_at(m.n), 2)] {
+        for l in 0..rows * 2 * size / 64 { _mm_prefetch::<_MM_HINT_T0>(m.m.add(part + (at + TILE * 2) * size + l * 64) as _); }
+    }
+}
+/// 32 rows from row `q` on, times x.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
+pub unsafe fn i_rows32<const KB: usize>(m: iq::Matrix, q: usize, x: *const f32, out: &mut [f32; 32]) {
+    let g = iq::tables();
+    let mut a = [_mm512_setzero_ps(); 32];
+    for c in (0..KB).step_by(2) {
+        let at = place(q, c, KB);
+        if c + 2 < KB { i_ahead(m, at, 32); }
+        let xp = x.add(c * 32);
+        let v = [_mm512_loadu_ps(xp), _mm512_loadu_ps(xp.add(16)), _mm512_loadu_ps(xp.add(32)), _mm512_loadu_ps(xp.add(48))];
+        for r in 0..32 {
+            let unit = m.unit(q + r, c, KB);
+            let (l0, h0) = i_block(m, g, at + r * 2, unit);
+            let (l1, h1) = i_block(m, g, at + r * 2 + 1, unit);
+            let d = _mm512_fmadd_ps(h0, v[1], _mm512_mul_ps(l0, v[0]));
+            let e = _mm512_fmadd_ps(h1, v[3], _mm512_mul_ps(l1, v[2]));
+            a[r] = _mm512_add_ps(a[r], _mm512_add_ps(d, e));
+        }
+    }
+    for r in 0..32 { out[r] = _mm512_reduce_add_ps(a[r]); }
+}
+/// Y[t][r] = W[r] . X[t] for up to 32 tokens: a piece of 16 rows x 64 columns is decoded once into L1 and meets all of them.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
+pub unsafe fn i_gemm<const KB: usize>(m: iq::Matrix, x: &[*const f32], rows: usize, y: &[*mut f32]) {
+    #[repr(align(64))]
+    struct Piece([f32; 16 * 64]);
+    let mut piece = Piece([0.0; 16 * 64]);
+    let pp = piece.0.as_mut_ptr();
+    let g = iq::tables();
+    for q in (0..rows).step_by(16) {
+        let mut a = [[_mm512_setzero_ps(); 16]; 32];
+        for c in (0..KB).step_by(2) {
+            let at = place(q, c, KB);
+            if c + 2 < KB { i_ahead(m, at, 16); }
+            for b in 0..32 {
+                let (lo, hi) = i_block(m, g, at + b, m.unit(q + b / 2, c, KB));
                 _mm512_store_ps(pp.add(b * 32), lo);
                 _mm512_store_ps(pp.add(b * 32 + 16), hi);
             }

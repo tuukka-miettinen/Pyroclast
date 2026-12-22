@@ -1,0 +1,14 @@
+== Pyroclast
+  round 1: read 2020 tokens at 3987 tok/s, first token after 0.54 s; wrote 256 at 125.4 tok/s
+  round 1: read 7476 tokens at 6100 tok/s, first token after 1.28 s; wrote 256 at 135.9 tok/s
+  round 1: read 32728 tokens at 6181 tok/s, first token after 5.34 s; wrote 256 at 130.6 tok/s
+  round 2: read 2373 tokens at 4326 tok/s, first token after 0.58 s; wrote 256 at 127.5 tok/s
+  round 2: read 8397 tokens at 5377 tok/s, first token after 1.60 s; wrote 256 at 132.0 tok/s
+  round 2: read 30650 tokens at 6171 tok/s, first token after 5.02 s; wrote 256 at 105.0 tok/s
+== Avalon 9caf3ee2b
+  round 1: read 2020 tokens at 386 tok/s, first token after 5.31 s; wrote 256 at 95.4 tok/s
+  round 1: read 7476 tokens at 3569 tok/s, first token after 2.18 s; wrote 256 at 91.6 tok/s
+  round 1: read 32728 tokens at 4903 tok/s, first token after 6.79 s; wrote 256 at 99.4 tok/s
+  round 2: read 2373 tokens at 1400 tok/s, first token after 2.04 s; wrote 256 at 111.3 tok/s
+  round 2: read 8397 tokens at 2553 tok/s, first token after 3.37 s; wrote 256 at 91.7 tok/s
+  round 2: read 30650 tokens at 4237 tok/s, first token after 7.43 s; wrote 256 at 93.9 tok/s

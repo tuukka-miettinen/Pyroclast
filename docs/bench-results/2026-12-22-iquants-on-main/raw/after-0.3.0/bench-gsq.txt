@@ -1,0 +1,56 @@
+$ pyroclast bench --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.3.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (10.7 GiB) stays on the drive: 119 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.3 s
+  weights loaded after 1.7 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 8.9 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 4096 tokens in 0.699 s = 5864 tok/s  (waiting 0.61, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 272.3 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.87 tokens per pass (167 of 195 guesses right)
+round 2: read 4096 tokens in 0.687 s = 5962 tok/s  (waiting 0.60, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 253.9 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.66 tokens per pass (160 of 211 guesses right)
+round 3: read 4096 tokens in 0.684 s = 5988 tok/s  (waiting 0.61, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 259.6 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.71 tokens per pass (162 of 205 guesses right)
+exit=0
+
+$ pyroclast bench --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk --pp 40000 --rounds 2
+Pyroclast 0.3.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (10.7 GiB) stays on the drive: 119 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.1 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 40000 tokens in 6.222 s = 6429 tok/s  (waiting 5.76, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 254.8 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.77 tokens per pass (164 of 215 guesses right)
+round 2: read 40000 tokens in 6.116 s = 6540 tok/s  (waiting 5.76, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 262.9 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.93 tokens per pass (169 of 218 guesses right)
+exit=0
+
+$ pyroclast bench --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk
+Pyroclast 0.3.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (10.7 GiB) stays on the drive: 120 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.2 s
+  weights loaded after 1.7 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 8.9 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 4096 tokens in 0.698 s = 5866 tok/s  (waiting 0.61, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 272.4 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.87 tokens per pass (167 of 195 guesses right)
+round 2: read 4096 tokens in 0.693 s = 5907 tok/s  (waiting 0.61, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 253.8 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.66 tokens per pass (160 of 211 guesses right)
+round 3: read 4096 tokens in 0.684 s = 5986 tok/s  (waiting 0.61, planning 0.00, CPU 0.00, end 0.01 s)
+         wrote 256 tokens: 259.6 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.71 tokens per pass (162 of 205 guesses right)
+exit=0
+
+$ pyroclast bench --model Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf --table disk --pp 40000 --rounds 2
+Pyroclast 0.3.0 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 16 cores, AVX-512 | other programs hold 0.1 GiB of VRAM, reserving 4.00
+  the word table for the layers (10.7 GiB) stays on the drive: 118 thousand reads per second
+  page-locked 0.9 GiB of RAM in 0.3 s
+  weights loaded after 1.8 s (1.95 GiB in VRAM)
+  page-locked 13.9 GiB of RAM in 2.6 s
+  ready after 9.0 s: 10240 of 10240 experts in VRAM, context up to 524288, prompts in chunks of 16384, 55 us per expert over PCIe
+round 1: read 40000 tokens in 6.232 s = 6418 tok/s  (waiting 5.77, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 254.8 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.77 tokens per pass (164 of 215 guesses right)
+round 2: read 40000 tokens in 6.127 s = 6528 tok/s  (waiting 5.77, planning 0.02, CPU 0.00, end 0.06 s)
+         wrote 256 tokens: 262.2 tok/s, 100.0% of experts in VRAM, 0.0 cold per token, CPU 0.00 ms per token, 0 swaps, 2.93 tokens per pass (169 of 218 guesses right)
+exit=0
+

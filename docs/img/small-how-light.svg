@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 252" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="How Qwen4 fits: the word table stays on the SSD, most experts are in RAM, the busiest ones and everything else on the graphics card. Experts move between RAM and the card all the time.">
+<rect width="880" height="252" rx="14" fill="#f3f3f3"/>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#666666"/></marker></defs>
+<rect x="20.5" y="20.5" width="215" height="211" rx="12" fill="#ffffff" stroke="#dedede"/>
+<text x="40.0" y="50.0" font-size="17" font-weight="600" fill="#191919">SSD</text>
+<text x="40.0" y="71.0" font-size="13" font-weight="400" fill="#666666">the model file</text>
+<rect x="40" y="90" width="176" height="10" rx="5" fill="#dedede"/><rect x="40" y="90" width="58" height="10" rx="5" fill="#257de0"/>
+<text x="40.0" y="128.0" font-size="14" font-weight="600" fill="#191919">Word table, 10.7 GiB</text>
+<text x="40.0" y="149.0" font-size="14" font-weight="400" fill="#666666">Stays here. Each token</text>
+<text x="40.0" y="170.0" font-size="14" font-weight="400" fill="#666666">needs only 16 tiny rows.</text>
+<rect x="332.5" y="20.5" width="215" height="211" rx="12" fill="#ffffff" stroke="#dedede"/>
+<text x="352.0" y="50.0" font-size="17" font-weight="600" fill="#191919">RAM</text>
+<text x="352.0" y="71.0" font-size="13" font-weight="400" fill="#666666">32 GB in the PC</text>
+<rect x="352" y="90" width="176" height="10" rx="5" fill="#dedede"/><rect x="352" y="90" width="111" height="10" rx="5" fill="#257de0"/>
+<text x="352.0" y="128.0" font-size="14" font-weight="600" fill="#191919">Most experts, 20 GiB</text>
+<text x="352.0" y="149.0" font-size="14" font-weight="400" fill="#666666">The processor calculates</text>
+<text x="352.0" y="170.0" font-size="14" font-weight="400" fill="#666666">with those the card</text>
+<text x="352.0" y="191.0" font-size="14" font-weight="400" fill="#666666">does not have.</text>
+<rect x="644.5" y="20.5" width="215" height="211" rx="12" fill="#ffffff" stroke="#dedede"/>
+<text x="664.0" y="50.0" font-size="17" font-weight="600" fill="#191919">Graphics card</text>
+<text x="664.0" y="71.0" font-size="13" font-weight="400" fill="#666666">12, 16 or 20 GB</text>
+<rect x="664" y="90" width="176" height="10" rx="5" fill="#dedede"/><rect x="664" y="90" width="158" height="10" rx="5" fill="#257de0"/>
+<text x="664.0" y="128.0" font-size="14" font-weight="600" fill="#191919">Everything else</text>
+<text x="664.0" y="149.0" font-size="14" font-weight="400" fill="#666666">All other parts of the</text>
+<text x="664.0" y="170.0" font-size="14" font-weight="400" fill="#666666">model, the chat, and the</text>
+<text x="664.0" y="191.0" font-size="14" font-weight="400" fill="#666666">busiest experts.</text>
+<path d="M242 128H326" stroke="#666666" stroke-width="2" marker-end="url(#a)"/>
+<text x="284" y="146" font-size="12.5" fill="#666666" text-anchor="middle">rows</text>
+<path d="M554 100H638" stroke="#666666" stroke-width="2" marker-end="url(#a)"/>
+<text x="596" y="118" font-size="12.5" fill="#666666" text-anchor="middle">busy</text>
+<text x="596" y="133" font-size="12.5" fill="#666666" text-anchor="middle">experts</text>
+<path d="M638 176H554" stroke="#666666" stroke-width="2" marker-end="url(#a)"/>
+<text x="596" y="194" font-size="12.5" fill="#666666" text-anchor="middle">idle</text>
+<text x="596" y="209" font-size="12.5" fill="#666666" text-anchor="middle">experts</text>
+</svg>
