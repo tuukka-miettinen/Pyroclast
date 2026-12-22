@@ -1314,7 +1314,8 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
         self.room(pos, size);
         let mut at = self.kv_end - (pos.div_ceil(KV_POS).max(1) * self.kvb + size) as Ptr;
         self.sc = self.small.sized(&mut |n| { let p = at; at += n.next_multiple_of(4096) as Ptr; p }, c, 0);
-        self.set_ahead((t / AHEAD_TOKENS).min(self.missing() * 4 / 3).min(self.loose() / 8));
+        let ahead = if self.opt.prefill_ahead { crate::run::nemo_prefetch(t) } else { t / AHEAD_TOKENS };
+        self.set_ahead(ahead.min(self.missing() * 4 / 3).min(self.loose() / 8));
     }
     /// How many experts of a layer are not in VRAM, on average.
     fn missing(&self) -> usize { (MOE * EXPERTS).saturating_sub(self.n_slots).div_ceil(MOE) }

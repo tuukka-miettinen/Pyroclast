@@ -28,7 +28,22 @@ impl Kv {
     pub fn name(self) -> &'static str { match self { Kv::F16 => "f16", Kv::Nvfp4 => "nvfp4", Kv::Q4 => "q4_0", Kv::Int8 => "int8" } }
 }
 /// `ram`: bytes of RAM the engine may still take, if known.
-pub struct Options { pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub prefill_ahead: bool, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+
+/// On the 5700X and 7900 XTX, copying one expert per 40 new tokens overlaps
+/// the previous layer. Shorter chunks seldom need all predicted experts.
+/// On long chunks the GPU is busy enough without borrowing more cache slots.
+pub fn nemo_prefetch(tokens: usize) -> usize {
+    if (1024..=6144).contains(&tokens) { (tokens / 40).min(80) } else { 0 }
+}
+
+#[test]
+fn nemo_prefetch_limits() {
+    for (n, expected) in [(0, 0), (1023, 0), (1024, 25), (2048, 51), (4096, 80),
+                          (6144, 80), (6145, 0), (16384, 0)] {
+        assert_eq!(nemo_prefetch(n), expected);
+    }
+}
 
 /// With short chunks, CPU computation can overlap transfers of missing experts.
 /// Scale the estimate by the number of new tokens, capped at the fixed cost.

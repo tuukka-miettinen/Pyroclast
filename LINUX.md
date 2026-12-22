@@ -208,6 +208,20 @@ Full-model Qwen4 validation requires the corresponding Unsloth GGUF files,
 which were absent on this test host. The native AVX-512 path and the other GPU
 targets remain untested on hardware in the Linux merge.
 
+## NemoChonk prefetch and expert placement (December 22)
+
+On the Ryzen 7 5700X and RX 7900 XTX, add `--prefill-ahead on` to the
+tuned command below to prefetch experts from RAM during chunks of
+1,024 to 6,144 new tokens. It is off by default. Qwen4 uses its own
+prefetch policy.
+
+The engine can also read a `nemochonk.eprof` file next to the model
+shards at startup. A profile built from public documentation and code
+helped the first few requests after a restart. In combination with
+prefetch, total prefill time fell from 18.354 to 17.440 seconds on
+21 matched code prompts, with little change on the standard 4K and 16K
+record prompts. See the [measurements and profile build instructions](docs/bench-results/linux-prefill-20261222/README.md).
+
 ## December 21 prefill tuning
 
 The measured configuration for the 5700X and 7900 XTX is
