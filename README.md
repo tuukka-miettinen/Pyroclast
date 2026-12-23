@@ -2,6 +2,16 @@
 
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
+## Concurrent NemoChonk chats
+
+Run one server with `tools/run-linux.sh serve --parallel 8`.
+Point each agent at `http://127.0.0.1:8083/v1`. The main agent can send
+`"priority": 50` in the request body. Workers default to priority zero.
+The [Linux guide](LINUX.md#concurrent-agents-on-one-radeon) covers shared
+prefixes, per-request limits, the KV memory budget and optional DFlash2.
+The [Mainframe benchmarks](docs/bench-results/mainframe-optimization-20261223/README.md)
+compare slot counts, latency under load and MTP against DFlash2.
+
 ## Linux results
 
 This fork includes upstream 0.2.0 through [`99836cd`](https://github.com/AlienTekOrigin/Pyroclast/commit/99836cd9f88871cf7940e767d4c47a5f2133e8c9).

@@ -101,6 +101,22 @@ Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
 The flag takes precedence. The default is one. Qwen4 and Muse support one.
 [packaging/concurrent.conf](packaging/concurrent.conf) is an example user
 service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
+The [Mainframe measurements](docs/bench-results/mainframe-optimization-20261223/README.md)
+include the tested 5700X settings, the cost of preemption and the DFlash2 comparison.
+
+For a quick check, run this from a second shell with the server idle.
+Both requests use the same OpenAI-compatible endpoint.
+
+```bash
+url=http://127.0.0.1:8083/v1/chat/completions
+curl -fsS "$url" -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"List twenty tree species."}],"reasoning_effort":"none","max_tokens":128}' &
+worker=$!
+curl -fsS "$url" -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is 17 times 23?"}],"reasoning_effort":"none","priority":50,"max_tokens":32}'
+wait "$worker"
+curl -fsS http://127.0.0.1:8083/stats
+```
 
 ### Scheduling
 
@@ -203,10 +219,12 @@ against full-window independent recomputation when DFlash2 is enabled.
 Run `cargo test --release` and the model checks in [AGENTS.md](AGENTS.md).
 On an idle eight-slot server with `--tail-checkpoint on`, a 16K chunk,
 16 checkpoints and the default parking budget, run the following tests.
+The API suite checks both default listeners (`--port 8083,8082`).
+All concurrent clients can use 8083.
 
 ```bash
 python3 tools/server_test.py
-for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity
+for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity vision_batch
 do
     python3 "tools/${suite}_test.py" 8083 || exit 1
 done
