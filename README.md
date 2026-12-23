@@ -1,5 +1,10 @@
 # Pyroclast — Linux / AVX2 fork
 
+> [!IMPORTANT]
+> **This fork is tuned specifically for Mainframe, my personal home server.**
+> I run several coding agents on a single Radeon RX 7900 XTX (24 GiB), a Ryzen 7 5700X and 96 GiB of RAM.
+> The [recommended settings](LINUX.md#concurrent-agents-on-one-radeon) reflect that hardware and workload.
+
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
 ## Concurrent NemoChonk chats
