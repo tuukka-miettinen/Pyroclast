@@ -126,7 +126,8 @@ pub trait Slots {
     fn interleaved_limit(&self) -> usize;
     fn reclaim(&mut self, free: &[usize], selected: usize, spare: usize);
     fn select(&mut self, slot: usize);
-    fn preferred(&self, ids: &[u32], free: &[usize]) -> usize;
+    fn preferred(&self, ids: &[u32], free: &[usize], waiting: &[&[u32]],
+                 recent_images: &[u8; MAX_SLOTS]) -> usize;
     fn begin(&mut self, ids: &[u32]) -> Reading;
     /// Advance a set of prompts, sharing prefix or expert work where possible.
     fn read(&mut self, prompts: &mut [Prefill], turns: &mut Turns);

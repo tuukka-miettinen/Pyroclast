@@ -139,6 +139,10 @@ impl Server {
         let mut slots: Vec<Option<RequestState>> = (0..parallel).map(|_| None).collect();
         let mut paused: Option<RequestState> = None;
         let mut cursor = 0;
+        // A text request may finish tokenizing before the other agents
+        // have decoded their images. Let a recent image survive up to
+        // two bursts of unrelated arrivals when another slot is free.
+        let mut recent_images = [0u8; MAX_SLOTS];
         loop {
             let empty = slots.iter().all(Option::is_none);
             if empty && waiting.is_empty() && paused.is_none() {
@@ -223,6 +227,7 @@ impl Server {
                         engine.end_batch();
                         engine.reclaim(&free, index, budget - kv.current());
                         engine.resume(index);
+                        recent_images[index] = 0;
                         r.running = Some(Count::new(&sh.running));
                         if r.reading.is_none() { r.decoding = Some(Count::new(&sh.decoding)); }
                         slots[index] = Some(r);
@@ -236,13 +241,17 @@ impl Server {
                     let job = waiting.remove(i);
                     let index = if let Some(engine) = e.slots() {
                         engine.end_batch();
-                        let slot = engine.preferred(&job.ids, &free);
+                        let pending: Vec<_> = waiting.iter().take(free.len()-1)
+                            .map(|w| w.ids.as_slice()).collect();
+                        let slot = engine.preferred(&job.ids, &free, &pending, &recent_images);
                         engine.reclaim(&free, slot, budget - kv.with(slot, claim).current());
                         engine.select(slot);
                         slot
                     } else { 0 };
                     slots[index] = RequestState::start(job, &mut *e, &tk, eyes.as_deref(), sh);
                     if slots[index].is_some() {
+                        for age in &mut recent_images { *age = age.saturating_sub(1); }
+                        recent_images[index] = if slots[index].as_ref().unwrap().seen > 0 { 2*parallel as u8 } else { 0 };
                         kv = kv.with(index, claim);
                         free.retain(|&s| s != index);
                     }

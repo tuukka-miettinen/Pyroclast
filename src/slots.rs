@@ -608,10 +608,17 @@ impl Slots for Engine {
         self.kv_end = self.kv_top(slot);
     }
 
-    fn preferred(&self, ids: &[u32], free: &[usize]) -> usize {
+    fn preferred(&self, ids: &[u32], free: &[usize], waiting: &[&[u32]],
+                 recent_images: &[u8; MAX_SLOTS]) -> usize {
+        if free.len() == 1 { return free[0]; }
+        // Break ties by the cost to the other members of this burst.
+        // Overwriting the shortest idle chat can destroy a cache hit
+        // for the very next request, especially on an image follow-up.
         *free.iter().max_by_key(|&&s| {
             let n = self.peers[s].as_ref().map_or(self.tokens.len(), |p| p.tokens.len());
-            (self.keep_in(s, ids), std::cmp::Reverse(n), s == self.selected)
+            let wanted = waiting.iter().map(|ids| self.keep_in(s, ids)).max().unwrap_or(0);
+            let image = if n > 0 { recent_images[s] } else { 0 };
+            (self.keep_in(s, ids), std::cmp::Reverse((wanted, image, n)), s == self.selected)
         }).unwrap()
     }
 
