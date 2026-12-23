@@ -16,6 +16,8 @@ mod rows;
 mod run;
 mod server;
 mod store;
+#[cfg(target_os = "linux")]
+mod thermal;
 mod tok;
 mod unicode;
 mod win;

@@ -159,6 +159,8 @@ impl Repeats {
 }
 
 pub struct Engine {
+    #[cfg(target_os = "linux")]
+    hotspot: Option<crate::thermal::Pacer>,
     m: Arc<Model>,
     k: Kernels,
     kt: Batched,
@@ -297,6 +299,8 @@ impl Engine {
     /// `load` loads the experts, see `Model::load_experts`.
     pub fn new(mut m: Model, mut opt: Options, load: &dyn Fn(&mut Model, usize, Vec<Ptr>) -> Result<(), String>) -> Result<Engine, String> {
         if hip::gpu().rdna4() || hip::gpu().rdna2() { crate::probe::matrix_units()?; } // rather no answer than a wrong one
+        #[cfg(target_os = "linux")]
+        let hotspot = crate::thermal::Pacer::from_env(&hip::gpu().pci)?;
         let module = Module::load(m.code())?;
         let (k, kt) = (Kernels::new(&module), Batched::new(&module));
         std::mem::forget(module);
@@ -373,6 +377,8 @@ impl Engine {
         });
         if opt.prefill_stage_parts == 0 { opt.prefill_stage_parts = MAX_PARTS; }
         let mut e = Engine {
+            #[cfg(target_os = "linux")]
+            hotspot,
             own, k, kt, small: sc, look: Lookup::default(), pace: [(1.0, 8.5), (1.6, 10.5)], rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, kvb, table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], passing: 0, lead: None, splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
             svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, share: None, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
             step: 0, ev: (0..8 + opt.prefill_flush_events).map(|_| Event::new()).collect(), flush_next: std::cell::Cell::new(0), part_done: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), belt: vec![], lanes: vec![], leaving: VecDeque::new(), refill: VecDeque::new(), refill_ev: vec![], eager: false, part_ready: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), coming: vec![], ahead_ready: Relay::new(), ahead_done: Relay::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
@@ -899,6 +905,8 @@ impl Engine {
             last = Instant::now();
         }
         while !over {
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot { pacer.tick(self.main); }
             if ahead == 0 && most > 0 {
                 let room = most.min(max - got - 1);
                 let t0 = Instant::now();

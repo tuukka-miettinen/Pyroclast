@@ -317,6 +317,35 @@ before login. The installed file survives rebuilds. Restart the service
 after rebuilding to load the new binary. Remove the drop-in, reload
 systemd and restart the service to restore the stock settings.
 
+## Optional Radeon hotspot pacing
+
+On Linux, set `PYROCLAST_HOTSPOT_C` to an integer from 70 to 90 to enable
+temperature feedback in the shared NemoChonk and Qwen4 engine. Leave it
+unset to disable pacing. The example service drop-in targets 81 °C.
+
+The engine reads the selected GPU's amdgpu `junction` sensor through hwmon.
+It checks at layer and generation pass boundaries, at most once every 20 ms,
+and pauses briefly as the card warms. Temperatures can exceed the target.
+This controls Pyroclast's workload only. It leaves clocks, voltage, fans,
+power limits and the driver's own protections unchanged.
+
+An invalid target or unreadable sensor at startup returns an error. If the
+sensor disappears while running, the engine logs the failure and requests
+a fixed 35% idle fraction until readings return.
+
+To enable the measured profile for the user service, run these commands
+from the repository when the server is idle.
+
+```sh
+install -Dm644 packaging/hotspot.conf ~/.config/systemd/user/pyroclast.service.d/hotspot.conf
+systemctl --user daemon-reload
+systemctl --user restart pyroclast
+journalctl --user -u pyroclast -n 50 | grep 'hotspot pacing'
+```
+
+To disable it, move `hotspot.conf` out of the drop-in directory and repeat
+the daemon reload and restart.
+
 ## Linux memory and GPU measurements
 
 Set `PYROCLAST_HUGEPAGES=1` before starting the process to request transparent

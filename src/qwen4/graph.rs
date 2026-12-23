@@ -1881,6 +1881,8 @@ impl Engine {
             self.enter(k.p_enter_moe, 0, t, None, EnterA { u: sc.us, part: sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, wts: p(self.h_wts), on_gpu: p(self.h_on), x: sc.lat, gate: q.gate, ..EnterA::default() });
             self.stamp("enter after experts");
             if b % 8 == 7 { self.flush(); }
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot { pacer.tick(s); }
         }
         self.ring = (ring0 + subs.len()) % RING;
         (self.placed.0, self.placed.1) = (0, 0); // what follows is text

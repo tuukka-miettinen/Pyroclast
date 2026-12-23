@@ -900,6 +900,8 @@ impl Engine {
             }
             self.stamp(if matches!(blk.ffn, Ffn::Dense(..)) { "dense" } else { "wide" });
             if b % 8 == 7 { self.flush(); }
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot { pacer.tick(s); }
         }
         self.ring = (ring0 + recurrent) % RING;
         let t1 = Instant::now();
