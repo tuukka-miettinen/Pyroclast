@@ -7,6 +7,7 @@ unrelated traffic, short responses, prompt cache hits or serialized streams.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+from math import ceil
 from pathlib import Path
 import platform
 from statistics import median
@@ -15,7 +16,6 @@ import time
 
 from bench import Client
 from bench_agents import TASKS, stream
-from bench_summary import rates
 
 
 # In the eight rounds each width appears once in every position and
@@ -85,8 +85,16 @@ def summary(runs):
         rows = [r for b in batches for r in b['requests']]
         if len(batches) != 8 or sorted(r['task'] for r in rows) != sorted(list(range(8)) * n):
             raise ValueError('Unbalanced task distribution')
-        result[n] = dict(**rates(batches), decode=median(r['predicted_per_second'] for r in rows),
-                         first_s=median(r['ttft'] for r in rows))
+        # Keep the rates unrounded until printing the comparison table.
+        times = [b['elapsed'] for b in batches]
+        counts = [sum(r['predicted_n'] for r in b['requests']) for b in batches]
+        if counts != [b['completion_tokens'] for b in batches] or min(counts) < 1 or min(times) <= 0:
+            raise ValueError('Incorrect completion token accounting or elapsed time')
+        tps = [count / t for count, t in zip(counts, times)]
+        latency = sorted(r['ttft'] for r in rows)
+        result[n] = dict(median_tps=median(tps), combined_tps=sum(counts) / sum(times),
+                         decode=median(r['predicted_per_second'] for r in rows),
+                         first_s=median(latency), first_p95_s=latency[ceil(.95 * len(latency)) - 1])
     return result
 
 
@@ -115,10 +123,10 @@ def main():
             out.truncate()
             out.flush()
             print(r+1, n, round(stats['throughput'], 2), flush=True)
-    print('Workers   Median tok/s   Combined tok/s   Decode per worker   First token (s)')
+    print('Workers   Median tok/s   Combined tok/s   Decode per worker   First p50 (s)   First p95 (s)')
     for n, s in summary(data['runs']).items():
         print(f"{n:7d} {s['median_tps']:14.2f} {s['combined_tps']:16.2f} "
-              f"{s['decode']:19.2f} {s['first_s']:17.3f}")
+              f"{s['decode']:19.2f} {s['first_s']:15.3f} {s['first_p95_s']:15.3f}")
 
 
 if __name__ == '__main__':

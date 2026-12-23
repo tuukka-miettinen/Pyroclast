@@ -13,18 +13,19 @@ Measured on Mainframe on 23 December 2026 at
 The server always had eight slots. Each row covers eight synchronized
 batches of 192 output tokens per client.
 
-| Active clients | Median total tok/s | All tokens / total batch time (tok/s) | Median decode per client (tok/s) | Median first visible token (s) |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 100.20 | 96.44 | 112.65 | 0.227 |
-| 2 | 145.29 | 144.10 | 82.95 | 0.297 |
-| 3 | 174.63 | 172.43 | 65.75 | 0.340 |
-| 4 | 176.71 | 178.09 | 49.40 | 0.407 |
-| 5 | 185.44 | 188.77 | 41.60 | 0.436 |
-| 6 | 196.40 | 196.68 | 36.05 | 0.471 |
-| 7 | 193.96 | 194.33 | 30.15 | 0.537 |
-| 8 | **204.55** | **203.25** | 27.55 | 0.563 |
+| Active clients | Median total tok/s | All tokens / total batch time (tok/s) | Median decode per client (tok/s) | Median first visible token (s) | First token p95 (s) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 100.20 | 96.44 | 112.65 | 0.227 | 0.246 |
+| 2 | 145.29 | 144.10 | 82.95 | 0.297 | 0.332 |
+| 3 | 174.63 | 172.43 | 65.75 | 0.340 | 0.404 |
+| 4 | 176.71 | 178.09 | 49.40 | 0.407 | 0.450 |
+| 5 | 185.44 | 188.77 | 41.60 | 0.436 | 0.482 |
+| 6 | 196.40 | 196.68 | 36.05 | 0.471 | 0.545 |
+| 7 | 193.96 | 194.33 | 30.15 | 0.537 | 0.572 |
+| 8 | **204.55** | **203.25** | 27.55 | 0.563 | 0.613 |
 
-Eight clients delivered 15.8% more output per second than four. Each
+Eight clients delivered 15.8% more output per second than four. Eight
+beat four in all eight rounds and six in seven of the eight rounds. Each
 individual stream slowed down as more clients shared the GPU. The server
 can use spare rows for speculative decoding whenever fewer clients are
 active. Setting the server limit to eight still allows a single request
@@ -34,7 +35,8 @@ The two total rates include queueing, prefill and the time until the last
 stream finished. One takes the median of the eight batch rates. The other
 divides all output by the sum of batch times. Per-client decode uses the
 server's generation timings. First token uses the client's streaming
-clock. The six- and seven-client results overlap across repetitions, so
+clock. The p95 is the nearest-rank 95th percentile across requests at
+that width. The six- and seven-client results overlap across repetitions, so
 the small difference between those medians is inconclusive.
 
 The [earlier slot-limit comparison](../mainframe-optimization-20261223/README.md#slot-count-and-draft-choice)
