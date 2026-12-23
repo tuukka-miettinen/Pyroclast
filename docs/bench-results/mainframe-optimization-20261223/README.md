@@ -72,6 +72,35 @@ with 4,897 for MTP and 4,935 for DFlash2. With eight active answers
 the verifier has no spare rows for guesses. The drafter comparison
 below includes lighter traffic.
 
+### Installed service on port 8083
+
+The systemd user service ran the same eight-slot MTP binary on the
+7900 XTX and 5700X, with the settings below. All inference requests
+used port 8083. A monitoring client queried the 8082 alias about five
+times per second. It saw the same token counters. Each round included
+three foreground questions in addition to the worker tasks. The second
+test kept the same process warm and doubled the number of workers.
+
+| Workers | Jobs per round | Rounds | Generated tokens/s | Worker first token p95 (s) | Foreground first token median (s) | Peak decoding | Peak waiting |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 24 | 3 | 166.1 | 1.212 | 0.1948 | 8 | 1 |
+| 16 | 64 | 1 | 175.0 | 6.718 | 0.4095 | 8 | 9 |
+
+The GPU's sampled hotspot peaked at 83 °C with eight workers and 85 °C
+with sixteen. The engine paces work toward 81 °C and can overshoot that
+target. The Linux hwmon sensor reported median GPU power of 244 W and
+247.5 W respectively.
+
+Waiting counts include clients preparing prompts and temporarily
+suspended requests. They are sampled peaks. After each test there
+were no active requests, suspended streams or outstanding reservations.
+The 16-worker result is a single stress test. It generated 7,168 tokens.
+
+To repeat these tests on an idle service, pass `--marker 'SERVICE 8' --workers 8 --jobs 24
+--rounds 3` and then `--marker 'SERVICE 16' --workers 16 --jobs 64
+--rounds 1` to `tools/bench_load.py` with the same settings and different
+output files.
+
 ## Synchronized and staggered requests
 
 Each cell is the median across three runs. Start time is the time from
