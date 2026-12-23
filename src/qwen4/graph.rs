@@ -1648,6 +1648,7 @@ impl Engine {
     // ------------------------------------------------------------ draft head
     /// Shows the draft head `n` new pairs: the tokens at `ids` and the model's streams (at `hs`) for the tokens before them.
     /// Leaves its own streams in sc.st. In all of these functions sc is the draft head's scratch, see `drafting`.
+    fn draft_group(&mut self, _: &[Lane], _: &mut [Proposal], _: &[usize; MAX_SLOTS]) -> bool { false }
     fn draft_in(&self, d: &Draft, ids: Ptr, hs: Ptr, n: usize, at: usize) {
         let (k, s, sc, tn) = (self.k, self.main, &self.sc, n as u32);
         s.launch(k.m_join, (tn, 1), 256, &Join { table: self.m.embed_dev, ids, h: hs, ne: d.ne, nh: d.nh, y: sc.join, eps: self.m.eps });
@@ -1767,7 +1768,7 @@ impl Engine {
     }
     /// Puts what the picture reader saw where the embeddings of the pictures' tokens would be, in a chunk from `pos` on.
     fn place_pictures(&self, pos: usize, t: usize) {
-        let rows = t.next_multiple_of(SUB).min(self.opt.chunk) / 2; // fit into sc.um
+        let rows = self.scratch_rows(t) / 2; // fit into sc.um
         for (at, p) in &self.pictures {
             let (mut i, end) = (pos.max(*at), (pos + t).min(at + p.tokens()));
             while i < end {
@@ -1805,7 +1806,7 @@ impl Engine {
         self.main.sync();
     }
 
-    fn chunk(&mut self, ids: &[u32], _shared: usize) {
+    fn chunk(&mut self, ids: &[u32], _shared: usize, _turns: Option<&mut Turns>) {
         let m = self.m.clone();
         let (t, pos, k, s, eps) = (ids.len(), self.tokens.len(), self.k, self.main, m.eps);
         let (_, p_ple_rows) = self.ple_rows();
@@ -2050,7 +2051,7 @@ impl Engine {
         t("shared expert 1", 80, mac(&q.s1), &|| s.launch(k.p_shared1, (8, groups(n, 128)), 128, &PFirst { w: q.s1.w, x: sc.lat, y: sc.inter, t: n as i32, scale: 1.0 }));
         t("shared expert 2", 80, mac(&q.s2), &|| self.gemm(&q.s2, sc.inter, sc.us, n, H));
         // 128 experts with 128 tokens each = 16384 pairs = one chunk of 2048
-        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, per: XT.0, batches: vec![] };
+        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: self.opt.chunk * KX, per: XT.0, batches: vec![] };
         for e in 0..128u32 { let v: Vec<u32> = (0..128).map(|i| e * 128 + i).collect(); w.add(&v, self.slot(30 + e as usize * 7), None); }
         w.close(None);
         s.copy_h2d(sc.groups, self.h_groups as *const u8, w.ng * 16);

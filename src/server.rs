@@ -1,6 +1,9 @@
-// The OpenAI-compatible HTTP server. One thread owns the engine and answers one request after another; every connection has
+// The OpenAI-compatible HTTP server. One thread owns the engine and schedules inference for all live requests; every connection has
 // its own thread that reads the request, builds the prompt and passes the answer on as it is written.
-use crate::run::{Engine, Penalty, Sampling};
+#[path = "kv_budget.rs"]
+mod kv_budget;
+use kv_budget::{Budget, Claim};
+use crate::run::{MAX_SLOTS, Engine, Lane, Penalty, Prefill, Reading, Sampling, Stats, Turns};
 use crate::grammar::{Rules, Words};
 use crate::json::{q, J};
 use crate::picture::{Album, Kind, Picture};
@@ -10,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Name and kind of the model; programs that look for the engine know them.
@@ -29,6 +32,20 @@ pub struct Shared {
     all_experts: AtomicUsize,
     active: AtomicUsize,
     decoding: AtomicUsize,
+    parallel: AtomicUsize,
+    running: AtomicUsize,
+    batches: AtomicU64,
+    decode_batches: AtomicU64,
+    interleaved: AtomicU64,
+    prompt_yields: AtomicU64,
+    prompt_spills: AtomicU64,
+    kv_budget: AtomicUsize,
+    kv_reserved: AtomicUsize,
+    kv_blocked: AtomicUsize,
+    preemptions: AtomicU64,
+    paused: AtomicUsize,
+    kv_bytes: AtomicUsize,
+    kv_saved: AtomicUsize,
     tokens: AtomicU64,
     pp_tokens: AtomicU64,
     pp_us: AtomicU64,
@@ -40,7 +57,7 @@ pub struct Shared {
     last: Mutex<String>,
     connections: AtomicUsize,
     serial: AtomicU64,
-    memory: Mutex<prompt::Memory>,
+    memory: RwLock<prompt::Memory>,
     sees: AtomicBool, // there is a picture reader
     kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
@@ -50,7 +67,7 @@ pub struct Shared {
     https_host: Option<String>, // automatically discovered Tailscale Serve name
     hosts: Vec<String>, // names besides this PC's own that requests may carry
 }
-struct Job { begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
+struct Job { priority: i32, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
 enum Event { Piece(Piece), Done(Report), Failed(String) }
 #[derive(Clone)]
 /// drafted/accepted: tokens guessed ahead and kept (MTP head and repeated text together), llama.cpp's draft_n / draft_n_accepted.
@@ -77,7 +94,7 @@ pub struct Server { shared: Arc<Shared>, jobs: Receiver<Job> }
 impl Server {
     /// Takes the ports. Requests that come in while the model is loading wait for it.
     pub fn open(ports: &[u16], family: Family, name: String, hosts: Vec<String>, https_host: Option<String>, bind: &str) -> Result<Server, String> {
-        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), pp_tokens: AtomicU64::new(0), pp_us: AtomicU64::new(0), tg_tokens: AtomicU64::new(0), tg_us: AtomicU64::new(0), cached: AtomicU64::new(0), last_prompt: AtomicU64::new(0), last_gen: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind(family)), name, album: Album::default(), words: OnceLock::new(), hosts, https_host });
+        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), tokens: AtomicU64::new(0), pp_tokens: AtomicU64::new(0), pp_us: AtomicU64::new(0), tg_tokens: AtomicU64::new(0), tg_us: AtomicU64::new(0), cached: AtomicU64::new(0), last_prompt: AtomicU64::new(0), last_gen: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: RwLock::default(), running: AtomicUsize::new(0), parallel: AtomicUsize::new(1), batches: AtomicU64::new(0), decode_batches: AtomicU64::new(0), interleaved: AtomicU64::new(0), prompt_yields: AtomicU64::new(0), prompt_spills: AtomicU64::new(0), kv_budget: AtomicUsize::new(0), kv_reserved: AtomicUsize::new(0), kv_blocked: AtomicUsize::new(0), preemptions: AtomicU64::new(0), paused: AtomicUsize::new(0), kv_bytes: AtomicUsize::new(0), kv_saved: AtomicUsize::new(0), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind(family)), name, album: Album::default(), words: OnceLock::new(), hosts, https_host });
         let (tx, jobs) = channel();
         // By default this PC only: nothing is reachable from the network. --bind lifts that, and there is no password.
         let ip: std::net::IpAddr = bind.parse().map_err(|e| format!("bind {bind}: {e}"))?;
@@ -96,69 +113,412 @@ impl Server {
     }
 
     /// Answers requests until the program is stopped.
-    pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>) {
+    pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>, kv_budget: Option<usize>) {
         self.shared.sees.store(eyes.is_some(), SeqCst);
         self.shared.kind.store(kind(tk.family), SeqCst);
         let tk = Arc::new(tk);
         self.shared.vram_experts.store(e.vram_experts(), SeqCst);
         self.shared.all_experts.store(e.all_experts(), SeqCst);
+        let parallel = e.opt().parallel;
+        self.shared.parallel.store(parallel, SeqCst);
         let _ = self.shared.ready.set((tk.clone(), e.max_ctx()));
-        for mut job in self.jobs {
-            if job.cancel.load(SeqCst) { continue; }
-            e.set_cancel(job.cancel.clone());
-            let t = Instant::now();
-            if !job.pictures.is_empty() { if let Err(x) = e.open_eyes(eyes.as_deref(), &job.pictures) { println!("{} {x}", clock()); let _ = job.to.send(Event::Failed(x)); continue; } }
-            let seen = job.pictures.len();
-            e.set_pictures(std::mem::take(&mut job.pictures));
-            e.split_at(job.base);
-            // NemoChonk without thoughts: the empty thought that starts this answer is not part of the chat afterwards
-            e.passing(if tk.family == Family::Tekken && job.ids.ends_with(&[tk.c.think, tk.c.think_end]) { 2 } else { 0 });
-            let swapped = e.switch_to(&job.ids);
-            let (cached, _) = e.prepare(&job.ids);
-            let read_ms = t.elapsed().as_secs_f64() * 1000.0;
-            if job.cancel.load(SeqCst) { println!("{} request cancelled while reading ({} tokens)", clock(), job.ids.len()); continue; }
-            let mut a = match tk.family {
-                Family::Qwen => Answer::qwen(&job.start, job.stops, job.one_call, job.tools, job.schemas, job.ids.last() == Some(&tk.c.think)),
-                Family::Muse => Answer::muse(&job.start, job.stops, job.one_call, job.tools, job.schemas, crate::muse::chat::within(&job.ids)),
-                Family::Tekken => Answer::new(&job.start, job.stops, job.one_call, job.tools),
-            };
-            let (mut n, mut over, mut first) = (0usize, false, Instant::now());
-            let before = e.stats();
-            let mut out = vec![];
-            let (mut wrote, mut said) = (job.begun, (String::new(), String::new(), vec![]));
-            {
-                let _d = Count::new(&self.shared.decoding);
-                e.generate(*job.ids.last().unwrap(), job.max, &job.sp, job.rules.as_mut(), &mut |id| {
-                    if n == 0 { first = Instant::now(); }
-                    n += 1;
-                    self.shared.tokens.fetch_add(1, Relaxed);
-                    over = !a.token(id, tk.bytes(id), tk.is_special(id), &mut out);
-                    if id != tk.c.eos { wrote.push(id); }
-                    for p in &out { match p { Piece::Think(t) => said.0 += t, Piece::Text(t) => said.1 += t, Piece::Call { name, args } => said.2.push((name.clone(), args.clone())) } }
-                    for p in out.drain(..) { if job.to.send(Event::Piece(p)).is_err() { job.cancel.store(true, SeqCst); } }
-                    !over && !job.cancel.load(Relaxed)
-                });
+        let sh = &self.shared;
+        // A scheduler turn can include generation between prefill layers
+        // followed by a solo slice or a packed pass.
+        const SOLO_SLICE: usize = 48;
+        let (capacity, page) = e.slots().map_or((usize::MAX, 1), |s| s.capacity());
+        let budget = capacity.min(kv_budget.unwrap_or(usize::MAX) / page);
+        let (ctx, width) = (e.max_ctx(), e.widest());
+        let turn = SOLO_SLICE.max(width) + e.slots().map_or(0, |s| s.interleaved_limit());
+        if parallel > 1 { sh.kv_budget.store(budget * page, Relaxed); }
+        let reserve = |j: &Job, written| if parallel == 1 { Claim::default() } else {
+            Claim::new(j.ids.len(), written, j.max, turn, width, ctx, page)
+        };
+        let mut kv = Budget::default();
+        let mut waiting = Vec::new();
+        let mut slots: Vec<Option<RequestState>> = (0..parallel).map(|_| None).collect();
+        let mut paused: Option<RequestState> = None;
+        let mut cursor = 0;
+        loop {
+            let empty = slots.iter().all(Option::is_none);
+            if empty && waiting.is_empty() && paused.is_none() {
+                if let Some(engine) = e.slots() { engine.end_batch(); }
+                let Ok(job) = self.jobs.recv() else { return };
+                waiting.push(job);
             }
-            if !over { a.finish(&mut out); for p in out.drain(..) { let _ = job.to.send(Event::Piece(p)); } }
-            if a.ended && job.start == prompt::Start::Text { self.shared.memory.lock().unwrap().add(prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), wrote); }
-            let finish = if !over { "length" } else if a.calls > 0 { "tool_calls" } else { "stop" };
-            let s = e.stats();
-            let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses.saturating_sub(before.guesses) as usize, accepted: s.right.saturating_sub(before.right) as usize, read_ms, write_ms: first.elapsed().as_secs_f64() * 1000.0 };
-            *self.shared.last.lock().unwrap() = r.timings();
-            self.shared.pp_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
-            self.shared.pp_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
-            self.shared.tg_tokens.fetch_add(r.written as u64, Relaxed); // together with their time, or a rate made of both would jump
-            self.shared.tg_us.fetch_add((r.write_ms * 1000.0) as u64, Relaxed);
-            self.shared.cached.fetch_add(r.cached as u64, Relaxed);
-            self.shared.last_prompt.store((r.prompt - r.cached) as u64, Relaxed);
-            self.shared.last_gen.store(r.written as u64, Relaxed);
-            self.shared.vram_experts.store(e.vram_experts(), SeqCst);
-            println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
-                if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes - before.passes).max(1) as f64,
-                if e.all_experts() == 0 { String::new() } else { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - (s.cold - before.cold) as f64 / (s.lookups - before.lookups).max(1) as f64)) },
-                if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | JSON, {} tokens redrawn", r.redrawn)), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
-            let _ = job.to.send(Event::Done(r));
+            waiting.extend(self.jobs.try_iter());
+            // Coalesce a burst, including simultaneous arrivals while
+            // another stream is running. Wait for active tokenizers only
+            // once, and never wait for the queue when all slots are busy.
+            if parallel > 1 && !waiting.is_empty() && paused.is_none() {
+                let start = Instant::now();
+                let long = waiting[0].ids.len() > 512;
+                let running = sh.running.load(SeqCst);
+                while running + waiting.len() < parallel {
+                    let parsing = sh.active.load(SeqCst) > running + waiting.len();
+                    let ms = if !empty {
+                        if !long || !parsing { break; }
+                        8
+                    } else if long && parsing { 45 } else if long { 6 } else { 2 };
+                    let until = start + Duration::from_millis(ms);
+                    let Ok(job) = self.jobs.recv_timeout(until.saturating_duration_since(Instant::now())) else { break };
+                    waiting.push(job);
+                }
+            }
+            waiting.retain(|job| !job.cancel.load(Relaxed));
+            for (i, slot) in slots.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(|r| r.job.cancel.load(Relaxed)) {
+                    *slot = None;
+                    kv = kv.with(i, Claim::default());
+                }
+            }
+            let mut free: Vec<_> = (0..parallel).filter(|&i| slots[i].is_none()).collect();
+            if paused.as_ref().is_some_and(|r| r.job.cancel.load(Relaxed)) {
+                e.slots().unwrap().abandon();
+                paused = None;
+                sh.paused.store(0, SeqCst);
+            }
+            // A higher-priority job can take one occupied slot. Text
+            // prompts can restart the current chunk from a committed
+            // boundary. Leave image reads and final decode passes alone.
+            let urgent = waiting.iter().min_by_key(|j| -j.priority);
+            if let Some(job) = urgent.filter(|j| parallel > 1 && paused.is_none()
+                && free.last().is_none_or(|&i| kv.with(i, reserve(j, 0)).reserved() > budget)) {
+                let highest = job.priority;
+                let victim = slots.iter().enumerate().filter_map(|(i, slot)| {
+                    let r = slot.as_ref()?;
+                    let cost = match &r.reading {
+                        Some(p) if r.seen == 0 => p.pos,
+                        None if r.job.max - r.n > width => r.job.ids.len() + r.n,
+                        _ => return None,
+                    };
+                    (r.job.priority < highest && kv.with(i, reserve(job, 0)).reserved() <= budget)
+                        .then_some((r.job.priority, cost, i))
+                }).min();
+                if let Some((_, _, i)) = victim {
+                    if e.slots().unwrap().suspend(i) {
+                        let mut r = slots[i].take().unwrap();
+                        kv = kv.with(i, Claim::default());
+                        if let Some(p) = r.reading.as_mut() { p.held = None; }
+                        r.decoding.take();
+                        r.running.take();
+                        paused = Some(r);
+                        free.push(i);
+                        sh.preemptions.fetch_add(1, Relaxed);
+                        sh.paused.store(1, SeqCst);
+                    }
+                }
+            }
+            if !free.is_empty() && (!waiting.is_empty() || paused.is_some()) {
+                while !free.is_empty() {
+                    let next = waiting.iter().enumerate().min_by_key(|(_, j)| -j.priority).map(|(i, _)| i);
+                    if paused.as_ref().is_some_and(|r| next.is_none_or(|i| waiting[i].priority <= r.job.priority)) {
+                        let r = paused.as_ref().unwrap();
+                        let next = kv.with(*free.last().unwrap(), reserve(&r.job, r.n));
+                        if next.reserved() > budget { break; }
+                        kv = next;
+                        let mut r = paused.take().unwrap();
+                        let index = free.pop().unwrap();
+                        let engine = e.slots().unwrap();
+                        engine.end_batch();
+                        engine.reclaim(&free, index, budget - kv.current());
+                        engine.resume(index);
+                        r.running = Some(Count::new(&sh.running));
+                        if r.reading.is_none() { r.decoding = Some(Count::new(&sh.decoding)); }
+                        slots[index] = Some(r);
+                        sh.paused.store(0, SeqCst);
+                        continue;
+                    }
+                    let Some(i) = next else { break; };
+                    let claim = reserve(&waiting[i], 0);
+                    let needed = kv.with(free[0], claim).reserved();
+                    if needed > budget { break; } // preserve priority and FIFO when memory is tight
+                    let job = waiting.remove(i);
+                    let index = if let Some(engine) = e.slots() {
+                        engine.end_batch();
+                        let slot = engine.preferred(&job.ids, &free);
+                        engine.reclaim(&free, slot, budget - kv.with(slot, claim).current());
+                        engine.select(slot);
+                        slot
+                    } else { 0 };
+                    slots[index] = RequestState::start(job, &mut *e, &tk, eyes.as_deref(), sh);
+                    if slots[index].is_some() {
+                        kv = kv.with(index, claim);
+                        free.retain(|&s| s != index);
+                    }
+                }
+            }
+
+            // Extend only slots about to cross a page boundary. When
+            // capacity is tight a lane keeps its state and waits while a
+            // peer completes. The reservation invariant guarantees progress.
+            let mut granted = [true; MAX_SLOTS];
+            let mut order = [0; MAX_SLOTS];
+            let mut requests = 0;
+            for (i, slot) in slots.iter().enumerate() {
+                if slot.is_some() {
+                    order[requests] = i;
+                    requests += 1;
+                }
+            }
+            let order = &mut order[..requests];
+            order.sort_by_key(|&i| std::cmp::Reverse(slots[i].as_ref().unwrap().job.priority));
+            for &i in order.iter() {
+                let r = slots[i].as_ref().unwrap();
+                granted[i] = kv.grow(i, reserve(&r.job, r.n), budget);
+            }
+            let needed = kv.reserved();
+            // The largest slot can grow while the total reservation
+            // stays constant. Recheck idle pages against actual claims.
+            if parallel > 1 && requests > 0 && !free.is_empty() {
+                e.slots().unwrap().reclaim(&free, MAX_SLOTS, budget - kv.current());
+            }
+            sh.kv_reserved.store(needed * page, Relaxed);
+            sh.kv_blocked.store(granted.iter().filter(|&&b| !b).count(), Relaxed);
+
+            // Give a newly arrived short request a bounded first turn even when
+            // another slot has a large backlog. Rotate ties across long reads.
+            let mut readers: Vec<_> = (0..parallel).filter_map(|i| {
+                let r = slots[i].as_ref()?;
+                let p = r.reading.as_ref()?;
+                Some((i, r.job.priority, p.end - p.pos, r.seen != 0, p.held.is_some()))
+            }).collect();
+            if !readers.is_empty() {
+                // A suspended leader may be building a prefix for the other
+                // readers. Let it publish the checkpoint before an equal
+                // priority peer starts the same long computation again.
+                readers.sort_by_key(|&(i, pri, n, _, held)| (-pri, n > 512, !held, (i + parallel - cursor) % parallel));
+                let (i, priority, left, pictures, resume) = readers[0];
+                cursor = (i + 1) % parallel;
+                let busy = slots.iter().enumerate().any(|(i,r)| granted[i] && r.as_ref().is_some_and(|r| r.reading.is_none()));
+                let mut group = vec![i];
+                if resume {
+                    // Resume only survivors of the same paused chunk.
+                    for &(slot, _, _, _, held) in &readers[1..] {
+                        if held { group.push(slot); }
+                    }
+                } else if !pictures && left > 0 {
+                    for &(slot, second, n, images, held) in &readers[1..] {
+                        if images || held || n == 0 || (busy && priority > second) { continue; }
+                        // A short prompt never waits behind an unrelated long
+                        // read just to save a round of weight transfers.
+                        if (n > 512) != (left > 512) || (priority > second && left <= 256 && n > 256) { continue; }
+                        group.push(slot);
+                    }
+                }
+                let active = sh.running.load(SeqCst);
+                let arrivals = (!resume && (!busy || active < parallel) && readers.len() == group.len()
+                    && paused.is_none() && waiting.is_empty())
+                    .then_some((&sh.active, active));
+                let engine = e.slots().unwrap();
+                engine.end_batch();
+                let mut turns = Turns { lanes: vec![], stats: [Stats::default(); crate::run::MAX_SLOTS],
+                    arrivals, interrupted: false, batches: 0, passes: 0, priority: readers[0].1 };
+                let mut prompts = Vec::with_capacity(group.len());
+                for (slot, entry) in slots.iter_mut().enumerate() {
+                    let Some(r) = entry else { continue; };
+                    if group.contains(&slot) {
+                        let task = Prefill { slot, ids: &r.job.ids, plan: r.reading.as_mut().unwrap() };
+                        prompts.push(task);
+                    } else if granted[slot] && r.reading.is_none() && !r.finished() {
+                        turns.lanes.push(r.lane(slot, &tk, sh));
+                    }
+                }
+                prompts.sort_by_key(|r| group.iter().position(|&i| i == r.slot));
+                engine.read(&mut prompts, &mut turns);
+                if turns.interrupted && prompts[0].plan.held.is_some() { sh.prompt_yields.fetch_add(1, Relaxed); }
+                if group.len() > 1 { sh.batches.fetch_add(1, Relaxed); }
+                sh.interleaved.fetch_add(turns.passes, Relaxed);
+                sh.decode_batches.fetch_add(turns.batches, Relaxed);
+                let stats = turns.stats;
+                drop(turns);
+                for (slot, entry) in slots.iter_mut().enumerate() {
+                    if let Some(r) = entry { r.add(stats[slot]); }
+                }
+                for slot in group {
+                    let r = slots[slot].as_mut().unwrap();
+                    let p = r.reading.as_ref().unwrap();
+                    r.cached = p.cached;
+                    if p.pos == p.end { r.ready(sh); }
+                }
+            }
+            let mut ready = slots.iter_mut().enumerate().filter_map(|(i, slot)| {
+                let r = slot.as_mut()?;
+                (granted[i] && r.reading.is_none() && !r.finished()).then_some((i, r))
+            }).collect::<Vec<_>>();
+            if ready.len() >= 2 {
+                let mut lanes: Vec<_> = ready.iter_mut().map(|(i,r)| r.lane(*i, &tk, sh)).collect();
+                let stats = e.slots().unwrap().decode(&mut lanes);
+                sh.decode_batches.fetch_add(1, Relaxed);
+                drop(lanes);
+                for (i, r) in ready { r.add(stats[i]); }
+            } else if let Some((i,r)) = ready.pop() {
+                if let Some(engine) = e.slots() { engine.end_batch(); engine.select(i); }
+                let competing = readers.iter().filter(|q| q.0 != i).map(|q| q.1).max();
+                let solo = parallel > 1 && competing.is_none() && waiting.is_empty() && paused.is_none();
+                let quantum = match competing {
+                    None if parallel == 1 => usize::MAX,
+                    None if solo => SOLO_SLICE, // new arrivals are checked at each pass
+                    None => 16,
+                    Some(priority) if r.job.priority > priority => 32,
+                    Some(priority) if r.job.priority < priority => 4,
+                    Some(_) => 8,
+                };
+                let before = e.stats();
+                let limit = quantum.min(r.job.max - r.n);
+                let n = r.n;
+                let yielded = {
+                    let mut lane = r.lane(i, &tk, sh);
+                    if solo {
+                        lane.remaining = limit;
+                        e.slots().unwrap().stream(lane, &sh.active)
+                    } else {
+                        e.generate(lane.input, limit, lane.sp, lane.rules, &mut lane.emit);
+                        false
+                    }
+                };
+                let s = e.stats();
+                r.add(Stats { passes: s.passes - before.passes, guesses: s.guesses - before.guesses, right: s.right - before.right, lookups: s.lookups - before.lookups, cold: s.cold - before.cold, ..Stats::default() });
+                if !yielded && r.n - n < limit { r.job.max = r.n; }
+            } else if let Some(engine) = e.slots() { engine.end_batch(); }
+            if let Some(engine) = e.slots() {
+                sh.prompt_spills.store(engine.prompt_spills(), Relaxed);
+                let (used, saved) = engine.kv_usage();
+                sh.kv_bytes.store(used, Relaxed);
+                sh.kv_saved.store(saved, Relaxed);
+            }
+            let mut releases = 0;
+            for (i, slot) in slots.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(RequestState::finished) {
+                    kv = kv.with(i, Claim::default());
+                    let r = slot.take().unwrap();
+                    releases += 1;
+                    r.finish(&*e, sh);
+                }
+            }
+            if releases > 0 {
+                sh.kv_reserved.store(kv.reserved() * page, Relaxed);
+                if slots.iter().all(Option::is_none) { sh.kv_blocked.store(0, Relaxed); }
+            }
         }
+    }
+}
+
+struct RequestState<'a> {
+    job: Job,
+    answer: Answer,
+    seen: usize,
+    swapped: bool,
+    cached: usize,
+    reading: Option<Reading>,
+    start: Instant,
+    read_ms: f64,
+    first: Option<Instant>,
+    n: usize,
+    input: u32,
+    over: bool,
+    wrote: Vec<u32>,
+    said: (String, String, Vec<(String, String)>),
+    stats: Stats,
+    running: Option<Count<'a>>,
+    decoding: Option<Count<'a>>,
+}
+
+impl<'a> RequestState<'a> {
+    fn start(mut job: Job, e: &mut dyn Engine, tk: &Tokenizer, eyes: Option<&std::path::Path>, sh: &'a Shared) -> Option<Self> {
+        let start = Instant::now();
+        let running = Count::new(&sh.running);
+        let seen = job.pictures.len();
+        if seen > 0 {
+            if let Err(x) = e.open_eyes(eyes, &job.pictures) { let _ = job.to.send(Event::Failed(x)); return None; }
+        }
+        e.set_cancel(job.cancel.clone());
+        e.set_pictures(std::mem::take(&mut job.pictures));
+        e.split_at(job.base);
+        e.passing(if tk.family == Family::Tekken && job.ids.ends_with(&[tk.c.think, tk.c.think_end]) { 2 } else { 0 });
+        let swapped = e.switch_to(&job.ids);
+        let reading = e.slots().map(|engine| engine.begin(&job.ids));
+        if reading.is_some() { job.max = job.max.min(e.max_ctx().saturating_sub(job.ids.len() - 1 + e.widest())); }
+        let cached = reading.as_ref().map_or_else(|| e.prepare(&job.ids).0, |p| p.cached);
+        let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
+        let answer = match tk.family {
+            Family::Qwen => Answer::qwen(&job.start, stops, job.one_call, tools, schemas, job.ids.last() == Some(&tk.c.think)),
+            Family::Muse => Answer::muse(&job.start, stops, job.one_call, tools, schemas, crate::muse::chat::within(&job.ids)),
+            Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
+        };
+        let input = *job.ids.last().unwrap();
+        let wrote = std::mem::take(&mut job.begun);
+        let mut r = Self {
+            job, answer, seen, swapped, cached, reading, start, read_ms: 0.0, first: None,
+            n: 0, input, over: false, wrote, said: Default::default(), stats: Stats::default(),
+            running: Some(running), decoding: None,
+        };
+        if r.reading.is_none() { r.ready(sh); }
+        Some(r)
+    }
+    fn ready(&mut self, sh: &'a Shared) {
+        self.reading = None;
+        self.read_ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        self.decoding = Some(Count::new(&sh.decoding));
+    }
+    fn finished(&self) -> bool { self.over || self.n >= self.job.max || self.job.cancel.load(Relaxed) }
+    fn add(&mut self, s: Stats) {
+        self.stats.passes += s.passes;
+        self.stats.guesses += s.guesses;
+        self.stats.right += s.right;
+        self.stats.cold += s.cold;
+        self.stats.lookups += s.lookups;
+    }
+    fn lane<'b>(&'b mut self, slot: usize, tk: &'b Tokenizer, sh: &'b Shared) -> Lane<'b> {
+        let Self { job, answer, first, n, over, wrote, said, input, .. } = self;
+        let to = &job.to;
+        let cancel = &job.cancel;
+        let next = *input;
+        let remaining = job.max - *n;
+        let mut out = vec![];
+        Lane { slot, input: next, remaining, priority: job.priority, sp: &job.sp, rules: job.rules.as_mut(), emit: Box::new(move |id| {
+            first.get_or_insert_with(Instant::now);
+            *n += 1;
+            *input = id;
+            sh.tokens.fetch_add(1, Relaxed);
+            *over = !answer.token(id, tk.bytes(id), tk.is_special(id), &mut out);
+            if id != tk.c.eos { wrote.push(id); }
+            for p in out.drain(..) {
+                match &p { Piece::Think(t) => said.0 += t, Piece::Text(t) => said.1 += t, Piece::Call { name, args } => said.2.push((name.clone(), args.clone())) }
+                if to.send(Event::Piece(p)).is_err() { cancel.store(true, SeqCst); }
+            }
+            !*over && !cancel.load(Relaxed)
+        }) }
+    }
+    fn finish(mut self, e: &dyn Engine, sh: &Shared) {
+        let Self { job, mut answer, over, wrote, said, n, cached, first, stats: s, read_ms, seen, swapped, .. } = self;
+        if job.cancel.load(Relaxed) { return; }
+        if !over {
+            let mut out = vec![];
+            answer.finish(&mut out);
+            for p in out { let _ = job.to.send(Event::Piece(p)); }
+        }
+        if answer.ended && job.start == prompt::Start::Text {
+            sh.memory.write().unwrap().add(prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), wrote);
+        }
+        let finish = if !over { "length" } else if answer.calls > 0 { "tool_calls" } else { "stop" };
+        let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses as usize, accepted: s.right as usize, read_ms, write_ms: first.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) };
+        *sh.last.lock().unwrap() = r.timings();
+        sh.pp_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
+        sh.pp_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
+        sh.tg_tokens.fetch_add(r.written as u64, Relaxed); // together with their time, or a rate made of both would jump
+        sh.tg_us.fetch_add((r.write_ms * 1000.0) as u64, Relaxed);
+        sh.cached.fetch_add(r.cached as u64, Relaxed);
+        sh.last_prompt.store((r.prompt - r.cached) as u64, Relaxed);
+        sh.last_gen.store(r.written as u64, Relaxed);
+        sh.vram_experts.store(e.vram_experts(), SeqCst);
+        println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
+            if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes).max(1) as f64,
+            if s.lookups == 0 || sh.parallel.load(Relaxed) > 1 { String::new() } else { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - (s.cold) as f64 / (s.lookups).max(1) as f64)) },
+            if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | JSON, {} tokens redrawn", r.redrawn)), finish);
+        self.decoding.take();
+        self.running.take();
+        let _ = job.to.send(Event::Done(r));
     }
 }
 
@@ -269,7 +629,7 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
                 reply(&mut s, Some(&rq), code, &b)?
             }
             ("GET", "/stats") => {
-                let b = format!("{{\"active\":{},\"decoding\":{},\"tokens_total\":{},\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.tokens.load(SeqCst), sh.last.lock().unwrap(), now());
+                let b = format!("{{\"active\":{},\"decoding\":{},\"running\":{},\"prefill_batches\":{},\"decode_batches\":{},\"interleaved\":{},\"prompt_yields\":{},\"prompt_spills\":{},\"preemptions\":{},\"paused\":{},\"kv_capacity_tokens\":{},\"kv_reserved_tokens\":{},\"kv_blocked\":{},\"kv_bytes\":{},\"kv_saved_bytes\":{},\"tokens_total\":{},\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.running.load(SeqCst), sh.batches.load(Relaxed), sh.decode_batches.load(Relaxed), sh.interleaved.load(Relaxed), sh.prompt_yields.load(Relaxed), sh.prompt_spills.load(Relaxed), sh.preemptions.load(Relaxed), sh.paused.load(SeqCst), sh.kv_budget.load(Relaxed), sh.kv_reserved.load(Relaxed), sh.kv_blocked.load(Relaxed), sh.kv_bytes.load(Relaxed), sh.kv_saved.load(Relaxed), sh.tokens.load(SeqCst), sh.last.lock().unwrap(), now());
                 reply(&mut s, Some(&rq), 200, &b)?
             }
             ("GET", "/status") => {
@@ -277,13 +637,14 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
                 let (act, dec) = (sh.active.load(SeqCst), sh.decoding.load(SeqCst));
                 let phase = if dec > 0 { "decode" } else if act > 0 { "prefill" } else { "idle" };
                 let b = format!("{{\"busy\":{},\"queued\":{},\"phase\":\"{phase}\",\"prompt_tokens\":{},\"generated\":{},\"model\":\"{}\"}}",
-                    act > 0, act.saturating_sub(1), sh.last_prompt.load(SeqCst), sh.last_gen.load(SeqCst), model(sh).0);
+                    act > 0, act.saturating_sub(sh.running.load(SeqCst)), sh.last_prompt.load(SeqCst), sh.last_gen.load(SeqCst), model(sh).0);
                 reply(&mut s, Some(&rq), 200, &b)?
             }
             ("GET", "/metrics") => {
                 // Prometheus text under the llama.cpp counter names: the hub tracker turns deltas into pp/tg rates.
-                let (pp_t, pp_us, tg_us, ca, tk, act) = (sh.pp_tokens.load(SeqCst), sh.pp_us.load(SeqCst), sh.tg_us.load(SeqCst), sh.cached.load(SeqCst), sh.tg_tokens.load(SeqCst), sh.active.load(SeqCst));
-                let b = format!("# HELP llamacpp:prompt_tokens_total Prompt tokens processed.\n# TYPE llamacpp:prompt_tokens_total counter\nllamacpp:prompt_tokens_total {pp_t}\n# HELP llamacpp:prompt_seconds_total Seconds spent processing prompts.\n# TYPE llamacpp:prompt_seconds_total counter\nllamacpp:prompt_seconds_total {:.3}\n# HELP llamacpp:tokens_predicted_total Tokens generated.\n# TYPE llamacpp:tokens_predicted_total counter\nllamacpp:tokens_predicted_total {tk}\n# HELP llamacpp:tokens_predicted_seconds_total Seconds spent generating.\n# TYPE llamacpp:tokens_predicted_seconds_total counter\nllamacpp:tokens_predicted_seconds_total {:.3}\n# HELP llamacpp:prompt_tokens_cached_total Prompt tokens served from cache.\n# TYPE llamacpp:prompt_tokens_cached_total counter\nllamacpp:prompt_tokens_cached_total {ca}\n# HELP llamacpp:requests_processing Requests in flight.\n# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing {act}\n", pp_us as f64 / 1e6, tg_us as f64 / 1e6);
+                let (pp_t, pp_us, tg_us, ca, tk, running) = (sh.pp_tokens.load(SeqCst), sh.pp_us.load(SeqCst), sh.tg_us.load(SeqCst), sh.cached.load(SeqCst), sh.tg_tokens.load(SeqCst), sh.running.load(SeqCst));
+                let queued = sh.active.load(SeqCst).saturating_sub(running);
+                let b = format!("# HELP llamacpp:prompt_tokens_total Prompt tokens processed.\n# TYPE llamacpp:prompt_tokens_total counter\nllamacpp:prompt_tokens_total {pp_t}\n# HELP llamacpp:prompt_seconds_total Seconds spent processing prompts.\n# TYPE llamacpp:prompt_seconds_total counter\nllamacpp:prompt_seconds_total {:.3}\n# HELP llamacpp:tokens_predicted_total Tokens generated.\n# TYPE llamacpp:tokens_predicted_total counter\nllamacpp:tokens_predicted_total {tk}\n# HELP llamacpp:tokens_predicted_seconds_total Seconds spent generating.\n# TYPE llamacpp:tokens_predicted_seconds_total counter\nllamacpp:tokens_predicted_seconds_total {:.3}\n# HELP llamacpp:prompt_tokens_cached_total Prompt tokens served from cache.\n# TYPE llamacpp:prompt_tokens_cached_total counter\nllamacpp:prompt_tokens_cached_total {ca}\n# HELP llamacpp:requests_processing Requests in flight.\n# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing {running}\n# HELP llamacpp:requests_deferred Requests waiting for a slot.\n# TYPE llamacpp:requests_deferred gauge\nllamacpp:requests_deferred {queued}\n", pp_us as f64 / 1e6, tg_us as f64 / 1e6);
                 let keep = rq.keep;
                 s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{b}", b.len(), if keep { "keep-alive" } else { "close" }).as_bytes())?
             }
@@ -293,7 +654,7 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
             }
             ("GET", "/props") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
-                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":1,\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.sees.load(SeqCst)))?
+                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.parallel.load(SeqCst), sh.sees.load(SeqCst)))?
             }
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs)? { true => {} false => return Ok(()) },
             (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/props" | "/chat/completions") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
@@ -343,7 +704,7 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
     let look = |url: &str| sh.album.get(Kind::for_model(tk.family), url);
-    let p = prompt::build(b, tk, &sh.memory.lock().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
+    let p = prompt::build(b, tk, &sh.memory.read().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
     let rules = match form {
         form if tk.family == Family::Muse && (form.is_some() && p.start == prompt::Start::Text || p.start == prompt::Start::ToolName) => {
             let within = crate::muse::chat::within(&p.ids);
@@ -384,7 +745,11 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>) -> std
     let cancel = Arc::new(AtomicBool::new(false));
     let (to, events) = channel();
     let stream = b.get("stream").is_some_and(|x| x.is_true());
-    if jobs.send(Job { begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
+    let priority = match number(&b, "priority", 0.0, -100.0, 100.0) {
+        Ok(v) if v.fract() == 0.0 => v as i32,
+        _ => { reply(s, Some(rq), 400, &fail("invalid_request_error", "priority must be an integer from -100 to 100"))?; return Ok(rq.keep); }
+    };
+    if jobs.send(Job { priority, begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
     let r = if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to
     r.map(|k| k.unwrap_or(false))

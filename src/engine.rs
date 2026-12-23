@@ -1,4 +1,4 @@
-// The engine: one sequence, one GPU, all experts in RAM and the busiest ones also in VRAM.
+// The engine: one or more sequences, one GPU, all experts in RAM and the busiest ones also in VRAM.
 //
 // Decode: whole tokens are queued ahead of the GPU. The GPU picks its experts, finds them in its own residency table and
 // mails the CPU only the ones that are not in VRAM; a service thread answers through page-locked memory.
@@ -60,10 +60,12 @@ macro_rules! batch_kernels { ($($n:ident)*) => { #[derive(Clone, Copy)] struct B
 
 /// Which experts are in VRAM, and how busy every expert has been lately.
 struct Cache {
+    calibrating: Option<Vec<u64>>,
     table: Vec<i32>, // expert -> slot or -1 (what the GPU's table will say once the queue has run)
     slots: Vec<i32>, // slot -> expert, -1 empty, -2 staging
     heat: Vec<f32>,  // share of recent tokens that used the expert
     prior: Vec<f32>,
+    prior_weight: f32,
     stage: Vec<Vec<u32>>,
     staged: Vec<Vec<i32>>, // the expert each of those slots holds, or -1
     ahead: Vec<u32>, // slots for experts of the next layer of a prompt, fetched before anyone asked for them
@@ -73,7 +75,7 @@ struct Cache {
 }
 const PRIOR: f32 = 0.15;
 impl Cache {
-    fn score(&self, e: usize) -> f32 { self.heat[e] + PRIOR * self.prior[e] }
+    fn score(&self, e: usize) -> f32 { self.heat[e] + self.prior_weight * self.prior[e] }
     fn coldest(&self, below: usize) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for (s, &e) in self.slots[..below].iter().enumerate() {
@@ -108,18 +110,24 @@ enum Swap { Saving, Retired(u64), Copying }
 /// Experts that change places together: (who moves in, the slot), and those of `lone` slots on their way to RAM: their places there,
 /// and where their bytes wait if the GPU cannot write there. `ev`: what the copy queue is doing for them is done.
 struct Moves { at: Swap, ev: Event, bounce: *mut u8, moving: Vec<(usize, usize)>, saving: Vec<(usize, u32, *mut u8)> }
-struct Checkpoint { pos: usize, buf: *mut u8, base: bool } // base: where other conversations are likely to branch off
+include!("checkpoints.rs");
 /// A conversation set aside in RAM: its context, its recurrent state and the newest checkpoints, bit for bit.
-struct Parked { tokens: Vec<u32>, kv: Vec<u8>, state: Vec<u8>, marks: Vec<(usize, bool, Vec<u8>)>, used: u64 }
+struct Parked {
+    tokens: Vec<u32>, kv: Vec<Arc<Vec<u8>>>, state: Arc<Vec<u8>>,
+    marks: Vec<(usize, bool, Arc<Vec<u8>>)>, used: u64,
+}
 impl Parked {
-    /// Its first `keep` tokens as a conversation of their own; `keep` is the position of one of its checkpoints.
+    /// A branch owns its token list but the immutable page images and
+    /// checkpoint buffers need no copies, even for a very long prefix.
     fn branch(&self, keep: usize) -> Parked {
-        // the context grows downwards: the first positions are at the end; `kv` holds whole blocks of 4096 positions
-        let kv = keep.div_ceil(KV_POS) * (self.kv.len() / self.tokens.len().div_ceil(KV_POS).max(1));
+        let kv = self.kv[..keep.div_ceil(KV_POS)].to_vec();
         let marks: Vec<_> = self.marks.iter().filter(|m| m.0 <= keep).cloned().collect();
-        Parked { tokens: self.tokens[..keep].to_vec(), kv: self.kv[self.kv.len() - kv..].to_vec(), state: marks.last().unwrap().2.clone(), marks, used: 0 }
+        Parked { tokens: self.tokens[..keep].to_vec(), kv, state: marks.last().unwrap().2.clone(), marks, used: 0 }
     }
-    fn bytes(&self) -> usize { self.kv.len() + self.state.len() * (1 + self.marks.len()) }
+    // A conservative charge keeps RAM bounded even when a sibling is evicted.
+    fn bytes(&self) -> usize {
+        self.kv.iter().map(|v| v.len()).sum::<usize>() + self.state.len() * (1 + self.marks.len())
+    }
 }
 
 const ROWS: usize = 8; // most tokens drawn in one launch; VT or more
@@ -158,7 +166,30 @@ impl Repeats {
     }
 }
 
+include!("slots.rs");
+include!("kv_pages.rs");
+
+fn uniform(seed: u64, pos: usize) -> f32 {
+    let mut x = (seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_add((pos as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (((x ^ (x >> 31)) >> 40) as f32 + 0.5) / 16777216.0
+}
+
+
 pub struct Engine {
+    peers: Vec<Option<Peer>>, // the selected slot is in the engine fields
+    batching: bool,
+    during_prompt: bool, // decode between layers must leave the prompt arena in place
+    #[allow(dead_code)]
+    prompt_state: Ptr, // private output while the decode ring is in use
+    selected: usize,
+    pages: Pages,
+    suspended: Option<Suspended>,
+    in_progress: Option<PartialRead>,
+    prompt_spills: u64,
+    packed: Vec<Span>, // consecutive spans of a joint prefill or target pass
+    continuation: Option<Option<Repeats>>, // Some(None) resumes without penalties
     #[cfg(target_os = "linux")]
     hotspot: Option<crate::thermal::Pacer>,
     m: Arc<Model>,
@@ -315,6 +346,11 @@ impl Engine {
         }
         let state: [Ptr; RING] = std::array::from_fn(|_| v.get(STATE));
         for s in state { main.zero(s, STATE); }
+        let page_stride = opt.ctx.min(m.ctx).div_ceil(KV_POS).max(1);
+        let tables = if opt.parallel > 1 { v.get(opt.parallel * page_stride * 8) } else { 0 };
+        let pages = Pages::new(tables, page_stride);
+        let prompt_state = if opt.parallel > 1 { v.get(STATE) } else { 0 };
+        let peers = (0..opt.parallel).map(|i| (i != 0).then(|| Peer::new(&mut v, main))).collect();
         let table = v.get(ALL * 4);
         main.sync();
 
@@ -334,7 +370,7 @@ impl Engine {
             let rest = |c: usize, marks: usize, park: usize| besides(c, marks) + park;
             if ram < rest(opt.chunk, opt.checkpoints, 0) + m.all() * size {
                 (opt.checkpoints, opt.park) = (opt.checkpoints.min(8), opt.park.min(1 << 30));
-                let slots = |c: usize, ctx: usize| (arena_len.saturating_sub(sc.size(c) + ctx.min(opt.ctx).div_ceil(KV_POS) * kvb) / size).saturating_sub(LOOSE).min(MOE * EXPERTS);
+                let slots = |c: usize, ctx: usize| (arena_len.saturating_sub(sc.size(c) + ctx.min(opt.ctx).div_ceil(KV_POS) * kvb * opt.parallel) / size).saturating_sub(LOOSE).min(MOE * EXPERTS);
                 let alone_at = |c: usize| crate::store::alone(m.all(), size, ram.saturating_sub(rest(c, opt.checkpoints, opt.park)));
                 let sizes = |least: usize| std::iter::successors(Some(opt.chunk), |c| Some(c / 2)).take_while(move |&c| c >= least);
                 let Some(c) = WISHES.iter().find_map(|&(ctx, least)| sizes(least).find(|&c| alone_at(c) <= slots(c, ctx))) else {
@@ -345,7 +381,7 @@ impl Engine {
             } else { opt.park = opt.park.min(ram - rest(opt.chunk, opt.checkpoints, 0) - m.all() * size); } // chats set aside take only what is left
         }
         let c = opt.chunk;
-        let (least, g) = (sc.size(c) + FEWEST * m.slot() + 2 * kvb, g);
+        let (least, g) = (sc.size(c) + (if alone == 0 { FEWEST } else { alone + LOOSE }) * m.slot() + opt.parallel.max(2) * kvb, g);
         if arena_len < least {
             return Err(format!("{:.2} GiB of VRAM is left for experts and context, at least {:.2} is needed: the card has {:.1}, the model's other weights take {:.2}, working memory {:.2}, and {:.2} stay free for Windows and other programs.\nClose programs that use the graphics card, or lower --reserve at your own risk.",
                 room as f64 / g, least as f64 / g, total as f64 / g, m.vram as f64 / g, v.total as f64 / g, opt.reserve));
@@ -367,7 +403,7 @@ impl Engine {
         let places = if alone == 0 { m.all() } else { m.all() - alone + crate::store::SPARE };
         load(&mut m, places, direct)?;
         if alone > 0 { eprintln!("  RAM is short: {alone} experts stay in VRAM only, the other {} take {:.1} GiB of RAM", m.all() - alone, (places * size) as f64 / g); }
-        let mut cache = Cache { table: vec![-1; ALL], slots: vec![-1; n_slots], heat: vec![0.0; ALL], prior, stage: vec![vec![]; PARTS], staged: vec![vec![-1; STAGE]; PARTS], ahead: vec![], lone: lone.clone() };
+        let mut cache = Cache { prior_weight: if opt.parallel > 1 { 0.04 } else { PRIOR }, calibrating: None, table: vec![-1; ALL], slots: vec![-1; n_slots], heat: vec![0.0; ALL], prior, stage: vec![vec![]; PARTS], staged: vec![vec![-1; STAGE]; PARTS], ahead: vec![], lone: lone.clone() };
         for (&e, s) in best.iter().zip(lone.clone()) { cache.slots[s] = e as i32; cache.table[e] = s as i32; }
         for i in 0..PARTS * STAGE { cache.slots[i] = -2; cache.stage[i / STAGE].push(i as u32); }
         let svc = Arc::new(Service {
@@ -379,6 +415,7 @@ impl Engine {
         let mut e = Engine {
             #[cfg(target_os = "linux")]
             hotspot,
+            suspended: None, in_progress: None, prompt_spills: 0, peers, batching: false, during_prompt: false, prompt_state, selected: 0, pages, packed: Vec::with_capacity(MAX_SLOTS), continuation: None,
             own, k, kt, small: sc, look: Lookup::default(), pace: [(1.0, 8.5), (1.6, 10.5)], rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, kvb, table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], passing: 0, lead: None, splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
             svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, share: None, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
             step: 0, ev: (0..8 + opt.prefill_flush_events).map(|_| Event::new()).collect(), flush_next: std::cell::Cell::new(0), part_done: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), belt: vec![], lanes: vec![], leaving: VecDeque::new(), refill: VecDeque::new(), refill_ev: vec![], eager: false, part_ready: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), coming: vec![], ahead_ready: Relay::new(), ahead_done: Relay::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
@@ -559,11 +596,41 @@ impl Engine {
     }
 
     /// Makes room for KV up to `pos` positions (experts at that end of the arena give way), or hands it back.
-    fn fit_kv(&mut self, pos: usize) { self.room(pos, 0) }
+    fn fit_kv(&mut self, pos: usize) {
+        if self.during_prompt {
+            assert!(pos <= self.pages.map[self.selected].len() * KV_POS);
+        } else { self.room(pos, 0); }
+    }
     /// The same with `extra` bytes between the experts and the KV for the buffers of a prompt.
     fn room(&mut self, pos: usize, extra: usize) {
         let blocks = pos.div_ceil(KV_POS).max(1);
-        let n = (self.arena_len - (blocks * self.kvb + extra).min(self.arena_len)) / self.m.slot();
+        self.reserve_blocks(blocks, extra);
+    }
+    // Called before any other scratch, picture or KV allocation can
+    // overwrite a paused prompt. Its RAM fallback is already budgeted.
+    fn protect_prompt(&mut self, bytes: usize) -> usize {
+        let free = self.arena_len.checked_sub(bytes).expect("arena too small");
+        let n = free / self.m.slot();
+        if let Some(p) = self.in_progress.as_mut() {
+            if let PromptImage::Device { start, bytes, slots } = p.image {
+                if start + bytes as Ptr <= self.arena + free as Ptr {
+                    // Avoid refilling slots the resumed prompt would evict.
+                    return n.min(slots);
+                }
+                let mut image = vec![0u8; bytes];
+                self.main.copy_d2h(image.as_mut_ptr(), start, bytes);
+                self.main.sync();
+                p.image = PromptImage::Host(image);
+                self.prompt_spills += 1;
+            }
+        }
+        n
+    }
+    fn resize_cache(&mut self, bytes: usize) {
+        let n = self.protect_prompt(bytes);
+        self.resize_slots(n);
+    }
+    fn resize_slots(&mut self, n: usize) {
         if n == self.n_slots { return; }
         self.n_slots = n;
         self.finish_swap();
@@ -598,7 +665,10 @@ impl Engine {
     /// Slots whose experts may give way while a prompt is read.
     fn loose(&self) -> usize { self.n_slots - self.svc.cache.lock().unwrap().0.lone.len() }
     /// Room for experts if the context grew to `pos`; used to refuse contexts that cannot fit.
-    pub fn max_ctx(&self) -> usize { (((self.arena_len - self.fewest() * self.m.slot() - self.small.size(self.opt.chunk)) / self.kvb) * KV_POS).min(self.opt.ctx).min(self.m.ctx) }
+    fn page_budget(&self) -> usize {
+        (self.arena_len - self.fewest() * self.m.slot() - self.small.size(self.opt.chunk)) / self.kvb
+    }
+    pub fn max_ctx(&self) -> usize { (self.page_budget() * KV_POS).min(self.opt.ctx).min(self.m.ctx) }
 
     /// Between two tokens: keep the busiest experts in VRAM without ever stalling the GPU. A batch of swaps takes three steps:
     /// 1. the victims leave the GPU's table, in stream order; 2. once every token that could still use them has finished
@@ -606,6 +676,13 @@ impl Engine {
     /// Victims that have no copy in RAM get one before all that: the CPU may need them as soon as they have left the table.
     /// Several such batches may be on their way, one step apart. `start`: another one may begin.
     fn swap_in(&mut self, launched: u64, seen: u64, start: bool) {
+        // The prefill stream has already reserved experts for the
+        // next layer. Let it own all placement until the chunk ends.
+        // A decode transfer here could publish the same expert twice.
+        if self.during_prompt {
+            debug_assert!(self.belt.is_empty() && self.refill.is_empty());
+            return;
+        }
         self.left(seen);
         if !self.refill.is_empty() { return self.refilled(); }
         for mut b in std::mem::take(&mut self.belt) {
@@ -621,7 +698,7 @@ impl Engine {
             }
             self.belt.push(b);
         }
-        if !start { return; }
+        if !start || self.opt.swaps == 0 { return; }
         let Some((ev, bounce)) = self.lanes.pop() else { return };
         let mut b = Moves { at: Swap::Saving, ev, bounce, moving: vec![], saving: vec![] };
         {
@@ -632,7 +709,11 @@ impl Engine {
             // the hottest missing experts against the coldest resident ones, without those an earlier batch is about to move
             // the draft head leaves out what is missing, and guesses worse: its experts stay when many are on the move
             let keep = self.opt.belt != Some(1);
-            let (coming, going): (Vec<usize>, Vec<usize>) = self.belt.iter().flat_map(|b| b.moving.iter().copied()).unzip();
+            // Retired and copying batches have already marked their experts
+            // and slots -2 and -3. Only a batch still saving to RAM needs an
+            // explicit exclusion. Typically both lists are empty.
+            let (coming, going): (Vec<usize>, Vec<usize>) = self.belt.iter()
+                .filter(|b| matches!(b.at, Swap::Saving)).flat_map(|b| b.moving.iter().copied()).unzip();
             let mut want: Vec<(f32, usize)> = (0..c.table.len()).filter(|&e| c.table[e] == -1).map(|e| (c.score(e), e)).filter(|x| x.0 > 0.02 && !coming.contains(&x.1)).collect();
             let mut have: Vec<(f32, usize)> = c.slots.iter().enumerate().filter(|x| *x.1 > -2 && !going.contains(&x.0) && !(keep && *x.1 >= (MOE * EXPERTS) as i32)).map(|(s, &e)| (if e < 0 { -1.0 } else { c.score(e as usize) }, s)).collect();
             if want.len() > n { want.select_nth_unstable_by(n, |a, b| b.0.total_cmp(&a.0)); want.truncate(n); }
@@ -758,6 +839,9 @@ impl Engine {
         }
         c
     }
+    fn draft_limit(&self) -> usize {
+        self.opt.guess.min(if self.opt.dflash { VT - 1 } else { DRAFTS })
+    }
     fn guess_at(&self, i: usize) -> *mut u32 { unsafe { (self.outs as *mut u32).add(1024 + i * 16) } }
     // ------------------------------------------------------------ decode
     /// Queues one pass over `n` consecutive tokens (1 to VT), whose ids are at `ids` (GPU or page-locked memory), from
@@ -766,7 +850,7 @@ impl Engine {
         let (m, s, sc, step) = (self.m.clone(), self.main, &self.sc, self.step);
         self.svc.target.store(seq_of(self.step + 1, 0), Release); // the GPU may start before all is queued, and then needs answers
         self.graph(ids, pos, n);
-        let lg = self.logits_at(step, n, 0);
+        let lg = if self.packed.is_empty() { self.logits_at(step, n, 0) } else { sc.vocab };
         if want_logits || sample.is_some() { self.gemv(&m.head, sc.xa, lg, n); }
         if let Some((sp, us)) = sample { self.draw(lg, step, n, sp, us); }
         self.ring = (self.ring + n) % RING;
@@ -777,14 +861,17 @@ impl Engine {
     }
     /// Queues the draw of a token from each of the `n` rows of logits at `lg`, one after another in memory.
     fn draw(&self, lg: Ptr, step: u64, n: usize, sp: &Sampling, us: &[f32]) {
+        self.draw_at(lg, step, 0, n, sp, us);
+    }
+    fn draw_at(&self, lg: Ptr, step: u64, offset: usize, n: usize, sp: &Sampling, us: &[f32]) {
         let (k, s, sc, tn) = (self.k, self.main, &self.sc, n as u32);
         let mode = if sp.temp <= 0.0 { 1 } else if sp.top_p >= 1.0 && sp.top_k <= 0 { 2 } else { 0 };
         let a = SampleA {
-            logits: lg, red: sc.red, list: sc.list, token: sc.token, out: p(self.out_at(step, 0) as *mut Out), seq: step as u32 + 1, mode,
+            logits: lg, red: sc.red, list: sc.list, token: sc.token, out: p(self.out_at(step, offset) as *mut Out), seq: step as u32 + 1, mode,
             top_k: sp.top_k, inv_temp: if sp.temp > 0.0 { 1.0 / sp.temp } else { 1.0 }, top_p: sp.top_p, min_p: sp.min_p, u: std::array::from_fn(|t| us.get(t).copied().unwrap_or(0.0)),
         };
-        let most = self.adjust[..n].iter().copied().max().unwrap_or(0);
-        if most > 0 { s.launch(k.s_adjust, (groups(most, 64), tn), 64, &Adjust { logits: lg, list: p(self.h_adjust), n: std::array::from_fn(|t| self.adjust.get(t).map_or(0, |&x| x as i32)), rep: sp.penalty.repeat }); }
+        let most = self.adjust[offset..offset+n].iter().copied().max().unwrap_or(0);
+        if most > 0 { s.launch(k.s_adjust, (groups(most, 64), tn), 64, &Adjust { logits: lg, list: p(self.h_adjust) + (offset * PENALIZED * 8) as Ptr, n: std::array::from_fn(|t| self.adjust.get(offset + t).map_or(0, |&x| x as i32)), rep: sp.penalty.repeat }); }
         s.launch(k.s_max, (64, tn), 256, &a);
         match mode {
             0 => { s.launch(k.s_sum, (64, tn), 256, &a); self.top(lg, sc.list, LOGITS, LOGITS, 0, n); }
@@ -850,25 +937,25 @@ impl Engine {
     ///
     /// `rules` limit the answer: a drawn token they forbid is drawn again among the allowed ones. That gives every token the
     /// same chance as if the forbidden ones had been taken out at once, but costs time only when it happens.
-    pub fn generate(&mut self, first: u32, max: usize, sp: &Sampling, mut rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) {
+    pub fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) {
+        self.generate_until(first, max, sp, rules, f, None);
+    }
+    fn generate_until(&mut self, first: u32, max: usize, sp: &Sampling, mut rules: Option<&mut Rules>,
+                      f: &mut dyn FnMut(u32) -> bool, active: Option<&std::sync::atomic::AtomicUsize>) -> bool {
         // one random number per position, so the text does not depend on how it was cut into passes
-        let uniform = |seed: u64, pos: usize| {
-            let mut x = (seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_add((pos as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (((x ^ (x >> 31)) >> 40) as f32 + 0.5) / 16777216.0
-        };
         let (again, uniform) = (|pos: usize| uniform(sp.seed ^ 0xA5A5_5A5A_C3C3_3C3C, pos), |pos: usize| uniform(sp.seed, pos));
         let max = max.min(self.max_ctx().saturating_sub(self.tokens.len() + VT));
-        if max == 0 { return; }
+        if max == 0 { return false; }
         let lead = self.lead.take();
         self.adjust = [0; VT];
-        let mut repeats = Repeats::new(sp.penalty, self.usual.clone(), self.tokens.iter().copied().chain(lead).chain([first]).collect());
+        let resume = self.continuation.take();
+        let fresh = resume.is_none();
+        let mut repeats = resume.unwrap_or_else(|| self.new_repeats(sp, lead, first));
         if repeats.is_some() && self.h_adjust.is_null() { self.h_adjust = hip::host_alloc(VT * PENALIZED * 8, true) as _; }
-        let most = if self.opt.guess == 0 { 0 } else { self.opt.copy.clamp(self.opt.guess.min(DRAFTS), VT - 1) };
-        if most > 0 { self.look.start(&self.tokens, lead.unwrap_or(first)); if lead.is_some() { self.look.push(first); } }
+        let most = if self.opt.guess == 0 { 0 } else { self.opt.copy.clamp(self.draft_limit(), VT - 1) };
+        if fresh && most > 0 { self.look.start(&self.tokens, lead.unwrap_or(first)); if lead.is_some() { self.look.push(first); } }
         self.service(true);
-        let m_draft = self.m.draft.is_some() && most > 0;
+        let m_draft = (self.m.draft.is_some() || self.opt.dflash) && most > 0;
         let mut input = first;
         let mut on_gpu = false;  // the GPU's own copy of `input` is current
         let mut ahead = 0usize;  // single-token passes queued and not yet received
@@ -904,7 +991,19 @@ impl Engine {
             if over { self.main.sync(); }
             last = Instant::now();
         }
+        let mut yielded = false;
         while !over {
+            // An eager stop would keep a verified token that the next
+            // slice expects as input. Finish the current pass and drain
+            // previously submitted singles before returning to admission.
+            if got > 0 && active.is_some_and(|a| a.load(Relaxed) > 1) {
+                if ahead == 0 {
+                    self.main.sync();
+                    yielded = true;
+                    break;
+                }
+                hold = true;
+            }
             #[cfg(target_os = "linux")]
             if let Some(pacer) = &mut self.hotspot { pacer.tick(self.main); }
             if ahead == 0 && most > 0 {
@@ -921,10 +1020,10 @@ impl Engine {
                         if m_draft { self.draft_catch_up(input); }
                         (p(self.h_ids) + 32, text.clone(), vec![])
                     } else {
-                        let (ids, g) = self.draft(input, room.min(self.opt.guess).min(DRAFTS));
+                        let (ids, g) = self.draft(input, room.min(self.draft_limit()));
                         (ids, g.iter().map(|x| x.0).collect(), g.iter().map(|x| x.1).collect::<Vec<f32>>())
                     };
-                    let drafted = sure.len();
+                    let drafted = if self.opt.dflash { 0 } else { sure.len() };
                     let (n, pos, step) = (1 + guess.len(), self.tokens.len(), self.step);
                     self.fit_kv(pos + n);
                     let us: Vec<f32> = (0..n).map(|t| uniform(pos + t)).collect();
@@ -954,10 +1053,10 @@ impl Engine {
                     if used < n { self.drawn(step, n - 1); } // the rest of the pass must be over before its state is dropped
                     seen = sent;
                     if self.opt.belt != Some(1) { self.swap_in(sent, seen, false); }
-                    for i in 0..drafted.min(used) { let r = &mut self.trust[i][bin(sure[i])]; *r += 0.03 * ((i + 1 < used) as u32 as f32 - *r); }
+                    for i in 0..sure.len().min(used) { let r = &mut self.trust[i][bin(sure[i])]; *r += 0.03 * ((i + 1 < used) as u32 as f32 - *r); }
                     let news: Vec<u32> = self.tokens[at.min(self.tokens.len())..].iter().copied().chain(std::iter::once(input)).collect();
                     self.look.learn(&text, &news);
-let ms = (t0.elapsed().as_secs_f32() * 1000.0).min(40.0);
+                    let ms = (t0.elapsed().as_secs_f32() * 1000.0).min(40.0);
                     self.pace[1].0 += 0.03 * (used as f32 - self.pace[1].0);
                     self.pace[1].1 += 0.03 * (ms - self.pace[1].1);
                     if self.pace[1].1 / self.pace[1].0 > self.pace[0].1 * 1.02 { self.rest = 60; self.pace[1] = (1.6, 10.5); } // slower than without
@@ -1012,7 +1111,7 @@ let ms = (t0.elapsed().as_secs_f32() * 1000.0).min(40.0);
             if most > 0 { self.look.push(input);
                 let now = last.elapsed().as_secs_f32() * 1000.0;
                 last = Instant::now();
-if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+                if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
                 self.rest = self.rest.saturating_sub(1);
                 hold = max > got + 1 && (self.look.promising() || (m_draft && self.rest == 0));
             }
@@ -1029,14 +1128,21 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         self.wait_service();
         self.finish_swap();
         self.service(false);
+        // At the requested limit no run-ahead or speculative input is outstanding.
+        // The last emitted token is the input of the next slice.
+        if self.opt.parallel > 1 { self.continuation = Some(repeats); }
+        yielded
     }
     /// Writes the penalty lists of the next pass: for each position as if the guesses before it were right. If one is not,
     /// nothing drawn after it counts anyway.
     fn penalize(&mut self, r: &mut Repeats, guess: &[u32]) {
         self.adjust = [0; VT];
+        self.penalize_at(r, guess, 0);
+    }
+    fn penalize_at(&mut self, r: &mut Repeats, guess: &[u32], offset: usize) {
         for t in 0..=guess.len() {
             if t > 0 { r.push(guess[t - 1]); }
-            self.adjust[t] = r.list(unsafe { std::slice::from_raw_parts_mut(self.h_adjust.add(t * PENALIZED), PENALIZED) });
+            self.adjust[offset + t] = r.list(unsafe { std::slice::from_raw_parts_mut(self.h_adjust.add((offset + t) * PENALIZED), PENALIZED) });
         }
         for _ in guess { r.pop(); }
     }
@@ -1178,7 +1284,19 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
                     let (cold, lat, of) = (&cold, &lat, &of);
                     pool.run(nu * per, &|j| unsafe {
                         let (o, q) = (&of[j / per], j % per);
-                        for &e in &o.1[..o.2] { maths::layer1(m.weights(o.0), lat[cold[e].2].as_ptr(), q * XM / per, (q + 1) * XM / per, (ip as *mut f32).add(e * XM)); }
+                        let (w, lo, hi) = (m.weights(o.0), q * XM / per, (q + 1) * XM / per);
+                        if o.2 == 1 {
+                            let e = o.1[0];
+                            maths::layer1(w, lat[cold[e].2].as_ptr(), lo, hi, (ip as *mut f32).add(e * XM));
+                        } else {
+                            let mut x = [std::ptr::null(); VT];
+                            let mut y = [std::ptr::null_mut(); VT];
+                            for (i, &e) in o.1[..o.2].iter().enumerate() {
+                                x[i] = lat[cold[e].2].as_ptr();
+                                y[i] = (ip as *mut f32).add(e * XM);
+                            }
+                            maths::layer1_batch(w, &x[..o.2], lo, hi, &y[..o.2]);
+                        }
                     });
                     pool.run(nu * pieces, &|j| unsafe {
                         let (o, q) = (&of[j / pieces], j % pieces);
@@ -1205,6 +1323,9 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
                     let d = decay.powi(batch as i32);
                     for h in &mut c.heat { *h *= d; }
                     for &e in &used { c.heat[e as usize] += 1.0 - decay; }
+                    if let Some(hist) = &mut c.calibrating {
+                        for &e in &used { hist[e as usize] += 1; }
+                    }
                     s.lookups += st.lookups; s.cold += st.cold; s.reads += st.reads; s.cpu_us += st.cpu_us;
                     st = Stats::default();
                     used.clear();
@@ -1224,15 +1345,24 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
     /// Brings the state to just before the last token of `ids`, reusing as much of the current sequence as possible.
     /// Returns (tokens reused, tokens processed).
     pub fn prepare(&mut self, ids: &[u32]) -> (usize, usize) {
+        let plan = self.begin_prompt(ids);
+        let stays = &ids[plan.cached..plan.end];
+        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(ids.len()); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill_from(stays, None, plan.same); }
+        self.splits.clear();
+        self.mark(false);
+        (plan.cached, ids.len() - 1 - plan.cached)
+    }
+    fn begin_prompt(&mut self, ids: &[u32]) -> crate::run::Reading {
+        self.continuation = None;
         let want = ids.len() - 1;
         let same = self.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count().min(want);
         if self.tokens.len() > same {
             // back to the newest checkpoint on the shared part
-            while self.marks.last().is_some_and(|m| m.pos > same) { let m = self.marks.pop().unwrap(); self.spare.push(m.buf); }
+            self.trim_marks(same);
             let pos = self.marks.last().map_or(0, |m| m.pos);
             self.main.sync();
             match self.marks.last() {
-                Some(m) => self.main.copy_h2d(self.state[self.ring], m.buf, STATE),
+                Some(m) => self.main.copy_h2d(self.state[self.ring], m.buf(), STATE),
                 None => self.main.zero(self.state[self.ring], STATE),
             }
             self.main.sync();
@@ -1246,17 +1376,14 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         for (at, p) in self.pictures.clone() { if at < want && at + p.tokens() > reused && p.seen().is_none() && !self.cancel.load(Relaxed) { self.read_picture(&p); } }
         // what will be missing in the next prompt is read after the checkpoint, together with the last token, when the answer begins
         let (stays, passes) = rest.split_at((ids.len() - std::mem::take(&mut self.passing).min(ids.len())).clamp(reused, want) - reused);
-        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(want + 1); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill_from(stays, None, same); }
-        self.splits.clear();
-        self.mark(false);
         debug_assert!(passes.len() < 2);
         self.lead = passes.first().copied();
-        (reused, rest.len())
+        crate::run::Reading { pos: reused, cached: reused, same, end: reused + stays.len(), held: None }
     }
     /// Loads the picture reader into RAM if it is not there yet. Needed before a prompt with these pictures (and their places).
     pub fn open_eyes(&mut self, file: Option<&std::path::Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String> {
         for (at, p) in pictures {
-            if Eyes::room(p) + at.div_ceil(KV_POS).max(1) * self.kvb + self.fewest() * self.m.slot() > self.arena_len { return Err("this picture needs more VRAM than this graphics card can spare: send a smaller one".into()); }
+            if Eyes::room(p) + (at.div_ceil(KV_POS).max(1) + self.pages.map.iter().enumerate().filter(|(s,_)| *s != self.selected).map(|(_,m)| m.len()).sum::<usize>()) * self.kvb + self.fewest() * self.m.slot() > self.arena_len { return Err("this picture needs more VRAM than this graphics card can spare: send a smaller one".into()); }
         }
         if self.eyes.is_none() { self.eyes = Some(Eyes::load(file.ok_or("there is no picture reader")?)?); }
         Ok(())
@@ -1266,7 +1393,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         let (pos, size) = (self.tokens.len(), Eyes::room(p));
         self.main.sync();
         self.room(pos, size);
-        self.eyes.as_ref().expect("open_eyes comes first").read(p, self.kv_end - (pos.div_ceil(KV_POS).max(1) * self.kvb + size) as Ptr, self.main, self.copy, &self.ferry);
+        self.eyes.as_ref().expect("open_eyes comes first").read(p, self.scratch_end() - size as Ptr, self.main, self.copy, &self.ferry);
     }
     /// Keeps a checkpoint at this position of the next prompt: a point where other conversations are likely to branch off.
     pub fn split_at(&mut self, pos: usize) { if pos >= 1024 { self.splits.push(pos); } }
@@ -1287,41 +1414,74 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         let best = self.parked.iter().enumerate().map(|(i, p)| (Self::keeps(&p.tokens, p.marks.iter().map(|m| m.0), ids), i)).max(); // (kept, which)
         let back = best.filter(|b| b.0 > here + 1024);
         // A new answer to the same question loses little; another conversation loses nearly everything.
-        let mut next = back.map(|(keep, i)| if keep > self.parked[i].tokens.len() / 4 * 3 { self.parked.remove(i) } else { self.clock += 1; self.parked[i].used = self.clock; self.parked[i].branch(keep) });
+        let mut next = back.map(|(keep, i)| {
+            let n = self.parked[i].tokens.len();
+            // The reservation covers this request, not the longer suffix
+            // of a previous conversation. Restore only its matching branch.
+            if keep > n / 4 * 3 && (self.opt.parallel == 1 || n < ids.len()) {
+                self.parked.remove(i)
+            } else {
+                self.clock += 1;
+                self.parked[i].used = self.clock;
+                self.parked[i].branch(keep)
+            }
+        });
         if self.tokens.len() >= 2048 && self.tokens.len() - here > self.tokens.len() / 4 { self.set_aside(); }
         if let Some(p) = next.take() { self.bring_back(p); return true; }
         false
     }
     fn set_aside(&mut self) {
         self.main.sync();
-        let grab = |from: Ptr, n: usize| { let mut v: Vec<u8> = Vec::with_capacity(n); unsafe { v.set_len(n); } self.main.copy_d2h(v.as_mut_ptr(), from, n); self.main.sync(); v };
         let n = self.tokens.len().div_ceil(KV_POS) * self.kvb;
         let newest = self.marks.len().saturating_sub(3);
         let keep: Vec<&Checkpoint> = self.marks.iter().enumerate().filter(|(i, m)| m.base || *i >= newest).map(|x| x.1).collect();
         let need = n + (1 + keep.len()) * STATE;
-        if need > self.opt.park { return; }
+        let budget = self.parking_left();
+        if need > budget { return; }
         // an earlier copy of the same conversation is of no more use
         let tokens = &self.tokens;
         self.parked.retain(|p| !tokens.starts_with(&p.tokens));
-        while self.parked.iter().map(|p| p.bytes()).sum::<usize>() + need > self.opt.park {
-            let i = (0..self.parked.len()).min_by_key(|&i| self.parked[i].used).unwrap();
-            self.parked.remove(i);
-        }
-        let marks = keep.iter().map(|m| (m.pos, m.base, unsafe { std::slice::from_raw_parts(m.buf, STATE) }.to_vec())).collect();
+        let marks = keep.iter().map(|m| (m.pos, m.base, m.parked())).collect();
+        self.trim_parked(budget - need);
         self.clock += 1;
-        self.parked.push(Parked { tokens: self.tokens.clone(), kv: grab(self.kv_end - n as Ptr, n), state: grab(self.state[self.ring], STATE), marks, used: self.clock });
+        let kv = self.save_pages();
+        self.parked.push(Parked { tokens: self.tokens.clone(), kv, state: self.save_state(), marks, used: self.clock });
     }
+    fn save_state(&self) -> Arc<Vec<u8>> {
+        let mut state = vec![0; STATE];
+        self.main.copy_d2h(state.as_mut_ptr(), self.state[self.ring], STATE);
+        self.main.sync();
+        Arc::new(state)
+    }
+
+    fn trim_parked(&mut self, budget: usize) {
+        if self.parked.iter().map(Parked::bytes).sum::<usize>() <= budget { return; }
+        // Charge immutable pages and recurrent checkpoints once, even
+        // when several parked conversations branched from the same state.
+        self.parked.sort_by_key(|p| std::cmp::Reverse(p.used));
+        let mut charged = std::collections::HashSet::new();
+        let mut bytes = 0;
+        for (i,p) in self.parked.iter().enumerate() {
+            let images = p.kv.iter().chain(std::iter::once(&p.state)).chain(p.marks.iter().map(|m| &m.2));
+            for v in images {
+                if charged.insert(Arc::as_ptr(v)) { bytes += v.len(); }
+            }
+            if bytes > budget { self.parked.truncate(i); break; }
+        }
+    }
+
     fn bring_back(&mut self, p: Parked) {
         self.main.sync();
-        while let Some(m) = self.marks.pop() { self.spare.push(m.buf); }
-        self.fit_kv(p.tokens.len() + 1);
-        self.main.copy_h2d(self.kv_end - p.kv.len() as Ptr, p.kv.as_ptr(), p.kv.len());
+        self.trim_marks(0);
+        self.load_pages(&p.kv, p.tokens.len());
         self.main.copy_h2d(self.state[self.ring], p.state.as_ptr(), STATE);
         self.main.sync();
         for (pos, base, v) in &p.marks {
             let Some(buf) = self.spare.pop() else { break };
             unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), buf, STATE) };
-            self.marks.push(Checkpoint { pos: *pos, buf, base: *base });
+            let mark = Checkpoint::new(*pos, *base, buf);
+            *mark.image.parked.lock().unwrap() = Arc::downgrade(v);
+            self.marks.push(mark);
         }
         self.tokens = p.tokens;
         self.restored();
@@ -1334,27 +1494,34 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         self.tokens.clear();
         self.turned();
         (self.pairs, self.last_n) = (0, 0);
-        while let Some(m) = self.marks.pop() { self.spare.push(m.buf); }
+        self.trim_marks(0);
     }
     /// Saves the recurrent state so that a later prompt can branch off here.
     fn mark(&mut self, base: bool) {
         self.mark_at(self.tokens.len(), self.ring, base);
     }
     fn mark_at(&mut self, pos: usize, ring: usize, base: bool) {
-        if pos == 0 || self.marks.last().is_some_and(|m| m.pos >= pos) { return; }
-        if self.spare.is_empty() {
+        if pos == 0 { return; }
+        if let Some(m) = self.marks.last_mut().filter(|m| m.pos >= pos) {
+            if m.pos == pos { m.base |= base; }
+            return;
+        }
+        if self.spare.is_empty() && self.opt.parallel > 1 {
+            self.evict_mark();
+            if self.spare.is_empty() { return; }
+        } else if self.spare.is_empty() {
             if self.marks.len() < 2 { return; }
             // drop the one whose loss leaves the smallest gap
             let bases = self.marks.iter().filter(|m| m.base).count();
             if bases > 4 { self.marks.iter_mut().find(|m| m.base).unwrap().base = false; }
-            let i = (0..self.marks.len() - 1).filter(|&i| !self.marks[i].base).min_by_key(|&i| self.marks[i + 1].pos - if i == 0 { 0 } else { self.marks[i - 1].pos }).unwrap();
+            let i = (0..self.marks.len() - 1).filter(|&i| !self.marks[i].base).min_by_key(|&i| self.marks[i + 1].pos - if i == 0 { 0 } else { self.marks[i - 1].pos }).unwrap_or(0);
             let m = self.marks.remove(i);
-            self.spare.push(m.buf);
+            m.release(&mut self.spare);
         }
         let buf = self.spare.pop().unwrap();
         self.main.copy_d2h(buf, self.state[ring], STATE);
         self.main.sync();
-        self.marks.push(Checkpoint { pos, buf, base });
+        self.marks.push(Checkpoint::new(pos, base, buf));
     }
 
     // ------------------------------------------------------------ prefill
@@ -1399,16 +1566,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
             let (now, end) = (self.tokens.len(), self.tokens.len() + ids.len() - at);
             let split = self.splits.iter().copied().filter(|&s| s >= now + 512 && s < end).min().map(|s| s - now);
             let t = (ids.len() - at).min(self.opt.chunk).min(split.unwrap_or(usize::MAX));
-            self.ring_of(PARTS); // gives the borrowed slots back first: the room for this chunk may come out of them
-            self.prompt_room(t);
-            // at most an eighth of the experts in VRAM, and no more than a layer streams
-            let streamed = self.missing().saturating_sub(self.svc.cache.lock().unwrap().0.ahead.len());
-            self.ring_of((t / 128).min(self.loose() / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, self.opt.prefill_stage_parts));
-            if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
-            self.last_chunk = at + t == ids.len();
-            { let svc = self.svc.clone(); let g = svc.cache.lock().unwrap(); self.fetch_ahead(&g.0, 0); }
-            self.near_next(&ids[at + t..]);
-            self.chunk(&ids[at..at + t], same.saturating_sub(now).min(t));
+            self.run_chunk(&ids[at..at + t], &ids[at + t..], same.saturating_sub(now).min(t));
             if let Some((from, f)) = logits.as_mut().filter(|l| l.0 < at + t) {
                 // FP32 head reads of all tokens, then the decode head one token at a time
                 let m = self.m.clone();
@@ -1425,24 +1583,77 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
             at += t;
             if at < ids.len() { self.mark(split == Some(t)); }
         }
+        self.end_chunks(ids.len());
+        self.times[5] += t0.elapsed().as_secs_f64();
+    }
+
+    fn run_chunk(&mut self, ids: &[u32], next: &[u32], shared: usize) {
+        self.run_turns(ids, next, shared, None);
+    }
+    fn run_turns(&mut self, ids: &[u32], next: &[u32], shared: usize, turns: Option<&mut Turns>) {
+        let t = ids.len();
+        self.ring_of(PARTS); // gives the borrowed slots back first: the room for this chunk may come out of them
+        self.prompt_room(t);
+        // at most an eighth of the experts in VRAM, and no more than a layer streams
+        let streamed = self.missing().saturating_sub(self.svc.cache.lock().unwrap().0.ahead.len());
+        self.ring_of((t / 128).min(self.loose() / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, self.opt.prefill_stage_parts));
+        if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
+        self.last_chunk = next.is_empty();
+        let first = self.in_progress.as_ref().filter(|r| r.holds(self.selected)).map_or(0, |r| r.moe);
+        if first < MOE {
+            let svc = self.svc.clone();
+            let g = svc.cache.lock().unwrap();
+            self.fetch_ahead(&g.0, first);
+        }
+        self.near_next(next);
+        self.chunk(ids, shared, turns);
+    }
+    fn end_chunks(&mut self, n: usize) {
+        self.release_prompt();
+        self.fit_kv(self.tokens.len() + 1);
+        self.rebalance((n / 16).min(1200));
+    }
+    // More prompt-only work is pending. Skip refilling the scratch range
+    // with experts that the next chunk would evict immediately.
+    fn release_prompt(&mut self) {
         self.main.sync();
         self.copy.sync();
         self.back.sync();
         self.sc = self.small;
         self.set_ahead(0);
         self.ring_of(PARTS);
-        self.fit_kv(self.tokens.len() + 1);
-        self.rebalance((ids.len() / 16).min(1200));
-        self.times[5] += t0.elapsed().as_secs_f64();
     }
 
+    fn yield_prompt(&mut self) {
+        self.release_prompt();
+        // Streaming experts can have changed the table since the last
+        // completed layer. A cache-hit request may go straight to decode.
+        self.push_table(&self.svc.cache.lock().unwrap().0);
+    }
+
+    // SUB is the largest mixer pass. Even a short prompt used to
+    // displace a full pass worth of experts. Keep the same alignment
+    // and minimum size as an explicit small --chunk, including vision.
+    fn scratch_rows(&self, t: usize) -> usize {
+        if self.opt.parallel > 1 { t.max(256).next_multiple_of(128).min(self.opt.chunk) }
+        else { t.next_multiple_of(SUB).min(self.opt.chunk) }
+    }
     /// Makes room for `t` more positions and for the buffers to read them with.
     fn prompt_room(&mut self, t: usize) {
-        let c = t.next_multiple_of(SUB).min(self.opt.chunk);
-        let (pos, size) = (self.tokens.len() + t, self.small.size(c));
+        let c = self.scratch_rows(t);
+        let (pos, size) = (self.tokens.len() + self.packed.first().map_or(t, |r| r.len), self.small.size(c));
         self.main.sync();
-        self.room(pos, size);
-        let mut at = self.kv_end - (pos.div_ceil(KV_POS).max(1) * self.kvb + size) as Ptr;
+        if self.in_progress.as_ref().is_some_and(|p| p.holds(self.selected)) {
+            // These private pages already hold the completed layers. Only
+            // the physical addresses can have changed during the pause.
+            assert_eq!(self.pages.map[self.selected].len(), pos.div_ceil(KV_POS));
+            assert!((self.tokens.len()/KV_POS..pos.div_ceil(KV_POS)).all(|i| !self.pages.shared(self.selected, i)));
+            let free = self.arena_len - self.pages.live.len() * self.kvb - size;
+            self.resize_slots(self.n_slots.min(free / self.m.slot()));
+        } else {
+            self.room(pos, size);
+        }
+        let mut at = self.scratch_end() - size as Ptr;
         self.sc = self.small.sized(&mut |n| { let p = at; at += n.next_multiple_of(4096) as Ptr; p }, c, 0);
         let ahead = if self.opt.prefill_ahead { crate::run::nemo_prefetch(t) } else { t / AHEAD_TOKENS };
         self.set_ahead(ahead.min(self.missing() * 4 / 3).min(self.loose() / 8));
@@ -1500,24 +1711,48 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         let mut g = svc.cache.lock().unwrap();
         let (c, st) = &mut *g;
         let lay = mi * EXPERTS;
-        let keep = (1.0 - 1.0 / 160.0f32).powi(t as i32);
-        for e in 0..EXPERTS { c.heat[lay + e] = c.heat[lay + e] * keep + (1.0 - keep) * count(e) as f32 / t as f32; }
-        if self.last_chunk {
-            // What comes next resembles the end of the prompt more than its average.
-            let d = 1.0 - 1.0 / 300.0f32;
-            let mut w = 0.5 * (1.0 - d);
-            for e in 0..EXPERTS { c.heat[lay + e] *= 0.5; }
-            for x in (t.saturating_sub(2000)..t).rev() { for &e in &route[x * KX..(x + 1) * KX] { c.heat[lay + e as usize] += w; } w *= d; }
+        if let Some(hist) = &mut c.calibrating {
+            for e in 0..EXPERTS { hist[lay + e] += count(e) as u64; }
+        }
+        if self.opt.parallel > 1 {
+            // A long block of input can swamp the history of several
+            // ongoing answers. Cap its influence and normalize the tail
+            // separately so short prompts never halve the entire history.
+            let weight = (1.0 - (1.0 - 1.0 / self.opt.memory).powi(t as i32)).min(0.08);
+            let tail = if self.last_chunk && t > 300 { 0.5 } else { 0.0 };
+            for e in 0..EXPERTS {
+                c.heat[lay + e] = (1.0 - weight) * c.heat[lay + e]
+                    + weight * (1.0 - tail) * count(e) as f32 / t as f32;
+            }
+            if tail > 0.0 {
+                let d = 1.0 - 1.0 / 300.0f32;
+                let mut w = tail * weight * (1.0 - d) / (1.0 - d.powi(t.min(2000) as i32));
+                for row in route.chunks_exact(KX).rev().take(2000) {
+                    for &e in row { c.heat[lay + e as usize] += w; }
+                    w *= d;
+                }
+            }
+        } else {
+            let keep = (1.0 - 1.0 / 160.0f32).powi(t as i32);
+            for e in 0..EXPERTS { c.heat[lay + e] = c.heat[lay + e] * keep + (1.0 - keep) * count(e) as f32 / t as f32; }
+            if self.last_chunk {
+                // What comes next resembles the end of the prompt more than its average.
+                let d = 1.0 - 1.0 / 300.0f32;
+                let mut w = 0.5 * (1.0 - d);
+                for e in 0..EXPERTS { c.heat[lay + e] *= 0.5; }
+                for x in (t.saturating_sub(2000)..t).rev() { for &e in &route[x * KX..(x + 1) * KX] { c.heat[lay + e as usize] += w; } w *= d; }
+            }
         }
         let (mut hot, mut cold): (Vec<usize>, Vec<usize>) = (0..EXPERTS).filter(|&e| count(e) > 0).partition(|&e| c.table[lay + e] >= 0);
         let coming = std::mem::take(&mut self.coming);
+        assert!(coming.iter().all(|&e| (lay..lay+EXPERTS).contains(&e) && c.table[e] == -1));
         cold.retain(|&e| !coming.contains(&(lay + e)));
         // Missing experts: the CPU takes the least used ones, PCIe the rest, so that both finish together.
         cold.sort_by_key(|&e| count(e));
         let (pcie, (read, per)) = (self.pcie, self.m.cost()); // microseconds: one transfer; one expert from RAM; one token of one expert
         let pace = self.opt.cpu_pace.unwrap_or((1.0, 1.0));
         let (read, per) = (read * pace.0, per * pace.1);
-        let cpu_cost = crate::run::prefill_cost(self.opt.prefill_cpu_cost, self.opt.prefill_cpu_cost_1k, t);
+        let cpu_cost = crate::run::prefill_cost(self.opt.prefill_cpu_cost, self.opt.prefill_cpu_cost_1k, t, self.opt.parallel);
         let mut n_cpu = 0;
         let (mut us, mut taken) = (0.0, 0);
         while n_cpu < cold.len() {
@@ -1536,7 +1771,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
         // GPU work lists: resident experts first, then the streamed ones part by part.
         let ring = c.stage.len();
         hot.sort_by_key(|&e| c.table[lay + e]);
-        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, per: shape.0, batches: vec![] };
+        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: t * KX, per: shape.0, batches: vec![] };
         let of = |e: usize| &tasks[start[e] as usize..start[e + 1] as usize];
         for &e in &hot { w.add(of(e), self.slot(c.table[lay + e] as usize), None); }
         w.close(None);
@@ -1547,6 +1782,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
             for (j, &e) in part.iter().enumerate() { w.add(of(e), self.slot(c.stage[i % ring][j] as usize), Some(i)); }
             w.close(Some(i));
         }
+        assert_eq!(w.nt + taken, t * KX, "every prompt route must run exactly once");
         let (k, main, copy) = (self.k, self.main, self.copy);
         #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
         main.launch(k.d_copy, (groups(w.ng * 16, 4096), 1), 256, &Cp { dst: self.sc.groups, src: p(self.h_groups) });
@@ -1649,6 +1885,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(40.0) - 
 }
 
 impl crate::run::Engine for Engine {
+    fn slots(&mut self) -> Option<&mut dyn crate::run::Slots> { if self.opt.parallel > 1 { Some(self) } else { None } }
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize) { Engine::prepare(self, ids) }
     fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) { Engine::generate(self, first, max, sp, rules, f) }
     fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>) { Engine::feed(self, ids, n, logits) }
@@ -1660,7 +1897,7 @@ impl crate::run::Engine for Engine {
     fn passing(&mut self, n: usize) { self.passing = n; }
     fn open_eyes(&mut self, file: Option<&std::path::Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String> { Engine::open_eyes(self, file, pictures) }
     fn set_pictures(&mut self, p: Vec<(usize, Arc<Picture>)>) { self.pictures = p; }
-    fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; }
+    fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; self.splits.clear(); }
     fn set_usual(&mut self, usual: std::ops::Range<u32>) { self.usual = usual; }
     fn set_memory(&mut self, tokens: f32) { Engine::set_memory(self, tokens) }
     fn tokens(&self) -> &[u32] { &self.tokens }
@@ -1678,6 +1915,35 @@ impl crate::run::Engine for Engine {
     fn verify_indexer(&mut self) -> Result<String, String> { Engine::verify_indexer(self) }
     fn verify_sampler(&mut self) -> Result<String, String> { Engine::verify_sampler(self) }
     fn verify_experts(&mut self) -> Result<String, String> { Engine::verify_experts(self) }
+    fn expert_profile(&mut self, samples: &[Vec<u32>], n: usize, eos: u32) -> Result<Vec<u8>, String> {
+        let ctx = self.max_ctx().saturating_sub(VT);
+        if samples.is_empty() || samples.iter().any(|ids| ids.is_empty() || ids.len().saturating_add(n) > ctx) {
+            return Err("calibration sample exceeds the context or is empty".into());
+        }
+        // Only this standalone command accumulates counts. Include speculative
+        // target rows, which need real experts even when a guess misses.
+        self.svc.cache.lock().unwrap().0.calibrating = Some(vec![0; MOE * EXPERTS]);
+        let sp = Sampling { temp: 0.0, top_p: 1.0, min_p: 0.0, top_k: 0, seed: 1, penalty: Default::default() };
+        for ids in samples {
+            self.reset();
+            if n == 0 { self.prefill(ids, None); }
+            else {
+                self.prepare(ids);
+                self.generate(*ids.last().unwrap(), n, &sp, None, &mut |id| id != eos);
+            }
+        }
+        let counts = self.svc.cache.lock().unwrap().0.calibrating.take().unwrap();
+        let rows = counts[..EXPERTS].iter().sum::<u64>() / KX as u64;
+        let mut bytes = b"NCEPROF1".to_vec();
+        bytes.extend(rows.to_le_bytes());
+        for layer in counts.chunks_exact(EXPERTS) {
+            if rows == 0 || layer.iter().sum::<u64>() != rows * KX as u64 {
+                return Err("incomplete routing statistics".into());
+            }
+            for n in layer { bytes.extend(n.to_le_bytes()); }
+        }
+        Ok(bytes)
+    }
     fn profile(&mut self) { self.all_hot(); self.profile_decode(); self.profile_prefill(); }
     fn timeline(&mut self) { Engine::timeline(self) }
     fn share_test(&mut self) -> Result<String, String> { Engine::share_test(self) }
@@ -1685,9 +1951,10 @@ impl crate::run::Engine for Engine {
 
 struct Batch { g0: usize, g1: usize, t0: usize, part: Option<usize> }
 /// Work lists for p_expert1/2: groups of up to `per` tokens of one expert, in batches whose activations fit the scratch buffer.
-struct Lists { hg: *mut Group, ht: *mut u32, ng: usize, nt: usize, g0: usize, t0: usize, cap: usize, per: usize, batches: Vec<Batch> }
+struct Lists { hg: *mut Group, ht: *mut u32, ng: usize, nt: usize, g0: usize, t0: usize, cap: usize, limit: usize, per: usize, batches: Vec<Batch> }
 impl Lists {
     fn add(&mut self, mut tasks: &[u32], at: Ptr, part: Option<usize>) {
+        assert!(tasks.len() <= self.limit - self.nt);
         while !tasks.is_empty() {
             let room = self.cap - (self.nt - self.t0);
             if room == 0 { self.close(part); continue; }
@@ -1710,17 +1977,48 @@ impl Lists {
 /// 1-based sequence number of one MoE layer of one decode step; never 0.
 fn seq_of(step: u64, mi: usize) -> u32 { (step * MOE as u64 + mi as u64 + 1) as u32 }
 
-fn read_profile(p: &std::path::Path) -> Option<Vec<f32>> {
-    let b = std::fs::read(p).ok()?;
-    if b.len() != 16 + MOE * EXPERTS * 8 || &b[..8] != b"NCEPROF1" { return None; }
-    let v: Vec<f64> = b[16..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()) as f64).collect();
-    let mut out = vec![0f32; v.len()];
-    for l in 0..MOE {
-        let r = l * EXPERTS..(l + 1) * EXPERTS;
-        let sum: f64 = v[r.clone()].iter().sum::<f64>().max(1.0);
-        for i in r { out[i] = (v[i] / sum * KX as f64) as f32; }
+pub(crate) fn read_profile(path: &std::path::Path) -> Option<Vec<f32>> {
+    if path.metadata().ok()?.len() != (16 + MOE * EXPERTS * 8) as u64 { return None; }
+    decode_profile(&std::fs::read(path).ok()?)
+}
+
+fn decode_profile(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() != 16 + MOE * EXPERTS * 8 || &bytes[..8] != b"NCEPROF1" { return None; }
+    let rows = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+    if rows == 0 { return None; }
+    let expected = rows.checked_mul(KX as u64)?;
+    let mut prior = Vec::with_capacity(MOE * EXPERTS);
+    for layer in bytes[16..].chunks_exact(EXPERTS * 8) {
+        let mut total = 0u64;
+        for value in layer.chunks_exact(8) {
+            let count = u64::from_le_bytes(value.try_into().ok()?);
+            if count > rows { return None; }
+            total = total.checked_add(count)?;
+            prior.push((count as f64 / rows as f64) as f32);
+        }
+        if total != expected { return None; }
     }
-    Some(out)
+    Some(prior)
+}
+
+#[test]
+fn profiles_are_complete_routing_counts() {
+    let mut data = b"NCEPROF1".to_vec();
+    data.extend(7u64.to_le_bytes());
+    for i in 0..MOE * EXPERTS {
+        data.extend(if i % EXPERTS < KX { 7u64 } else { 0u64 }.to_le_bytes());
+    }
+    let prior = decode_profile(&data).unwrap();
+    assert_eq!(prior.len(), MOE * EXPERTS);
+    assert_eq!(prior[0], 1.0);
+    assert_eq!(prior[KX], 0.0);
+    assert!(decode_profile(&data[..data.len()-8]).is_none());
+    data[16] = 6;
+    assert!(decode_profile(&data).is_none());
+    data[24] = 8;
+    assert!(decode_profile(&data).is_none());
+    data[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(decode_profile(&data).is_none());
 }
 
 /// Sampling on the CPU from full logits: for nuclei wider than 2048 tokens and for answers with rules.
@@ -1797,7 +2095,7 @@ mod tests {
     fn lists(r: &Repeats) -> Vec<[u32; 2]> { let mut v = vec![[0; 2]; 100]; let n = r.list(&mut v); v.truncate(n); v.sort(); v }
     #[test] fn draft_experts_give_way_last() {
         let main = MOE * EXPERTS;
-        let mut c = Cache { table: vec![-1; ALL], slots: vec![-2, 0, 1, main as i32, main as i32 + 1], heat: vec![0.0; ALL], prior: vec![0.0; ALL], stage: vec![], staged: vec![], ahead: vec![], lone: 1..2 };
+        let mut c = Cache { prior_weight: PRIOR, calibrating: None, table: vec![-1; ALL], slots: vec![-2, 0, 1, main as i32, main as i32 + 1], heat: vec![0.0; ALL], prior: vec![0.0; ALL], stage: vec![], staged: vec![], ahead: vec![], lone: 1..2 };
         c.heat[1] = 0.9; // busy, but the only one of the model that may go
         c.heat[main] = 0.2;
         assert_eq!(c.idlest().unwrap().0, 2);

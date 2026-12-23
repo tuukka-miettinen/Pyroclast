@@ -1,6 +1,6 @@
 """Pyroclast standard benchmark (protocol pyroclast-bench-v1), after Strata's benchmark protocol.
 
-Beats a running Pyroclast server over loopback HTTP, streaming, one request at a time (the server is serial).
+Beats a running Pyroclast server over loopback HTTP, streaming, one request at a time. See bench_agents.py for concurrent requests.
 Prompt and decode rates come from the server's own timings (prompt_n/prompt_ms, predicted_n/predicted_ms,
 the llama.cpp field names), never from counting stream chunks. TTFT and total time are client wall clock.
 

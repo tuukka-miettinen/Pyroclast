@@ -252,13 +252,12 @@ KERNEL WG(64) void s_adjust(AdjustArgs a) {
     if (e >> 31) v = v > 0 ? v / a.rep : v * a.rep;
     *l = v - as_f32(a.list[i * 2 + 1]);
 }
-KERNEL WG(256) void s_max(SampleArgs a) {                  // 64 groups of 4096: red[g] = {max, argmax}
-    own_row(a);
+DEV void block_max(const f32* logits, f32* red) {
     LDS f32 r[8]; LDS u32 ri[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f; u32 mi = 0;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) { const u32 j = g * 4096 + i * 256 + l; const f32 v = a.logits[j]; if (v > m) { m = v; mi = j; } }
+    for (int i = 0; i < 16; ++i) { const u32 j = g * 4096 + i * 256 + l; const f32 v = logits[j]; if (v > m) { m = v; mi = j; } }
     auto mg = [&](u32 o, u32 oi) { const f32 f = as_f32(o); if (f > m || (f == m && oi < mi)) { m = f; mi = oi; } };
     mg(xmask<1>(as_u32(m)), xmask<1>(mi)); mg(xmask<2>(as_u32(m)), xmask<2>(mi)); mg(xmask<4>(as_u32(m)), xmask<4>(mi));
     mg(xmask<8>(as_u32(m)), xmask<8>(mi)); mg(swap16(as_u32(m)), swap16(mi));
@@ -267,9 +266,12 @@ KERNEL WG(256) void s_max(SampleArgs a) {                  // 64 groups of 4096:
     if (l == 0) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) if (r[i] > m || (r[i] == m && ri[i] < mi)) { m = r[i]; mi = ri[i]; }
-        a.red[g * 4] = m;
-        ((u32*)a.red)[g * 4 + 1] = mi;
+        red[g * 4] = m;
+        ((u32*)red)[g * 4 + 1] = mi;
     }
+}
+KERNEL WG(256) void s_max(SampleArgs a) {
+    block_max(a.logits + (i64)gidy() * VOCAB_ROW, a.red + gidy() * 512);
 }
 DEV u32 rnd(u32 x, u32 y, u32 z) {                         // pcg3d hash
     x = x * 1664525u + 1013904223u; y = y * 1664525u + 1013904223u; z = z * 1664525u + 1013904223u;
@@ -402,7 +404,14 @@ KERNEL WG(32) void d_table(TableArgs a) {
 
 // ================================================================ a draft head's guess: the best token and its probability
 struct GuessArgs { const f32* logits; f32* red; u32* token; u32* host; i32 n; };
+// Both the short MTP head and the full DFlash2 head have a compact
+// stride of n groups of 4096 logits. Each row has its own reduction.
+KERNEL WG(256) void m_max(GuessArgs a) {
+    block_max(a.logits + gidy()*a.n*4096, a.red + gidy()*512);
+}
 KERNEL WG(256) void m_sum(GuessArgs a) {
+    a.logits += gidy()*a.n*4096;
+    a.red += gidy()*512;
     LDS f32 r[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f, z = 0;
@@ -421,6 +430,9 @@ KERNEL WG(256) void m_sum(GuessArgs a) {
 }
 // The best token: to the next draft step, and with its probability to the host.
 KERNEL WG(1) void m_pick(GuessArgs a) {
+    a.red += gidy()*512;
+    a.token += gidy();
+    a.host += gidy()*16;
     f32 m = -3.4e38f, z = 0; u32 tok = 0;
     for (int i = 0; i < a.n; ++i) { z += a.red[i * 4 + 2]; if (a.red[i * 4] > m) { m = a.red[i * 4]; tok = ((const u32*)a.red)[i * 4 + 1]; } }
     *a.token = tok;

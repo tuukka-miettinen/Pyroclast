@@ -185,7 +185,7 @@ check("same text after a switch as without one", (a2["text"], a2["think"]) == (a
 want = f"1{650 * 7919 % 10007}"
 check("the restored chat knows its own document", want in a2["text"] + a2["think"], f"code {want}")
 
-# several at once: they wait for each other
+# several at once, with or without joint inference
 res = {}
 ts = [threading.Thread(target=lambda i=i: res.__setitem__(i, post({"messages": [u(f"Repeat exactly: token-{i}-{i * 37}")], "temperature": 0, "reasoning_effort": "none"})[1]["choices"][0]["message"]["content"])) for i in range(4)]
 [t.start() for t in ts]; [t.join() for t in ts]

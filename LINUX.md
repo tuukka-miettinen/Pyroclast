@@ -87,6 +87,142 @@ a sibling `../rocm` directory before `/opt/rocm`. At runtime, `PYROCLAST_HIP`
 takes precedence over `PYROCLAST_HIP_LIBRARY` for an explicit library path.
 Use `LD_LIBRARY_PATH` for additional shared library directories.
 
+## Concurrent agents on one Radeon
+
+Use one NemoChonk process. Every agent sends its normal chat requests to
+`http://127.0.0.1:8083/v1/chat/completions`. Port 8082, if enabled, reaches
+the same process and queue. A second model process would compete for its memory.
+
+```bash
+tools/run-linux.sh serve --parallel 8 --port 8083,8082 --ctx 262144
+```
+
+Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
+The flag takes precedence. The default is one. Qwen4 and Muse support one.
+[packaging/concurrent.conf](packaging/concurrent.conf) is an example user
+service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
+
+### Scheduling
+
+- A new chat can enter as soon as a slot and memory are available. The
+  engine batches prompt and generation work across requests. Each stream
+  owns its recurrent state, attention history, sampler, grammar and stops.
+- Put common instructions, tools and documents first. Simultaneous text
+  prompts can compute an exact common prefix of at least 512 tokens once.
+  A later arrival can reuse saved state at an exact prefix. Full 4096-token
+  KV pages stay shared until a writer branches. Each continuation has its
+  own writable tail. The host checkpoint pool is shared across slots.
+- A lone prompt can use the configured `--chunk`. During generation the
+  scheduler limits new prompt work and gives active streams decode turns
+  between model layers. A late arrival can interrupt a single or batched
+  prefill if the parking budget covers the partial state. The engine normally keeps
+  it in GPU scratch and spills it to RAM only if another allocation needs
+  that space. Image encoding is synchronous.
+  Image prompts read separately and can join batched generation.
+- Set an optional top-level integer `priority` from -100 to 100. Higher values
+  enter first. Ties follow queue order. For example, use `"priority": 50`
+  for the main agent and omit it for workers (default 0). A higher-priority
+  caller can temporarily move a lower-priority stream to RAM when slots
+  are full. A displaced reader restarts its unfinished chunk from the
+  last committed boundary. Other readers keep their partial results.
+  Image reads and nearly finished answers keep their slots.
+  `--park 0` disables RAM parking.
+- Every target pass has eight rows. Real inputs take precedence. Remaining
+  rows verify speculative proposals, with priority and rotating ties.
+  With eight active answers, each can advance one token in the same pass.
+  The target samples each answer independently and rejects incorrect drafts.
+
+### Memory and diagnostics
+
+`--ctx` is a per-request maximum. The GPU arena grows KV on demand, giving
+back expert slots as needed. Admission reserves a prompt, the next turn
+and enough room for at least one stream to finish. Clients may omit
+`max_tokens`. If memory runs short, some lanes wait at a safe boundary
+until another releases space. Idle prefixes can move to the RAM cache.
+`--kv-budget TOKENS` optionally caps the pool across all slots in multiples
+of 4096, large enough for one full context. By default the engine uses the
+space available after reserving prompt scratch and a minimum expert cache.
+
+- `/props` reports `total_slots`. `/status` reports queued requests.
+- `/stats` reports `running`, `decoding`, `prefill_batches`, `decode_batches`,
+  `interleaved`, `prompt_yields`, `prompt_spills`, `preemptions` and `paused`.
+  Each `prompt_spills` event means that a paused read needed its RAM fallback.
+  `kv_capacity_tokens` and `kv_reserved_tokens` are the physical limit and
+  scheduling reservation. `kv_blocked` counts streams waiting for growth.
+  `kv_bytes` includes idle cached pages. `kv_saved_bytes` counts shared KV
+  storage avoided across active and idle slots.
+- Usage reports the tokens reused for each request. Request timings
+  overlap. Divide the total generated tokens by elapsed wall time to
+  measure aggregate throughput.
+
+When `--parallel` exceeds one, `--prefill-cpu-cost-1k` scales with the
+total number of new tokens in a batch down to 55% of the specified cost.
+For example, a value of 2 gives the CPU a cost of 1.1 for a 256-token
+batch, 1.5 for 768 tokens and 4 for 2048 tokens. The fixed cost remains
+the upper limit. Without the scaling option the fixed cost applies.
+
+### Expert placement and repeatability
+
+An optional profile ranks experts for initial placement. Build one offline
+from a UTF-8 file of example requests, one per line. Stop the server first.
+
+```bash
+tools/run-linux.sh expert-profile --prompts tools/calibration-prompts.txt --n 160 --out agents.eprof
+tools/run-linux.sh serve --parallel 8 --expert-profile agents.eprof
+```
+
+The command creates a new file containing aggregate counts. It refuses to
+overwrite an existing file. Only the standalone command records a profile.
+Use `--text FILE` for a single document or set `PYROCLAST_EXPERT_PROFILE`
+to load a profile at startup. The model's original profile stays in place.
+
+A seed controls the sampling draws. Separate HTTP calls can still diverge
+when batching or expert placement changes the floating-point reductions.
+For an exact comparison from the same checkpoints with fixed placement,
+stop the server and run `same --parallel 8 --at 160,5000 --n 104`.
+This compares each lane with solo generation and exercises transitions
+between solo, batched and suspended execution.
+
+### Optional DFlash2
+
+MTP remains the default. To try the
+[TensorFold NemoChonk DFlash2 checkpoint](https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2),
+use `--dflash2 ../models/NemoChonk-DFlash2` in place of `--draft`. Fetch
+the weights if needed with `python3 tools/download_models.py --dflash2-only`.
+
+The drafter runs all five layers on 16-token BF16 blocks and reuses up to
+64 recent target readouts per slot. Projections run together, with separate
+convolution and attention histories. Confidence limits proposal length.
+`--guess` defaults to 3 and can go up to 7 for DFlash2. The target verifies
+a linear chain of proposed tokens using its full context. Tree selection
+is unused. The offline `same --parallel` test also compares batched drafts
+against full-window independent recomputation when DFlash2 is enabled.
+
+### Reproducing the tests
+
+Run `cargo test --release` and the model checks in [AGENTS.md](AGENTS.md).
+On an idle eight-slot server with `--tail-checkpoint on`, a 16K chunk,
+16 checkpoints and the default parking budget, run the following tests.
+
+```bash
+python3 tools/server_test.py
+for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity
+do
+    python3 "tools/${suite}_test.py" 8083 || exit 1
+done
+```
+
+Use a separate test session with `--parallel 8 --ctx 8192 --kv-budget 36864`
+for `tools/pressure_test.py`. Stop one engine before starting another.
+
+Run `python3 tools/bench.py` for the standard single-client protocol.
+[tools/bench_agents.py](tools/bench_agents.py) measures synchronized
+batches, mixed reads and late arrivals. [tools/bench_load.py](tools/bench_load.py)
+keeps workers busy while a foreground chat joins. Set `--settings` to the
+hardware and service flags and `--out` to a new JSON path under
+`docs/bench-results/`. Use the same `--marker` and case order after each
+fresh start. Change the marker between runs on the same process.
+
 ## Implementation
 
 - The binary targets x86-64-v3 (AVX2, FMA, F16C). Upstream CPU dispatch

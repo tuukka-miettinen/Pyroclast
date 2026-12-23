@@ -64,8 +64,10 @@ pub unsafe fn axpy(a: f32, x: *const f32, y: *mut f32, n: usize) {
 // ---------------------------------------------------------------- thread pool
 type Job = *const (dyn Fn(usize) + Sync);
 struct Shared {
-    next: AtomicU64, // job number << 32 | next task: one word, so a late thread can never take a task of another job
+    next: AtomicU64, // generation in the high word, unclaimed tasks in the low word
     job: std::cell::UnsafeCell<(Job, usize)>,
+    publish: Mutex<()>,
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     done: AtomicUsize,
     hot: AtomicBool, // spin between jobs instead of sleeping
     lock: Mutex<()>,
@@ -119,7 +121,7 @@ impl Pool {
         fn none(_: usize) {}
         let s = Arc::new(Shared {
             next: AtomicU64::new(0), job: std::cell::UnsafeCell::new((&none as &(dyn Fn(usize) + Sync) as Job, 0)),
-            done: AtomicUsize::new(0), hot: AtomicBool::new(false), lock: Mutex::new(()), wake: Condvar::new(),
+            publish: Mutex::new(()), panic: Mutex::new(None), done: AtomicUsize::new(0), hot: AtomicBool::new(false), lock: Mutex::new(()), wake: Condvar::new(),
         });
         for c in 1..threads {
             let s = s.clone();
@@ -137,8 +139,7 @@ impl Pool {
                         }
                     }
                     seen = s.next.load(Acquire) >> 32;
-                    let (job, n) = unsafe { std::ptr::read_volatile(s.job.get()) };
-                    work(&s, seen, job, n);
+                    work(&s, seen);
                 }
             }).unwrap();
         }
@@ -148,35 +149,91 @@ impl Pool {
         self.s.hot.store(on, Relaxed);
         if on { drop(self.s.lock.lock().unwrap()); self.s.wake.notify_all(); }
     }
-    /// Runs f(0..n) across the pool and returns when all are done. One caller at a time.
+    /// Runs f(0..n) across the pool. Cloned handles serialize publication.
+    /// A task cannot recursively submit to this same pool.
     pub fn run(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
         if n == 0 { return; }
+        assert!(n <= u32::MAX as usize);
         let s = &self.s;
+        let publishing = s.publish.lock().unwrap();
         s.done.store(0, Relaxed);
+        // SAFETY: workers claim a task before reading this pointer. No
+        // publisher can replace it until every claim has been completed,
+        // and the caller keeps the borrowed closure alive until then.
         let job: Job = unsafe { std::mem::transmute(f as *const _) };
-        // Close the old job first, so a late thread that reads the new job's size cannot take a task under the old number.
-        s.next.store(s.next.load(Relaxed) | 0xFFFF_FFFF, SeqCst);
-        unsafe { std::ptr::write_volatile(s.job.get(), (job, n)) };
+        unsafe { *s.job.get() = (job, n); }
         let g = ((s.next.load(Relaxed) >> 32) + 1) & 0xFFFF_FFFF;
-        s.next.store(g << 32, Release);
+        s.next.store((g << 32) | n as u64, Release);
         if !s.hot.load(Relaxed) { drop(s.lock.lock().unwrap()); s.wake.notify_all(); }
-        work(s, g, job, n);
+        work(s, g);
         while s.done.load(Acquire) < n { _mm_pause(); }
+        // Unwinding builds must also wait for every borrowed call.
+        if cfg!(panic = "unwind") {
+            let error = s.panic.lock().unwrap().take();
+            drop(publishing);
+            if let Some(e) = error { std::panic::resume_unwind(e); }
+        }
     }
 }
-fn work(s: &Shared, g: u64, job: Job, n: usize) {
+
+fn work(s: &Shared, g: u64) {
+    let mut completed = 0;
+    let mut claimed = None;
     loop {
         let v = s.next.load(Acquire);
-        if v >> 32 != g || (v & 0xFFFF_FFFF) as usize >= n { return; }
-        if s.next.compare_exchange_weak(v, v + 1, AcqRel, Relaxed).is_err() { continue; }
-        unsafe { (*job)((v & 0xFFFF_FFFF) as usize) };
-        s.done.fetch_add(1, Release);
+        let left = v as u32 as usize;
+        if v >> 32 != g || left == 0 { break; }
+        if s.next.compare_exchange_weak(v, v - 1, AcqRel, Relaxed).is_err() { continue; }
+        let &(job, n) = &*claimed.get_or_insert_with(|| unsafe { *s.job.get() });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*job)(n - left) }));
+        if let Err(e) = result { *s.panic.lock().unwrap() = Some(e); }
+        completed += 1;
     }
+    // One release per participating worker avoids a second contended
+    // atomic operation on every small tile.
+    if completed > 0 { s.done.fetch_add(completed, Release); }
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    #[test]
+    fn concurrent_publishers_complete_every_task_once() {
+        let pool = Pool::new(4);
+        pool.hot(true);
+        std::thread::scope(|scope| {
+            for id in 0..3 {
+                let pool = pool.clone();
+                scope.spawn(move || {
+                    for round in 0..1000 {
+                        let n = (id * 17 + round * 23) % 97;
+                        let hits = (0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
+                        pool.run(n, &|i| { hits[i].fetch_add(1, Relaxed); });
+                        assert!(hits.iter().all(|h| h.load(Relaxed) == 1));
+                    }
+                });
+            }
+        });
+        pool.hot(false);
+        pool.run(1, &|i| assert_eq!(i, 0));
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn borrowed_job_is_drained_on_panic() {
+        let pool = Pool::new(4);
+        let count = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.run(100, &|i| {
+                count.fetch_add(1, Relaxed);
+                assert_ne!(i, 3);
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(count.load(Relaxed), 100);
+        pool.run(1, &|i| assert_eq!(i, 0));
+    }
+
     pub fn same(a: &[f32], b: &[f32], what: &str) {
         for (i, (x, y)) in a.iter().zip(b).enumerate() { assert!(x.to_bits() == y.to_bits(), "{what}, {i}: {x:e} with AVX-512, {y:e} with AVX2"); }
     }

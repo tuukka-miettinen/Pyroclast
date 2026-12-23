@@ -23,6 +23,24 @@ pub unsafe fn layer1(e: *const u8, lat: *const f32, r0: usize, r1: usize, inter:
     if wide() { avx512::gemv::<24>(e, s, lat, r0, r1, inter); avx512::act(inter.add(r0), r1 - r0); }
     else { avx2::gemv::<24>(e, s, lat, r0, r1, inter); avx2::act(inter.add(r0), r1 - r0); }
 }
+/// As in layer1, with independent destinations for two or more tokens.
+pub unsafe fn layer1_batch(e: *const u8, x: &[*const f32], r0: usize, r1: usize, mid: &[*mut f32]) {
+    debug_assert_eq!(x.len(), mid.len());
+    if wide() {
+        for (&src, &dst) in x.iter().zip(mid) { layer1(e, src, r0, r1, dst); }
+        return;
+    }
+    for (xs, ys) in x.chunks(4).zip(mid.chunks(4)) {
+        match xs.len() {
+            4 => avx2::gemv_group::<4>(e, xs, r0, r1, ys),
+            3 => avx2::gemv_group::<3>(e, xs, r0, r1, ys),
+            2 => avx2::gemv_group::<2>(e, xs, r0, r1, ys),
+            _ => { layer1(e, xs[0], r0, r1, ys[0]); continue; }
+        }
+        for &dst in ys { avx2::act(dst.add(r0), r1 - r0); }
+    }
+}
+
 pub const ROWS: usize = 128; // rows of W2 in one piece
 pub const PIECES: usize = L / ROWS;
 /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
@@ -72,13 +90,43 @@ pub unsafe fn expert(e: *const u8, lat: &[*const f32], out: &[*mut f32], tmp: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grouped_rows_match_independent_decode() {
+        if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") { return; }
+        let mut x = 119u64;
+        let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let mut data = vec![0u8; W_NIB + W_SCL];
+        for b in &mut data[..W_NIB] { *b = next() as u8; }
+        for b in &mut data[W_NIB..] { *b = if next() % 49 == 0 { 0 } else { (next() % 24 + 108) as u8 }; }
+        let inputs: Vec<Vec<f32>> = (0..8).map(|_| (0..L).map(|_| (next() % 20001) as f32 * 0.001 - 10.0).collect()).collect();
+        let xs: Vec<_> = inputs.iter().map(|x| x.as_ptr()).collect();
+        let w = data.as_ptr();
+        let mut want = vec![vec![-1.0; I]; 8];
+        for (src, dst) in xs.iter().zip(&mut want) {
+            unsafe {
+                avx2::gemv::<24>(w, w.add(W_NIB), *src, 256, 768, dst.as_mut_ptr());
+                avx2::act(dst.as_mut_ptr().add(256), 512);
+            }
+        }
+        for n in 2..=8 {
+            let mut have = vec![vec![-1.0; I]; n];
+            let out: Vec<_> = have.iter_mut().map(|v| v.as_mut_ptr()).collect();
+            for at in [256, 512] {
+                unsafe { layer1_batch(w, &xs[..n], at, at+256, &out); }
+            }
+            for (a,b) in want.iter().zip(&have) {
+                assert!(a.iter().zip(b).all(|(x,y)| x.to_bits() == y.to_bits()), "group of {n}");
+            }
+        }
+    }
+
     #[test] fn second_layer_by_columns() {
         let mut x = 12345u64;
         let mut rnd = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
         let src: Vec<u8> = (0..W_SCL * 17).map(|i| if i % 17 == 0 { 110 + (rnd() % 12) as u8 } else { rnd() as u8 }).collect();
-        #[repr(align(64))] #[derive(Clone)] struct A([u8; 64]);
-        let mut e = vec![A([0; 64]); SLOT / 64];
-        let p = e.as_mut_ptr() as *mut u8;
+        #[repr(C, align(64))] #[derive(Clone)] struct A { _bytes: [u8; 64] }
+        let mut e = vec![A { _bytes: [0; 64] }; SLOT / 64];
+        let p = e.as_mut_ptr().cast::<u8>();
         unsafe { pack2(src.as_ptr(), p.add(W_NIB + W_SCL)) };
         let inter: Vec<f32> = (0..I).map(|_| if rnd() % 6 == 0 { (rnd() % 1000) as f32 / 100.0 } else { 0.0 }).collect();
         let mut out = vec![0f32; L];
@@ -93,9 +141,9 @@ mod tests {
         if !is_x86_feature_detected!("avx512bw") || !is_x86_feature_detected!("avx512dq") || !is_x86_feature_detected!("avx512vl") { return; }
         let mut x = 99u64;
         let mut rnd = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
-        #[repr(align(64))] #[derive(Clone)] struct A([u8; 64]);
-        let mut e = vec![A([0; 64]); SLOT / 64];
-        let p = e.as_mut_ptr() as *mut u8;
+        #[repr(C, align(64))] #[derive(Clone)] struct A { _bytes: [u8; 64] }
+        let mut e = vec![A { _bytes: [0; 64] }; SLOT / 64];
+        let p = e.as_mut_ptr().cast::<u8>();
         for i in 0..SLOT { let q = i % (W_NIB + W_SCL); unsafe { *p.add(i) = if q < W_NIB { rnd() as u8 } else if rnd() % 50 == 0 { (rnd() % 3) as u8 } else { 100 + (rnd() % 30) as u8 }; } }
         let xs: Vec<Vec<f32>> = (0..5).map(|_| (0..L).map(|_| (rnd() % 20001) as f32 / 1000.0 - 10.0).collect()).collect();
         let s = unsafe { p.add(W_NIB) };

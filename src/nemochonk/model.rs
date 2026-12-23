@@ -47,6 +47,7 @@ pub struct Block { pub mixer: Mixer, pub ffn: Ffn, pub aread: ReadOp, pub awrite
 pub struct Draft { pub e_norm: Ptr, pub h_norm: Ptr, pub join: Mat, pub attn_norm: Ptr, pub attn: Attn, pub ffn_norm: Ptr, pub moe: Moe, pub norm: Ptr }
 
 pub struct Model {
+    pub flash: Option<super::engine::Flash>,
     pub draft: Option<Draft>,
     pub blocks: Vec<Block>,
     pub head: Mat,
@@ -256,7 +257,7 @@ impl Model {
         let draft = match draft { None => None, Some(g) => { let (d, n, jobs) = Draft::load(g, threads)?; vram += n; later[1] = jobs; Some(d) } };
         let eps = match g.meta.get("nemochonk.attention.layer_norm_rms_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
         let ctx = g.int("nemochonk.context_length").unwrap_or(1 << 20) as usize;
-        Ok(Model { draft, blocks, head, head_read, embed_dev, store: Store::none(), later, host, eps, ctx, vram })
+        Ok(Model { flash: None, draft, blocks, head, head_read, embed_dev, store: Store::none(), later, host, eps, ctx, vram })
     }
     /// Loads the experts into `places` places in RAM; the ones with an address in `direct` end up there, in VRAM, and only there.
     pub fn load_experts(&mut self, g: &Gguf, draft: Option<&Gguf>, threads: usize, places: usize, direct: Vec<Ptr>) -> Result<(), String> {

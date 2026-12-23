@@ -1,4 +1,5 @@
 """Download the exact upstream model files, pinned to HF commits and checked against LFS SHA-256."""
+import argparse
 import concurrent.futures
 import hashlib
 import json
@@ -17,6 +18,15 @@ repos = {
         ("mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", "NemoChonk-MTP/"),
     ]),
 }
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--dflash2-only", action="store_true", help="Fetch the optional NemoChonk DFlash2 checkpoint and its license")
+flash = parser.parse_args().dflash2_only
+if flash:
+    repos = {
+        "TensorFold/NemoChonk-Nano-95B-A7B-DFlash2": ("58774b4a72a121a0ed1dfdb33de1504649b11a3f", [
+            (name, "NemoChonk-DFlash2/") for name in ("model.safetensors", "config.json", "LICENSE.md")
+        ])
+    }
 jobs = []
 for repo, (revision, wanted) in repos.items():
     with urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true") as r:
@@ -29,8 +39,16 @@ for repo, (revision, wanted) in repos.items():
                 jobs.append((repo, meta["sha"], name, path, f.get("size"), f.get("lfs", {}).get("sha256")))
                 break
 
+if flash and len(jobs) != 3:
+    raise RuntimeError("Incomplete DFlash2 repository metadata")
+
 def download(job):
     repo, revision, name, path, size, digest = job
+    if flash:
+        digest = {
+            "model.safetensors": "7c0a4ac72bc969c3dcef2f78ad68e23997580f71423c361c5f7cb50af8c071e1",
+            "config.json": "2e7da728c699d63ec70df78eb96647f78b66127209450f143bbd6351e3669045",
+        }.get(name, digest)
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(path.suffix + ".partial")
     if not path.exists():
@@ -62,4 +80,4 @@ def download(job):
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     results = list(pool.map(download, jobs))
 root.mkdir(parents=True, exist_ok=True)
-(root / "pyroclast-manifest.json").write_text(json.dumps(results, indent=2) + "\n")
+(root / ("dflash2-manifest.json" if flash else "pyroclast-manifest.json")).write_text(json.dumps(results, indent=2) + "\n")

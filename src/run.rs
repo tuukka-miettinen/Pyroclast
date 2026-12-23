@@ -30,7 +30,7 @@ impl Kv {
 /// `ram`: bytes of RAM the engine may still take, if known.
 /// `cpu_pace`: how much longer than on the PC of the estimates (`COST`) the processor takes to read an expert, and to calculate with it;
 /// None: the engine measures it.
-pub struct Options { pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub dflash: bool, pub verify_drafts: bool, pub parallel: usize, pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
 
 
 /// On the 5700X and 7900 XTX, copying one expert per 40 new tokens overlaps
@@ -50,9 +50,12 @@ fn nemo_prefetch_limits() {
 
 /// With short chunks, CPU computation can overlap transfers of missing experts.
 /// Scale the estimate by the number of new tokens, capped at the fixed cost.
-pub fn prefill_cost(fixed: f64, per_1k: Option<f64>, tokens: usize) -> f64 {
+pub fn prefill_cost(fixed: f64, per_1k: Option<f64>, tokens: usize, parallel: usize) -> f64 {
+    // At small batch sizes the grouped AVX2 path can finish more work
+    // during the same transfers. Preserve the single-slot cost model.
+    let floor = if parallel > 1 { 0.55 } else { 1.0 };
     match per_1k {
-        Some(cost) => fixed.min(cost * (tokens.max(1024) as f64 / 1024.0)),
+        Some(cost) => fixed.min(cost * (tokens as f64 / 1024.0).max(floor)),
         None => fixed,
     }
 }
@@ -60,17 +63,83 @@ pub fn prefill_cost(fixed: f64, per_1k: Option<f64>, tokens: usize) -> f64 {
 #[test]
 fn prefill_cost_limits() {
     for size in [1, 512, 1024, 1536, 4096, 16384] {
-        assert_eq!(prefill_cost(64.0, None, size), 64.0);
+        assert_eq!(prefill_cost(64.0, None, size, 1), 64.0);
     }
     for (size, want) in [(1, 4.0), (512, 4.0), (1024, 4.0), (1536, 6.0),
                          (4096, 16.0), (16384, 64.0), (32768, 64.0)] {
-        assert_eq!(prefill_cost(64.0, Some(4.0), size), want);
+        assert_eq!(prefill_cost(64.0, Some(4.0), size, 1), want);
     }
-    assert_eq!(prefill_cost(1.0, Some(4.0), 512), 1.0);
+    assert_eq!(prefill_cost(1.0, Some(4.0), 512, 1), 1.0);
+    assert_eq!(prefill_cost(64.0, None, 96, 8), 64.0);
+    assert_eq!(prefill_cost(64.0, Some(2.0), 96, 8), 1.1);
+    assert_eq!(prefill_cost(64.0, Some(2.0), 768, 2), 1.5);
+    assert_eq!(prefill_cost(64.0, Some(2.0), 2048, 8), 4.0);
+    assert_eq!(prefill_cost(1.0, Some(2.0), 512, 8), 1.0);
 }
 
-/// One model on one GPU with one conversation at a time. src/engine.rs implements it once per model.
+// One guaranteed target row per lane. Keep GdpPack and Gather in
+// kernels/nemochonk.cpp and the page owner bit mask in sync.
+pub const MAX_SLOTS: usize = 8;
+
+/// A prompt between cache lookup and generation. The trailing token(s) go through decode.
+pub struct Reading {
+    pub pos: usize, pub cached: usize, pub same: usize, pub end: usize,
+    /// Length and checkpoint status of the in-progress chunk, if any.
+    pub held: Option<(usize, bool)>,
+}
+
+pub struct Prefill<'a> {
+    pub slot: usize,
+    pub ids: &'a [u32],
+    pub plan: &'a mut Reading,
+}
+pub struct Lane<'a> {
+    pub slot: usize,
+    pub input: u32,
+    pub remaining: usize,
+    pub priority: i32,
+    pub sp: &'a Sampling,
+    pub rules: Option<&'a mut Rules>,
+    pub emit: Box<dyn FnMut(u32) -> bool + 'a>,
+}
+
+/// Generation that can make progress between layers of a prompt.
+/// Each call accounts for the tokens emitted before the scheduler resumes.
+pub struct Turns<'a> {
+    pub lanes: Vec<Lane<'a>>,
+    pub stats: [Stats; MAX_SLOTS],
+    pub arrivals: Option<(&'a std::sync::atomic::AtomicUsize, usize)>,
+    pub interrupted: bool,
+    pub batches: u64,
+    pub passes: u64,
+    pub priority: i32,
+}
+/// A single owner schedules these operations at synchronized chunk or decode boundaries.
+pub trait Slots {
+    /// One low-priority stream may wait in the existing RAM parking budget.
+    fn suspend(&mut self, slot: usize) -> bool;
+    fn resume(&mut self, slot: usize);
+    fn abandon(&mut self);
+    fn kv_usage(&self) -> (usize,usize);
+    fn prompt_spills(&self) -> u64;
+    fn capacity(&self) -> (usize, usize);
+    fn interleaved_limit(&self) -> usize;
+    fn reclaim(&mut self, free: &[usize], selected: usize, spare: usize);
+    fn select(&mut self, slot: usize);
+    fn preferred(&self, ids: &[u32], free: &[usize]) -> usize;
+    fn begin(&mut self, ids: &[u32]) -> Reading;
+    /// Advance a set of prompts, sharing prefix or expert work where possible.
+    fn read(&mut self, prompts: &mut [Prefill], turns: &mut Turns);
+    /// Advance one stream until its limit or another request arrives.
+    fn stream(&mut self, lane: Lane, active: &std::sync::atomic::AtomicUsize) -> bool;
+    fn decode(&mut self, lanes: &mut [Lane]) -> [Stats; MAX_SLOTS];
+    fn end_batch(&mut self);
+    fn settle(&mut self);
+}
+
+/// One model on one GPU. src/engine.rs implements it once per model.
 pub trait Engine: Send {
+    fn slots(&mut self) -> Option<&mut dyn Slots> { None }
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize);
     fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool);
     fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>);
@@ -106,6 +175,8 @@ pub trait Engine: Send {
     fn verify_sampler(&mut self) -> Result<String, String>;
     fn verify_experts(&mut self) -> Result<String, String>;
     fn profile(&mut self);
+    /// Count routing choices during a dedicated offline calibration run.
+    fn expert_profile(&mut self, _samples: &[Vec<u32>], _n: usize, _eos: u32) -> Result<Vec<u8>, String> { Err("this model has no routed experts".into()) }
     fn timeline(&mut self);
     fn share_test(&mut self) -> Result<String, String> { Err("this model keeps no experts in RAM".into()) }
 }

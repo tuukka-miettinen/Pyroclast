@@ -76,6 +76,41 @@ pub unsafe fn gemv<const KB: usize>(w: *const u8, s: *const u8, x: *const f32, r
     }
 }
 
+/// Decode several tokens routed to the same expert. Decode each block
+/// once, then apply it to every input. Unlike the prefill GEMM, these
+/// products follow the exact pairwise accumulation order of gemv.
+#[target_feature(enable = "avx2,fma")]
+pub unsafe fn gemv_group<const T: usize>(w: *const u8, x: &[*const f32], r0: usize, r1: usize, y: &[*mut f32]) {
+    const KB: usize = L / 32;
+    debug_assert!(x.len() == T && y.len() == T);
+    let s = w.add(W_NIB);
+    let mut sc = [0f32; KB];
+    for r in r0..r1 {
+        let p = w.add(r * KB * 16);
+        scales(s.add(r * KB), KB, sc.as_mut_ptr());
+        let mut a = [[[_mm256_setzero_ps(); 2]; 4]; T];
+        // Consume one accumulator pair per token at a time. Four pairs
+        // per token simultaneously would not fit in the AVX2 registers.
+        for j in 0..4 {
+            for b in (j..KB).step_by(4) {
+                let q = codes(p.add(b * 16));
+                let (v0, v1, v2, v3) = (eight::<0>(q), eight::<1>(q), eight::<2>(q), eight::<3>(q));
+                let f = _mm256_broadcast_ss(sc.get_unchecked(b));
+                for t in 0..T {
+                    let xp = x.get_unchecked(t).add(b * 32);
+                    let d = _mm256_fmadd_ps(v2, _mm256_loadu_ps(xp.add(16)), _mm256_mul_ps(v0, _mm256_loadu_ps(xp)));
+                    let e = _mm256_fmadd_ps(v3, _mm256_loadu_ps(xp.add(24)), _mm256_mul_ps(v1, _mm256_loadu_ps(xp.add(8))));
+                    a[t][j] = [_mm256_fmadd_ps(d, f, a[t][j][0]), _mm256_fmadd_ps(e, f, a[t][j][1])];
+                }
+            }
+        }
+        for t in 0..T {
+            let v = a[t];
+            *y.get_unchecked(t).add(r) = sum16(add2(add2(v[0], v[1]), add2(v[2], v[3])));
+        }
+    }
+}
+
 /// For every pattern of eight: which of them are set, one after the other.
 static PICK: [[u8; 8]; 256] = {
     let mut t = [[0u8; 8]; 256];
@@ -92,15 +127,19 @@ static PICK: [[u8; 8]; 256] = {
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let w = e.add(W_NIB + W_SCL + q * I * 64);
     let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
-    let mut list = [0i32; I + 16];
+    // Every appended index is written before the prefix is read.
+    // Avoid zeroing 16 KiB for each piece of the same sparse vector.
+    let mut tmp = std::mem::MaybeUninit::<[i32; I + 8]>::uninit();
+    let list = tmp.as_mut_ptr().cast::<i32>();
     let mut n = 0;
     for i in (0..I).step_by(8) {
         let k = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NEQ_UQ>(_mm256_loadu_ps(inter.add(i)), _mm256_setzero_ps())) as usize;
         let at = _mm256_cvtepu8_epi32(_mm_loadl_epi64(PICK[k].as_ptr() as _));
-        _mm256_storeu_si256(list.as_mut_ptr().add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
+        _mm256_storeu_si256(list.add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
         n += k.count_ones() as usize;
     }
-    const AHEAD: usize = 40; // columns
+    let list = std::slice::from_raw_parts(list, n);
+    const AHEAD: usize = 24; // columns
     for &c in &list[..n.min(AHEAD)] { _mm_prefetch::<_MM_HINT_T0>(w.add(c as usize * 64) as _); }
     // the bytes of eight rows' scales as pack2 leaves them -> rows 16 j .. + 16, then rows 16 j + 64 .. + 16
     let sort = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));

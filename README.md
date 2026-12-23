@@ -212,7 +212,7 @@ $body = @{ messages = @(@{ role = "user"; content = "Hello! Who are you?" }) } |
   [the numbers](docs/QUALITY.md). It guesses ahead, but keeps only what the model would have written anyway.
 - **Long chats continue at once.** Only what is new gets read, and several chats stay ready in RAM.
 - **Private.** Only programs on your own PC can connect, unless you [open it to your network](docs/USAGE.md#start-options).
-- **One at a time.** One model, one graphics card and one answer; further requests wait their turn.
+- **Concurrent agents.** NemoChonk can serve up to eight independent chats on one graphics card and one port with [`--parallel 8`](LINUX.md#concurrent-agents-on-one-radeon).
 - **Not offered:** video, sound, embeddings, links to pictures, passwords.
 
 ## Documentation

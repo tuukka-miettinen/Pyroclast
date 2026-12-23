@@ -32,7 +32,8 @@ use std::time::Instant;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimmer 1.5 30B on this PC, with one Radeon (RDNA 2, 3 or 4)
 
-  pyroclast serve [--port 8083,8082] [--park 8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+  pyroclast serve [--port 8083,8082] [--park 8] [--parallel 1..8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
+                  [--kv-budget TOKENS]                               total KV pool limit for all slots (multiples of 4096)
                   [--tailscale on|off]                               discover this machine's Tailscale Serve name (default off)
                   [--hosts NAME,NAME]                                names under which a proxy on this PC is reached
                   [--allow-host HOST]                                explicit HTTPS proxy name, overriding Tailscale discovery
@@ -41,15 +42,18 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimm
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
-  pyroclast same [--at 900,5000] [--n 200]                           does guessing ahead leave the text unchanged?
+  pyroclast same [--at 900,5000] [--n 200] [--parallel 1..8]                           does guessing ahead leave the text unchanged?
   pyroclast tune --set bar|memory|swaps|guess --to 0.2,0.3           writing speed in chats for several settings
   pyroclast profile                                                  time of every decode kernel
+  pyroclast expert-profile --prompts FILE --out NEW_FILE [--n 160]   count expert usage on one chat per line
+  pyroclast expert-profile --text FILE --out NEW_FILE                count expert usage on a calibration document
   pyroclast tokens TEXT | --file FILE                                token ids
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|qwen4-4bit|qwen4-3bit|muse|muse-int4|DIR  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head or draft model)
+Common: --model nemochonk|qwen4|qwen4-4bit|qwen4-3bit|muse|muse-int4|DIR  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head or draft model)  --dflash2 DIR (NemoChonk BF16 block drafter)
+        --expert-profile FILE (start with a custom NemoChonk expert placement)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
         --threads N (default: the processor's cores, at most 16)  --simd avx2|avx512 (default: the best the processor has)
@@ -179,6 +183,31 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let cpu_pace = ["prefill-cpu-cost", "prefill-cpu-cost-1k"].iter().any(|k| a.str(k).is_some()).then_some((1.0, 1.0));
     let mut g = gguf::Gguf::open(&model_dir(a)?)?;
     let tk = tok::Tokenizer::load(&g)?;
+    let env = std::env::var("PYROCLAST_EXPERT_PROFILE").ok();
+    let calibration = a.str("expert-profile").or(env.as_deref()).map(PathBuf::from);
+    if let Some(path) = &calibration {
+        if tk.family != tok::Family::Tekken { return Err("--expert-profile requires NemoChonk".into()); }
+        if nemochonk::engine::read_profile(path).is_none() {
+            return Err(format!("invalid or unreadable NemoChonk profile {}", path.display()));
+        }
+        eprintln!("  expert profile {}", path.display());
+    }
+    let flash = a.str("dflash2");
+    if flash.is_some() && (tk.family != tok::Family::Tekken || a.str("draft").is_some()) {
+        return Err("--dflash2 DIR is for NemoChonk and cannot be combined with --draft".into());
+    }
+    let parallel = if a.pos.first().is_some_and(|s| s == "serve" || (s == "same" && a.str("parallel").is_some())) {
+        let env = std::env::var("PYROCLAST_PARALLEL").ok();
+        match a.str("parallel").or(env.as_deref()) {
+            None | Some("1") => 1,
+            Some(n) => {
+                let n = n.parse::<usize>().ok().filter(|n| (1..=run::MAX_SLOTS).contains(n))
+                    .ok_or_else(|| format!("--parallel expects 1 to {}", run::MAX_SLOTS))?;
+                if n > 1 && tk.family != tok::Family::Tekken { return Err("--parallel > 1 requires NemoChonk".into()); }
+                n
+            }
+        }
+    } else { 1 };
     let tail_checkpoint = match a.str("tail-checkpoint") {
         None | Some("off") => false,
         Some("on") if tk.family == tok::Family::Tekken => true,
@@ -226,9 +255,15 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         let rows = table_on_disk(a, &g, dg.is_some() || own, ((card - reserve).max(0.0) * (1u64 << 30) as f64) as usize)?;
         let m = qwen4::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16, rows)?; let v = m.vram; let dg = if own { Some(gguf::Gguf::open(&model_dir(a)?)?) } else { dg }; (Loaded::Q(m), v, dg) } else {
         // the draft head lies next to the model: models\NemoChonk-MTP
-        let dir = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
+        let dir = match a.str("draft") { _ if flash.is_some() => None, Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
         let dg = dir.map(|d| gguf::Gguf::open_draft(&d)).transpose()?;
-        let m = nemochonk::model::Model::load(&g, dg.as_ref(), 16)?;
+        let mut m = nemochonk::model::Model::load(&g, dg.as_ref(), 16)?;
+        if let Some(dir) = flash {
+            let f = nemochonk::engine::Flash::load(std::path::Path::new(dir), parallel)?;
+            eprintln!("  DFlash2: linear BF16 proposals, 64 recent target positions");
+            m.vram += f.bytes;
+            m.flash = Some(f);
+        }
         let v = m.vram;
         (Loaded::N(m), v, dg)
     };
@@ -253,9 +288,9 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     // 5% shorter in the first chats. NemoChonk and 4-bit Qwen4 gained nothing from 32.
     let busy = match &m { Loaded::Q(m) if !m.four => 32, _ => 16 };
     // Text that repeats is copied 7 tokens at a time; Muse has no experts to fetch, so 15 cost it hardly more: 543 instead of 306 tok/s.
-    let opt = Options { ram, cpu_pace, tail_checkpoint, prefill_ahead, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
+    let opt = Options { dflash: flash.is_some(), verify_drafts: false, parallel, ram, cpu_pace, tail_checkpoint, prefill_ahead, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
-        swaps: a.num("swaps", busy)?, belt: a.str("belt").map(|_| a.num("belt", 1)).transpose()?, guess: a.num("guess", 3)?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
+        swaps: a.num("swaps", busy)?, belt: a.str("belt").map(|_| a.num("belt", 1)).transpose()?, guess: a.num("guess", 3)?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(calibration.unwrap_or_else(|| g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" }))),
     };
     let chunk = opt.chunk;
     let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt, &|m, n, d| m.load_experts(&g, dg.as_ref(), 16, n, d))?), Loaded::M(m, d) => Box::new(muse::engine::Engine::new(m, d, opt)?) };
@@ -465,6 +500,39 @@ fn both_paths(e: &mut dyn Engine, ids: &[u32], from: usize) -> String {
     let r: Vec<(f64, bool)> = x.iter().zip(&y).map(|(a, b)| kl(a, b)).collect();
     format!("position {from:6}: mean KL {:.6}, worst {:.6}, same best token {}/{n}\n  identical to the last bit, by tokens per pass: {}\n  indexer: {ix}", r.iter().map(|x| x.0).sum::<f64>() / n as f64, r.iter().map(|x| x.0).fold(0.0, f64::max), r.iter().filter(|x| x.1).count(), sizes.join(", "))
 }
+/// Build an optional cold-start routing profile without storing prompts or model responses.
+fn expert_profile(a: &Args) -> Result<(), String> {
+    use std::io::Write;
+    let (input, n) = match (a.str("text"), a.str("prompts")) {
+        (Some(t), None) => (t, 0),
+        (None, Some(p)) => (p, a.num("n", 160usize)?.max(1)),
+        _ => return Err("expert-profile needs either --text FILE or --prompts FILE".into()),
+    };
+    let out = a.str("out").ok_or("expert-profile needs --out NEW_FILE")?;
+    if std::path::Path::new(out).exists() { return Err(format!("{out} already exists")); }
+    let text = std::fs::read_to_string(input).map_err(|e| format!("{input}: {e}"))?;
+    if text.trim().is_empty() { return Err("empty calibration file".into()); }
+    if family_guess(a) != tok::Family::Tekken { return Err("expert-profile requires NemoChonk".into()); }
+    let (mut e, tk) = load(a)?;
+    let mut samples = vec![];
+    if n == 0 {
+        let mut ids = vec![tk.first()];
+        ids.extend(tk.encode(&text));
+        samples.push(ids);
+    } else {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let effort = a.str("effort").unwrap_or("none");
+            let body = format!(r#"{{"reasoning_effort":{},"messages":[{{"role":"user","content":{}}}]}}"#, json::q(effort), json::q(line));
+            samples.push(prompt::build(&json::J::parse(&body)?, &tk, &prompt::Memory::default(), None)?.ids);
+        }
+    }
+    let bytes = e.expert_profile(&samples, n, tk.c.eos)?;
+    let rows = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    std::fs::File::create_new(out).and_then(|mut f| f.write_all(&bytes)).map_err(|e| format!("{out}: {e}"))?;
+    println!("Expert counts for {rows} target rows written to {out}");
+    Ok(())
+}
+
 fn check(a: &Args) -> Result<(), String> {
     let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
     let at = a.str("at").unwrap_or("1,60,1500,2040,2200,3000,5000");
@@ -484,6 +552,105 @@ fn check(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Compare the same per-lane checkpoints under solo and packed scheduling.
+/// Keep expert placement fixed. Unrelated requests can otherwise move an
+/// expert between CPU and GPU and change floating point reductions.
+fn same_slots(e: &mut dyn Engine, a: &Args, words: Option<&std::sync::Arc<grammar::Words>>,
+              ids: &[u32], start: u32, at: usize, n: usize) -> Result<(), String> {
+    let width = e.opt().parallel;
+    let (pages, size) = e.slots().unwrap().capacity();
+    let required = at.saturating_add(n).saturating_add(e.widest());
+    if n < 2 || at < width || at > ids.len()/2 || required > e.max_ctx() || required.div_ceil(size) > pages / width {
+        return Err("same --parallel requires at least two output tokens and enough input and context for every slot".into());
+    }
+    let guessing = e.opt().guess;
+    e.opt().verify_drafts = true;
+    e.opt().swaps = 0;
+    let mut inputs = vec![];
+    let mut params = vec![];
+    for slot in 0..width {
+        let mut p = vec![start];
+        p.extend_from_slice(&ids[at - slot..2*at - slot]);
+        e.slots().unwrap().select(slot);
+        e.reset();
+        e.prepare(&p);
+        inputs.push(p);
+        params.push(Sampling {
+            temp: [0.0, 0.7, 1.0][slot%3], top_p: if slot%3 == 2 { 1.0 } else { 0.95 },
+            seed: if slot == 1 { 72 } else { 7+slot as u64 }, ..a.sampling()?
+        });
+    }
+    e.slots().unwrap().settle();
+    let rules = || words.map(|w| grammar::Rules::new(None, w.clone(), false, false)).transpose();
+    let mut control = Vec::with_capacity(width);
+    let mut packed = Vec::with_capacity(width);
+    for (slot, (p, sp)) in inputs.iter().zip(&params).enumerate() {
+        e.slots().unwrap().select(slot);
+        let mut single = vec![];
+        let limit = n - slot*(n/2)/width;
+        e.opt().guess = 0;
+        e.generate(p[at], limit, sp, rules()?.as_mut(), &mut |t| { single.push(t); true });
+        if single.len() != limit || e.prepare(p).0 != at {
+            return Err(format!("slot {slot}: missing prompt checkpoint or truncated solo run"));
+        }
+        control.push(single);
+        packed.push((rules()?, vec![], limit));
+    }
+    e.opt().guess = guessing;
+    let pause = e.opt().park > 0;
+    let mut round = 0;
+    let mut suspended = false;
+    let mut resumed = false;
+    let mut passes = 0;
+    let mut right = 0;
+    let slots = e.slots().unwrap();
+    loop {
+        if pause && round == 2 && packed[1].1.len() < packed[1].2 {
+            suspended = slots.suspend(1);
+            if !suspended { return Err("same --parallel needs enough --park for one interruption, or --park 0".into()); }
+        } else if suspended {
+            slots.resume(1);
+            suspended = false;
+            resumed = true;
+        }
+        let mut lanes = vec![];
+        for (slot, (rule, out, limit)) in packed.iter_mut().enumerate() {
+            if (suspended && slot == 1) || out.len() == *limit { continue; }
+            lanes.push(run::Lane {
+                slot, input: out.last().copied().unwrap_or(inputs[slot][at]),
+                remaining: *limit - out.len(), priority: slot as i32, sp: &params[slot], rules: rule.as_mut(),
+                emit: Box::new(move |t| { out.push(t); true }),
+            });
+        }
+        if lanes.is_empty() {
+            if !suspended { break; }
+        } else {
+            if round == 0 || (lanes.len() == 1 && !suspended) {
+                // Exercise the HTTP scheduler's solo -> batch -> solo
+                // transitions at a verified pass boundary.
+                let lane = lanes.remove(0);
+                slots.end_batch();
+                slots.select(lane.slot);
+                let active = std::sync::atomic::AtomicUsize::new(if round == 0 { 2 } else { 1 });
+                slots.stream(lane, &active);
+            } else {
+                for s in slots.decode(&mut lanes) { passes += s.passes; right += s.right; }
+            }
+        }
+        round += 1;
+    }
+    slots.end_batch();
+    let mut equal = true;
+    for (slot, ((_, out, limit), want)) in packed.iter().zip(control).enumerate() {
+        let same = out.iter().zip(&want).take_while(|(a,b)| a == b).count();
+        println!("prompt {at}, slot {slot}, temperature {}: {same}/{limit} identical", params[slot].temp);
+        equal &= *out == want;
+    }
+    println!("packed scheduling: {round} rounds, {passes} packed lane passes, {right} packed guesses accepted, resumed {resumed}");
+    if !equal { return Err("packed output differs from solo generation".into()); }
+    experts_whole(e)
+}
+
 /// Does guessing change the text? Writes the same continuation again and again from one saved state: without guesses, without
 /// guesses once more (the control), and with guesses.
 fn same(a: &Args) -> Result<(), String> {
@@ -495,6 +662,10 @@ fn same(a: &Args) -> Result<(), String> {
     let words = a.str("json").map(|_| std::sync::Arc::new(grammar::Words::new(std::sync::Arc::new(tk))));
     for f in at.split(',') {
         let from: usize = f.trim().parse().map_err(|_| format!("--at: '{f}' is not a position"))?;
+        if e.opt().parallel > 1 {
+            same_slots(&mut *e, a, words.as_ref(), &ids, start, from, n)?;
+            continue;
+        }
         let mut p = vec![start];
         p.extend(&ids[from..2 * from]);
         e.reset();
@@ -628,11 +799,19 @@ fn serve(a: &Args) -> Result<(), String> {
     // Without the engine nothing can be answered: if one of its threads fails, the whole program ends and says why.
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { old(i); if !std::thread::current().name().is_some_and(|n| n.starts_with("http")) { std::process::exit(3); } }));
-    let (e, tk) = load(a)?;
+    let (mut e, tk) = load(a)?;
     let address = std::net::SocketAddr::new(bind.parse().unwrap(), ports[0]);
     println!("listening on http://{address}/v1");
     let eyes = eyes_file(a).filter(|f| match picture::usable(f, picture::Kind::for_model(tk.family)) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
-    s.run(e, tk, eyes);
+    let kv_budget = a.str("kv-budget").map(|_| a.num::<usize>("kv-budget", 0)).transpose()?;
+    if let Some(tokens) = kv_budget {
+        if e.opt().parallel == 1 { return Err("--kv-budget requires --parallel 2 or more".into()); }
+        let (_, page) = e.slots().unwrap().capacity();
+        if tokens < e.max_ctx().next_multiple_of(page) || tokens % page != 0 {
+            return Err(format!("--kv-budget must cover --ctx and be a multiple of {page} tokens"));
+        }
+    }
+    s.run(e, tk, eyes, kv_budget);
     Ok(())
 }
 
@@ -657,6 +836,7 @@ fn main() {
         Some("check") => check(&a),
         Some("same") => same(&a),
         Some("tune") => tune(&a),
+        Some("expert-profile") => expert_profile(&a),
         Some("profile") => load(&a).map(|(mut e, _)| e.profile()),
         Some("replay") => { hip::init(gpu_wanted(&a)?)?; muse::replay::run(a.pos.get(1).ok_or("replay needs a file")?, a.str("out")) }
         Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); qwen4::engine::attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1, a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?) }
