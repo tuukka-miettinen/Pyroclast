@@ -937,19 +937,22 @@ struct AttnArgs {
 DEV int keys_of(const AttnArgs& a, int t) { const int n = a.pos + t + 1; return n < TOPN ? n : TOPN; }
 
 // Splits the fused projection: scaled queries out, K / V / layer-normed indexer key into the cache.
-template <class F, bool tiles = false> DEV void attn_prep(const AttnArgs& a) {
-    LDS f32 sums[8][2];
-    const int t = gid(), l = tid();
-    const u32 pos = a.pos + t;
-    const F* x = (const F*)a.x + (i64)t * ADIM;
+template <bool tiles, class F> DEV void prepare_queries(f32* q, const F* x, int t, int l) {
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const i64 off = (i64)t * AH * AD + l + i * 256;
         // The matrix path needs the original projection. Keep its exact bits
         // and scale each result once instead of scaling and undoing it.
-        if constexpr (tiles) ((f16*)a.q)[off] = x[AQ + l + i * 256];
-        else a.q[off] = (f32)x[AQ + l + i * 256] * (1.0f / 16.0f);
+        if constexpr (tiles) ((f16*)q)[off] = x[AQ + l + i * 256];
+        else q[off] = (f32)x[AQ + l + i * 256] * (1.0f / 16.0f);
     }
+}
+template <class F, bool tiles = false> DEV void attn_prep(const AttnArgs& a) {
+    LDS f32 sums[8][2];
+    const int t = gid(), l = tid();
+    const u32 pos = a.pos + t;
+    const F* x = (const F*)a.x + (i64)t * ADIM;
+    prepare_queries<tiles>(a.q, x, t, l);
     kv_k(a.kv, a.layer, pos)[l] = (f16)x[AK + l];
     kv_v(a.kv, a.layer, pos)[l] = (f16)x[AV + l];
     if (l < IH) a.iw[t * IH + l] = (f32)x[AIW + l] * 0.044194173824159216f; // 1/sqrt(4 * 128)
@@ -1140,8 +1143,8 @@ KERNEL WG(32) void p_idx_tiles(AttnArgs a) {
     }
 }
 // a_dot: 16 heads times 16 keys at a time.
-KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
-    const int t = gidy(), n = tid(), r = n & 15, all = keys_of(a, t), i0 = gid() * a.chunk, i1 = i0 + a.chunk < all ? i0 + a.chunk : all;
+template <class Args, class Key> DEV void dot_tiles(const Args& a, int all, Key key) {
+    const int t = gidy(), n = tid(), r = n & 15, i0 = gid() * a.chunk, i1 = i0 + a.chunk < all ? i0 + a.chunk : all;
     if (i0 >= all) return;
     const f16* qp = (const f16*)a.q + ((i64)t * AH + r) * AD + fa_col(n, 0);
     // Keeping half the tiles across iterations fits the gfx1100 register
@@ -1153,7 +1156,7 @@ KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
 #pragma unroll 1
     for (int i = i0; i < i1; i += 16) {
         const int at = i + r < all ? i + r : i;
-        const f16* k = kv_k(a.kv, a.layer, a.list ? (u32)a.list[(i64)t * TOPN + at] : (u32)at) + fa_col(n, 0);
+        const f16* k = key(a.list ? (u32)a.list[(i64)t * TOPN + at] : (u32)at) + fa_col(n, 0);
         const f32x8 zero = {0, 0, 0, 0, 0, 0, 0, 0};
         f32x8 d = zero, d2 = zero;
 #pragma unroll
@@ -1172,6 +1175,9 @@ KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
 #pragma unroll
         for (int e = 0; e < 8; ++e) out[fa_row(n, e) * TOPN + i + r] = (d[e] + d2[e]) * (1.0f / 16.0f);
     }
+}
+KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
+    dot_tiles(a, keys_of(a, gidy()), [&](u32 pos) { return kv_k(a.kv, a.layer, pos); });
 }
 // Softmax of one head's row, in place.
 DEV void a_soft_row(const AttnArgs& a) {
@@ -1333,6 +1339,237 @@ KERNEL WG(256) void p_attn_exact(AttnArgs a) {
     for (int i = 0; i < 256; ++i) s += red[i];
     double o = 0;
     for (int i = 0; i < n; ++i) o += w[i] * (double)(f32)kv_v(a.kv, a.layer, list ? (u32)list[i] : (u32)i)[l];
+    ((f16*)a.y)[((i64)t * AH + h) * AD + l] = (f16)(o / s);
+}
+
+// ================================================================ streamed DSA attention
+// Separate streamed argument layout and kernels: existing kernels above stay untouched. The indexer keys stay in a VRAM stack;
+// K and V of each 4096-position block live in the resident window ring or the page-locked host spill.
+#define KV_IDX_LAYER (KV_POS * ID * 2u)
+#define KV_IDX_BLOCK (8ull * KV_IDX_LAYER)
+#define KV_KV_LAYER (KV_POS * 2u * AD * 2u)
+#define KV_KV_BLOCK (8ull * KV_KV_LAYER)
+struct AttnArgsS {
+    const void* x;
+    u8* kv; f32* q; f32* iw; const f32* nw; const f32* nb; void* y;
+    f32* score; i32* list; f32* dots; f32* part;
+    i32 layer, pos, T, chunk, stride; f32 eps;
+    u8* win_base; u8* spill; u32 win_mask; u32 first; u8* stage;
+};
+struct PrepBesideArgsS { AttnArgsS a; FfnArgs f; };
+DEV u8* skv_spot(const AttnArgsS& a, int layer, u32 blk) {
+    if (blk >= a.first) return a.win_base + (u64)(blk & a.win_mask) * KV_KV_BLOCK + (u64)layer * KV_KV_LAYER;
+    if (a.stage) return a.stage + (u64)blk * KV_KV_LAYER;
+    return a.spill + (u64)blk * KV_KV_BLOCK + (u64)layer * KV_KV_LAYER;
+}
+DEV f16* skv_k(const AttnArgsS& a, int layer, u32 pos) { return (f16*)skv_spot(a, layer, pos / KV_POS) + (pos % KV_POS) * AD; }
+DEV f16* skv_v(const AttnArgsS& a, int layer, u32 pos) { return (f16*)skv_spot(a, layer, pos / KV_POS) + KV_POS * AD + (pos % KV_POS) * AD; }
+DEV f16* skv_i(const AttnArgsS& a, int layer, u32 pos) {
+    u8* base = a.win_base - (u64)(pos / KV_POS + 1) * KV_IDX_BLOCK + (u64)layer * KV_IDX_LAYER;
+    return (f16*)base + (pos % KV_POS) * ID;
+}
+DEV int keys_of_s(const AttnArgsS& a, int t) { const int n = a.pos + t + 1; return n < TOPN ? n : TOPN; }
+
+template <class F, bool tiles = false> DEV void attn_prep_s(const AttnArgsS& a) {
+    LDS f32 sums[8][2];
+    const int t = gid(), l = tid();
+    const u32 pos = a.pos + t;
+    const F* x = (const F*)a.x + (i64)t * ADIM;
+    prepare_queries<tiles>(a.q, x, t, l);
+    skv_k(a, a.layer, pos)[l] = (f16)x[AK + l];
+    skv_v(a, a.layer, pos)[l] = (f16)x[AV + l];
+    if (l < IH) a.iw[t * IH + l] = (f32)x[AIW + l] * 0.044194173824159216f;
+    const f32 v = l < ID ? (f32)x[AIK + l] : 0.0f;
+    const f32 s = lane_sum<32>(v), q = lane_sum<32>(v * v);
+    if ((l & 31) == 0) { sums[l >> 5][0] = s; sums[l >> 5][1] = q; }
+    barrier();
+    if (l >= ID) return;
+    const f32 mean = (sums[0][0] + sums[1][0] + sums[2][0] + sums[3][0]) / ID;
+    const f32 var = (sums[0][1] + sums[1][1] + sums[2][1] + sums[3][1]) / ID - mean * mean;
+    skv_i(a, a.layer, pos)[l] = (f16)((v - mean) * rsqrt((var > 0 ? var : 0) + a.eps) * a.nw[l] + a.nb[l]);
+}
+KERNEL WG(256) void d_attn_prep_s(AttnArgsS a) { attn_prep_s<f32>(a); }
+KERNEL WG(256) void p_attn_prep_s(AttnArgsS a) { attn_prep_s<f16>(a); }
+KERNEL WG(256) void p_prep_tiles_s(AttnArgsS a) { attn_prep_s<f16, true>(a); }
+#define BESIDE_S(T) KERNEL WG(256) void d_prep_beside_s_t##T(PrepBesideArgsS a) { if (gid() < T) attn_prep_s<f32>(a.a); else beside<T>(a.f, T); }
+PER_T(BESIDE_S)
+
+template <class F> DEV void idx_score_s(const AttnArgsS& a) {
+    const int t = gidy(), lane = tid(), sub = lane & 7, n = a.pos + t + 1;
+    const int j0 = gid() * 128;
+    if (j0 >= n) return;
+    const F* qp = (const F*)a.x + (i64)t * IH * ID;
+    f32 q[IH][16], w[IH];
+#pragma unroll
+    for (int h = 0; h < IH; ++h) {
+        w[h] = a.iw[t * IH + h];
+#pragma unroll
+        for (int i = 0; i < 16; ++i) q[h][i] = (f32)qp[h * ID + sub * 16 + i];
+    }
+    const f16* base = skv_i(a, a.layer, j0);
+#pragma unroll 4
+    for (int r = 0; r < 32; ++r) {
+        const int j = r * 4 + (lane >> 3);
+        const f16x8* kp = (const f16x8*)(base + j * ID + sub * 16);
+        const f16x8 k0 = kp[0], k1 = kp[1];
+        f32 tot = 0;
+#pragma unroll
+        for (int h = 0; h < IH; ++h) {
+            f32 d = 0;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) d += q[h][i] * (f32)k0[i] + q[h][8 + i] * (f32)k1[i];
+            d = lane_sum<8>(d);
+            tot += w[h] * (d > 0 ? d : 0);
+        }
+        if (sub == 0 && j0 + j < n) a.score[(i64)t * a.stride + j0 + j] = tot;
+    }
+}
+template <int T> DEV void idx_scores_s(const AttnArgsS& a) {
+    const int lane = tid(), sub = lane & 15, j0 = gid() * 128;
+    constexpr int B = T <= 6 ? T : 4;
+#pragma unroll 1
+    for (int t0 = 0; t0 < T; t0 += B) {
+    f32 q[B][IH][8], w[B][IH];
+#pragma unroll
+    for (int t = 0; t < B; ++t)
+#pragma unroll
+        for (int h = 0; h < IH; ++h) {
+            const int tt = t0 + t < T ? t0 + t : T - 1;
+            w[t][h] = a.iw[tt * IH + h];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) q[t][h][i] = ((const f32*)a.x)[(tt * IH + h) * ID + sub * 8 + i];
+        }
+    const f16* base = skv_i(a, a.layer, j0);
+#pragma unroll 4
+    for (int r = 0; r < 64; ++r) {
+        const int j = r * 2 + (lane >> 4);
+        const f16x8 k = *(const f16x8*)(base + j * ID + sub * 8);
+#pragma unroll
+        for (int t = 0; t < B; ++t) {
+            f32 tot = 0;
+#pragma unroll
+            for (int h = 0; h < IH; ++h) {
+                f32 d = 0;
+#pragma unroll
+                for (int i = 0; i < 8; ++i) d += q[t][h][i] * (f32)k[i];
+                d = lane_sum<16>(d);
+                tot += w[t][h] * (d > 0 ? d : 0);
+            }
+            if (sub == 0 && t0 + t < T && j0 + j <= a.pos + t0 + t) a.score[(i64)(t0 + t) * a.stride + j0 + j] = tot;
+        }
+    }
+    }
+}
+#define IDX_S(T) KERNEL WG(32) void d_idx_score_s_t##T(AttnArgsS a) { idx_scores_s<T>(a); }
+PER_T(IDX_S)
+KERNEL WG(32) void p_idx_score_s(AttnArgsS a) { idx_score_s<f16>(a); }
+
+KERNEL WG(32) void p_idx_tiles_s(AttnArgsS a) {
+    const int n = tid(), r = n & 15, j0 = gid() * 16;
+    if (j0 >= a.pos + a.T) return;
+    const f16* base = skv_i(a, a.layer, j0) + r * ID + fa_col(n, 0);
+    const f32x8 zero = {0, 0, 0, 0, 0, 0, 0, 0};
+    Operand k[8];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) k[j] = *(const Operand*)(base + j * 16);
+    auto token = [&](int t) { return t < a.T ? t : a.T - 1; };
+#pragma unroll 1
+    for (int t1 = 0; t1 < a.T; t1 += 16) {
+        const f16* qp = (const f16*)a.x + (i64)token(t1 + r) * IH * ID + fa_col(n, 0);
+        f32x8 tot = zero;
+#pragma unroll
+        for (int h = 0; h < IH; ++h) {
+            f32x8 d = zero;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) d += mmul(*(const Operand*)(qp + h * ID + j * 16), k[j], zero);
+#pragma unroll
+            for (int i = 0; i < 8; ++i) tot[i] += a.iw[token(t1 + fa_row(n, i)) * IH + h] * (d[i] > 0 ? d[i] : 0);
+            __asm__ volatile("" ::: "memory");
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i) { const int t = t1 + fa_row(n, i); if (t < a.T && j0 + r <= a.pos + t) a.score[(i64)t * a.stride + j0 + r] = tot[i]; }
+    }
+}
+
+KERNEL WG(32) void a_dot_s(AttnArgsS a) {
+    const int t = gidy(), lane = tid(), n = keys_of_s(a, t), i0 = gid() * a.chunk;
+    if (i0 >= n) return;
+    f32 q[AH][8];
+#pragma unroll
+    for (int h = 0; h < AH; ++h) {
+        const f32x4* p = (const f32x4*)(a.q + ((i64)t * AH + h) * AD + lane * 8);
+        const f32x4 u = p[0], v = p[1];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) { q[h][i] = u[i]; q[h][4 + i] = v[i]; }
+    }
+    const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
+    f32* out = a.dots + (i64)t * AH * TOPN;
+#pragma unroll 2
+    for (int i = i0; i < i1; ++i) {
+        const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
+        const f16x8 k = *(const f16x8*)(skv_k(a, a.layer, p) + lane * 8);
+        f32 mine = 0;
+#pragma unroll
+        for (int h = 0; h < AH; ++h) {
+            f32 d = 0;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) d += q[h][j] * (f32)k[j];
+            d = lane_sum<32>(d);
+            if (lane == h) mine = d;
+        }
+        if (lane < AH) out[lane * TOPN + i] = mine;
+    }
+}
+KERNEL WG(32) void p_dot_tiles_s(AttnArgsS a) {
+    dot_tiles(a, keys_of_s(a, gidy()), [&](u32 pos) { return skv_k(a, a.layer, pos); });
+}
+KERNEL WG(32) void a_val_s(AttnArgsS a) {
+    const int t = gidy(), lane = tid(), n = keys_of_s(a, t), g = gid(), i0 = g * a.chunk;
+    const int chunks = (TOPN + a.chunk - 1) / a.chunk;
+    f32x4 acc[AH][2];
+#pragma unroll
+    for (int h = 0; h < AH; ++h) acc[h][0] = acc[h][1] = (f32x4){0, 0, 0, 0};
+    const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
+    const f32* dots = a.dots + (i64)t * AH * TOPN;
+#pragma unroll 2
+    for (int i = i0; i < i1; ++i) {
+        const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
+        const f16x8 v = *(const f16x8*)(skv_v(a, a.layer, p) + lane * 8);
+        const f32x4 v0 = {(f32)v[0], (f32)v[1], (f32)v[2], (f32)v[3]}, v1 = {(f32)v[4], (f32)v[5], (f32)v[6], (f32)v[7]};
+#pragma unroll
+        for (int h = 0; h < AH; ++h) { const f32 w = dots[h * TOPN + i]; acc[h][0] += v0 * w; acc[h][1] += v1 * w; }
+    }
+    f32* out = a.part + ((i64)t * chunks + g) * AH * AD;
+#pragma unroll
+    for (int h = 0; h < AH; ++h) { f32x4* o = (f32x4*)(out + h * AD + lane * 8); o[0] = acc[h][0]; o[1] = acc[h][1]; }
+}
+KERNEL WG(256) void p_attn_exact_s(AttnArgsS a) {
+    LDS double w[TOPN];
+    LDS double red[256];
+    const int h = gid(), t = gidy(), l = tid(), n = keys_of_s(a, t);
+    const f32* q = a.q + ((i64)t * AH + h) * AD;
+    const i32* list = a.list ? a.list + (i64)t * TOPN : nullptr;
+    for (int i = l; i < n; i += 256) {
+        const f16* k = skv_k(a, a.layer, list ? (u32)list[i] : (u32)i);
+        double d = 0;
+        for (int j = 0; j < AD; ++j) d += (double)q[j] * (double)(f32)k[j];
+        w[i] = d;
+    }
+    double m = -1e300;
+    for (int i = l; i < n; i += 256) m = w[i] > m ? w[i] : m;
+    red[l] = m;
+    barrier();
+    m = -1e300;
+    for (int i = 0; i < 256; ++i) m = red[i] > m ? red[i] : m;
+    barrier();
+    double s = 0;
+    for (int i = l; i < n; i += 256) { w[i] = __ocml_exp_f64(w[i] - m); s += w[i]; }
+    red[l] = s;
+    barrier();
+    s = 0;
+    for (int i = 0; i < 256; ++i) s += red[i];
+    double o = 0;
+    for (int i = 0; i < n; ++i) o += w[i] * (double)(f32)skv_v(a, a.layer, list ? (u32)list[i] : (u32)i)[l];
     ((f16*)a.y)[((i64)t * AH + h) * AD + l] = (f16)(o / s);
 }
 

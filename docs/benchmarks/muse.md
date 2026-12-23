@@ -19,30 +19,30 @@ Against [Avalon](https://github.com/freriadoc/Avalon), unmodified, on the same P
 
 | Task | Pyroclast | Avalon | Speedup |
 | --- | ---: | ---: | ---: |
-| Summary | 215.8 | 103.3 | 2.09x |
-| JSON | 203.7 | 93.2 | 2.18x |
-| File edit | 200.9 | 92.5 | 2.17x |
-| Math | 186.6 | 84.6 | 2.21x |
-| Reasoning | 181.0 | 80.1 | 2.26x |
-| Chat | 164.0 | 76.0 | 2.16x |
-| Code | 131.7 | 78.8 | 1.67x |
-| Prose | 128.4 | 72.5 | 1.77x |
-| **Weighted average** | **167.2** | **84.1** | **1.99x** |
+| Summary | 238.0 | 103.3 | 2.30x |
+| JSON | 213.9 | 93.2 | 2.29x |
+| File edit | 199.5 | 92.5 | 2.16x |
+| Math | 189.3 | 84.6 | 2.24x |
+| Reasoning | 160.1 | 80.1 | 2.00x |
+| Code | 143.0 | 78.8 | 1.82x |
+| Chat | 141.1 | 76.0 | 1.86x |
+| Prose | 132.8 | 72.5 | 1.83x |
+| **Weighted average** | **170.7** | **84.1** | **2.03x** |
 
 **Reading** (prompt tokens per second, median of 8, nothing reused from earlier chats)
 
 | Prompt | Pyroclast | Avalon | Speedup |
 | --- | ---: | ---: | ---: |
-| 2K tokens | 1,496 | 996 | 1.50x |
-| 8K tokens | 1,536 | 1,142 | 1.35x |
-| 16K tokens | 1,504 | 1,122 | 1.34x |
-| 32K tokens | 1,423 | 1,100 | 1.29x |
+| 2K tokens | 1,452 | 996 | 1.46x |
+| 8K tokens | 1,500 | 1,142 | 1.31x |
+| 16K tokens | 1,468 | 1,122 | 1.31x |
+| 32K tokens | 1,392 | 1,100 | 1.27x |
 
-**Time to the first token:** 161 ms against 349 ms (weighted median).
+**Time to the first token:** 162 ms against 349 ms (weighted median).
 
 <!-- end of muse -->
 
 ## Settings and saved runs
 
 Writing speed varies with the text: two earlier builds of the same day reached 158.8 and 172.9 tokens per second in the same test.
-[Exact settings, caveats and raw results](../bench-results/2026-12-22-betterbench-muse/README.md) · [Pyroclast 0.3.0](../bench-results/v0.3.0/README.md) · [0.2.2](../bench-results/v0.2.2/README.md)
+[Exact settings, caveats and raw results](../bench-results/2026-12-22-betterbench-muse/README.md) · [Pyroclast 0.5.4](../bench-results/v0.5.4/README.md) · [0.5.2](../bench-results/v0.5.2/README.md) · [0.3.0](../bench-results/v0.3.0/README.md) · [0.2.2](../bench-results/v0.2.2/README.md)

@@ -10,10 +10,11 @@ One model runs at a time. Every model needs its own GPU code, so models and file
 
 | | Longest chat | Tested with | Memory it needs | Option |
 | --- | --- | ---: | --- | --- |
-| **NemoChonk Nano 95B** | 524,288 tokens | 249,554 | 47 GiB of RAM | `--model nemochonk` |
+| **NemoChonk Nano 95B** | 524,288 tokens | 249,554 | 47 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model nemochonk` |
 | **Qwen4 35B-A3B, 3-bit** | 524,288 tokens | 32,000 | 29 GiB of RAM | `--model qwen4-3bit` |
 | **Qwen4 35B-A3B, 4-bit** | 524,288 tokens | 32,000 | 34 GiB of RAM | `--model qwen4-4bit` |
-| **Qwen4 35B-A3B, 8-bit** | 524,288 tokens | 32,000 | 53 GiB of RAM | `--model qwen4` |
+| **Qwen4 35B-A3B, 8-bit** | 524,288 tokens | 32,000 | 53 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model qwen4` |
+| **Qwen4 35B-A3B Unbound** | 524,288 tokens | 32,000 | 31 GiB of RAM | `--model qwen4-unbound` |
 | **Muse Glimmer 1.5 30B** | 80,000 to 100,000 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model muse` |
 | **Muse Glimmer 1.5 30B, INT4** | 378,880 tokens on a 24 GB card, about 56,000 with 20 GB | 32,000 | a 20 GB graphics card (simulated) | `--model muse-int4` |
 
@@ -35,6 +36,7 @@ AI\
    ├─ NemoChonk-llama\        its picture reader, 3.1 GiB (optional, for pictures)
    ├─ Muse-Glimmer-1.5-30B-Unbound-GGUF\     Muse, 18.8 GiB, with its draft model, 1.5 GiB
    │                          (optional, for speed), and its picture reader, 3.6 GiB (optional, for pictures)
+   ├─ Qwen4-35B-A3B-Unbound-GGUF\     Qwen4 Unbound, 33.9 GiB with its word table and picture reader
    └─ Qwen4-35B-A3B-GGUF\     its picture reader, 0.8 GiB (optional, for pictures), and one or both of:
       ├─ UD-Q4_K_XL\          Qwen4 in 4 bits, 33.7 GiB (its draft head is inside)
       └─ UD-Q8_K_XL\          Qwen4 in 8 bits, 58.0 GiB, and its draft head, 1.9 GiB (optional, for speed)
@@ -117,6 +119,32 @@ The 8-bit file:
 In the 4-bit file the experts have 4 to 6 bits, the word table for the layers 4 and the output layer 6; its draft head is inside. On 1,000 positions
 of ordinary text the two files agree on the most likely next token 956 times.
 
+### Qwen4 35B-A3B Unbound
+
+A version of Qwen4 with other training on top, by [nokeep labs](https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-GGUF) (version 2.0). It is nearly as big as the 4-bit file.
+Take these three files, 33.9 GiB together:
+
+```powershell
+hf download nokeepai/Qwen4-35B-A3B-Unbound-GGUF Q4_K_M-Paired/Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf engram/Qwen4-35B-A3B-Unbound-engram-IQ4_NL.gguf_file mmproj-BF16.gguf --local-dir models\Qwen4-35B-A3B-Unbound-GGUF
+```
+
+> [!WARNING]
+> "Unbound" means that the original model's refusals were removed. Its makers warn that it also follows harmful instructions.
+
+| File | Size | Content |
+| --- | ---: | --- |
+| `Q4_K_M-Paired\…-00001-of-00002.gguf` | 22.3 GiB | the language model with its draft head: experts in 4, 6 and 8 bits, a different mix in every layer; everything else in 8 bits |
+| `engram\…-engram-IQ4_NL.gguf_file` | 10.7 GiB | the word table for the layers, 4 bits. It can stay on the SSD (`--table disk`) |
+| `mmproj-BF16.gguf` | 0.8 GiB | the picture reader (optional, for pictures) |
+
+Start it with `--model qwen4-unbound`, or name the first file. The table and the picture reader are found in the folders above.
+
+- **Take the "Paired" file.** In the plain Q4_K_M file the first two matrices of some experts have different formats, and Pyroclast says so and stops.
+- The second part of the model on that page (`00002-of-00002`) is not needed. It has the word table in a format that Pyroclast does not know.
+- With 24 GB, 8,573 of its 10,240 experts are on the card. The upper bits of its larger experts always are, about 2 GiB, so that every expert takes the same small space.
+
+[Numbers and checks](bench-results/2026-12-23-qwen4-unbound/README.md)
+
 ### A word table from another file
 
 Qwen4 has a large word table for its layers (`per_layer_token_embd.weight`). Some model files come without it. `--ple` names the file that has it, and also replaces
@@ -125,6 +153,8 @@ the table of a complete model:
 ```powershell
 target\release\pyroclast.exe serve --model qwen4-4bit --ple path\to\table.gguf
 ```
+
+Without `--ple`, a model that has no such table takes it from a file with "engram" in its name, in its own folder, the one above, or a folder `engram` in either.
 
 | Format of the table | Size | Works with |
 | --- | ---: | --- |
@@ -188,6 +218,19 @@ A picture reader (`mmproj-*.gguf`) beside the file is found by itself.
   them, depending on the text.
 
 [Numbers and checks](bench-results/2026-12-22-iquants-on-main/README.md)
+
+## Streamed KV for contexts larger than VRAM
+
+`--kv-spill GIB` moves old KV blocks out of VRAM into page-locked RAM and `--kv-window N` sets how many 4,096-position blocks stay resident. Both default off and are rejected by Muse Glimmer, which keeps its whole context on the card. NemoChonk streams `f16` blocks only; Qwen4 streams every `--kv` format.
+
+| Model and KV | Full block | Finished indexer stack, stays in VRAM | K/V block, window or spill |
+| --- | ---: | ---: | ---: |
+| NemoChonk f16 | 40 MiB | 8 MiB | 32 MiB |
+| Qwen4 f16 | 92.5 MiB | 2.5 MiB | 90 MiB |
+| Qwen4 int8 | 53.75 MiB | 2.5 MiB | 51.25 MiB |
+| Qwen4 nvfp4 or q4_0 | 35 MiB | 2.5 MiB | 32.5 MiB |
+
+Spilled K/V bytes stay bit-for-bit the same as resident KV bytes; only `--kv` changes precision, as documented above. During prompt reading, the spilled K/V rows of each attention layer are copied into two VRAM staging buffers ahead of time, double-buffered layer by layer, so attention over spilled history reads at close to resident speed; writing still reads spilled blocks directly over PCIe. The streamed layout has its own kernels; existing kernels still serve non-streamed runs unchanged.
 
 ## Muse Glimmer 1.5 30B
 

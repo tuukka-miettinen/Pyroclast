@@ -8,14 +8,16 @@ pub const NV: usize = kq::KINDS.len() + 1;
 pub const IQ: usize = NV + 1;
 /// One expert's weights: kind 0 is Q8_0, kind k + 1 is kq::KINDS[k], kind NV is NVFP4, kind IQ + k is iq.rs's kind k.
 #[derive(Clone, Copy)]
-pub struct E { pub p: *const u8, pub kind: usize }
+pub struct E { pub p: *const u8, pub kind: usize, /// what lies apart of an expert in a file with mixed ones, see kq.rs
+    pub more: *const u8 }
+impl E { pub fn new(p: *const u8, kind: usize) -> E { E { p, kind, more: std::ptr::null() } } }
 
 /// Values r0..r1 of silu(gate x) * (up x); both bounds are multiples of 32.
-pub unsafe fn layer1(e: E, x: *const f32, r0: usize, r1: usize, mid: *mut f32) { match e.kind { 0 => q8::layer1(e.p, x, r0, r1, mid), NV => nv::layer1(e.p, x, r0, r1, mid), k if k >= IQ => iq::layer1(e.p, k - IQ, x, r0, r1, mid), k => kq::layer1(e.p, k - 1, x, r0, r1, mid) } }
+pub unsafe fn layer1(e: E, x: *const f32, r0: usize, r1: usize, mid: *mut f32) { match e.kind { 0 => q8::layer1(e.p, x, r0, r1, mid), NV => nv::layer1(e.p, x, r0, r1, mid), k if k >= IQ => iq::layer1(e.p, k - IQ, x, r0, r1, mid), k => kq::layer1(e.p, e.more, k - 1, x, r0, r1, mid) } }
 pub unsafe fn layer1_batch(e: E, x: &[*const f32], r0: usize, r1: usize, mid: &[*mut f32]) {
     for (&src, &dst) in x.iter().zip(mid) { layer1(e, src, r0, r1, dst); }
 }
 /// Piece `q` of the second layer.
-pub unsafe fn layer2(e: E, mid: *const f32, q: usize, out: *mut f32) { match e.kind { 0 => q8::layer2(e.p, mid, q, out), NV => nv::layer2(e.p, mid, q, out), k if k >= IQ => iq::layer2(e.p, k - IQ, mid, q, out), k => kq::layer2(e.p, k - 1, mid, q, out) } }
+pub unsafe fn layer2(e: E, mid: *const f32, q: usize, out: *mut f32) { match e.kind { 0 => q8::layer2(e.p, mid, q, out), NV => nv::layer2(e.p, mid, q, out), k if k >= IQ => iq::layer2(e.p, k - IQ, mid, q, out), k => kq::layer2(e.p, e.more, k - 1, mid, q, out) } }
 /// One whole expert for up to 32 tokens. `x[t]` and `out[t]` are 2048 floats each.
-pub unsafe fn expert(e: E, x: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) { match e.kind { 0 => q8::expert(e.p, x, out, tmp), NV => nv::expert(e.p, x, out, tmp), k if k >= IQ => iq::expert(e.p, k - IQ, x, out, tmp), k => kq::expert(e.p, k - 1, x, out, tmp) } }
+pub unsafe fn expert(e: E, x: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) { match e.kind { 0 => q8::expert(e.p, x, out, tmp), NV => nv::expert(e.p, x, out, tmp), k if k >= IQ => iq::expert(e.p, k - IQ, x, out, tmp), k => kq::expert(e.p, e.more, k - 1, x, out, tmp) } }

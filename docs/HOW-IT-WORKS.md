@@ -17,9 +17,24 @@ graphics memory that is about a third of NemoChonk's 14,336 experts, about half 
 2. **Writing.** The graphics card and the processor work on the same layer at the same time, each on the experts it holds.
 3. **Guessing ahead.** A small draft model suggests the next tokens, and repeated text is suggested from earlier on. The big
    model checks several at once. A guess counts only if it is the very token the model picks itself.
+   Files that a coding tool shows with line numbers are also kept without them, the way the model writes them back:
+   [this makes long pieces of code up to 39% faster](bench-results/2026-12-23-copies/README.md).
 4. **JSON.** If a token would break the required form, it is drawn again among the allowed ones.
 
 5. **Pictures.** A separate network (30 layers for NemoChonk, 27 for Qwen4, 50 for Muse Glimmer) turns a picture into tokens. It borrows graphics memory only while it works.
+
+## Concurrent NemoChonk requests
+
+With [multiple slots](../LINUX.md#concurrent-agents-on-one-radeon), the
+engine admits prompts between decode passes. Slots can share complete
+prefix pages. Their writable tails, recurrent states and speculative text
+candidates are independent. The scheduler uses idle rows to verify drafts.
+
+## Streamed KV for very long chats
+
+With `--parallel 1 --kv-spill GIB`, old KV blocks move to page-locked RAM and the newest blocks stay in a VRAM window set by `--kv-window N`. The model reads the same KV bytes bit for bit, using separate streamed kernels so the normal kernels stay unchanged.
+During prompt reading, each attention layer fetches the spilled K/V rows of every spilled block into two VRAM staging buffers ahead of time, the next layer while the current one computes, so attention over spilled history stays close to resident speed.
+Writing (decode) still reads spilled blocks directly over PCIe.
 
 ## Muse Glimmer: all on the graphics card
 

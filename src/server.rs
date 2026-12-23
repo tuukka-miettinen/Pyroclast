@@ -137,6 +137,7 @@ impl Server {
         let mut kv = Budget::default();
         let mut waiting = Vec::new();
         let mut slots: Vec<Option<RequestState>> = (0..parallel).map(|_| None).collect();
+        let mut sources: Vec<_> = (0..parallel).map(|_| crate::source::Sources::default()).collect();
         let mut paused: Option<RequestState> = None;
         let mut cursor = 0;
         // A text request may finish tokenizing before the other agents
@@ -248,7 +249,7 @@ impl Server {
                         engine.select(slot);
                         slot
                     } else { 0 };
-                    slots[index] = RequestState::start(job, &mut *e, &tk, eyes.as_deref(), sh);
+                    slots[index] = RequestState::start(job, &mut *e, &tk, eyes.as_deref(), sh, &mut sources[index]);
                     if slots[index].is_some() {
                         for age in &mut recent_images { *age = age.saturating_sub(1); }
                         recent_images[index] = if slots[index].as_ref().unwrap().seen > 0 { 2*parallel as u8 } else { 0 };
@@ -324,9 +325,14 @@ impl Server {
                 let mut turns = Turns { lanes: vec![], stats: [Stats::default(); crate::run::MAX_SLOTS],
                     arrivals, interrupted: false, batches: 0, passes: 0, priority: readers[0].1 };
                 let mut prompts = Vec::with_capacity(group.len());
+                let mut prepare = [None; MAX_SLOTS];
                 for (slot, entry) in slots.iter_mut().enumerate() {
                     let Some(r) = entry else { continue; };
                     if group.contains(&slot) {
+                        if !r.prepared {
+                            prepare[slot] = Some(r.job.ids.as_slice());
+                            r.prepared = true;
+                        }
                         let task = Prefill { slot, ids: &r.job.ids, plan: r.reading.as_mut().unwrap() };
                         prompts.push(task);
                     } else if granted[slot] && r.reading.is_none() && !r.finished() {
@@ -334,7 +340,19 @@ impl Server {
                     }
                 }
                 prompts.sort_by_key(|r| group.iter().position(|&i| i == r.slot));
-                engine.read(&mut prompts, &mut turns);
+                // Match the single-stream overlap. Build each request's candidates
+                // only once, even if its prompt yields or shares a prefix.
+                std::thread::scope(|scope| {
+                    let tokenizer = tk.as_ref();
+                    let work: Vec<_> = sources.iter_mut().enumerate().filter_map(|(slot, cache)| {
+                        let ids = prepare[slot]?;
+                        Some((slot, scope.spawn(move || cache.of(tokenizer, ids))))
+                    }).collect();
+                    engine.read(&mut prompts, &mut turns);
+                    for (slot, job) in work {
+                        engine.sources_for(slot, job.join().unwrap_or_default());
+                    }
+                });
                 if turns.interrupted && prompts[0].plan.held.is_some() { sh.prompt_yields.fetch_add(1, Relaxed); }
                 if group.len() > 1 { sh.batches.fetch_add(1, Relaxed); }
                 sh.interleaved.fetch_add(turns.passes, Relaxed);
@@ -419,6 +437,7 @@ struct RequestState<'a> {
     seen: usize,
     swapped: bool,
     cached: usize,
+    prepared: bool,
     reading: Option<Reading>,
     start: Instant,
     read_ms: f64,
@@ -434,7 +453,8 @@ struct RequestState<'a> {
 }
 
 impl<'a> RequestState<'a> {
-    fn start(mut job: Job, e: &mut dyn Engine, tk: &Tokenizer, eyes: Option<&std::path::Path>, sh: &'a Shared) -> Option<Self> {
+    fn start(mut job: Job, e: &mut dyn Engine, tk: &Tokenizer, eyes: Option<&std::path::Path>, sh: &'a Shared,
+             sources: &mut crate::source::Sources) -> Option<Self> {
         let start = Instant::now();
         let running = Count::new(&sh.running);
         let seen = job.pictures.len();
@@ -448,7 +468,12 @@ impl<'a> RequestState<'a> {
         let swapped = e.switch_to(&job.ids);
         let reading = e.slots().map(|engine| engine.begin(&job.ids));
         if reading.is_some() { job.max = job.max.min(e.max_ctx().saturating_sub(job.ids.len() - 1 + e.widest())); }
-        let cached = reading.as_ref().map_or_else(|| e.prepare(&job.ids).0, |p| p.cached);
+        let cached = reading.as_ref().map_or_else(|| std::thread::scope(|scope| {
+            let work = scope.spawn(|| sources.of(tk, &job.ids));
+            let cached = e.prepare(&job.ids).0;
+            e.sources(work.join().unwrap_or_default());
+            cached
+        }), |p| p.cached);
         let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
         let answer = match tk.family {
             Family::Qwen => Answer::qwen(&job.start, stops, job.one_call, tools, schemas, job.ids.last() == Some(&tk.c.think)),
@@ -458,7 +483,7 @@ impl<'a> RequestState<'a> {
         let input = *job.ids.last().unwrap();
         let wrote = std::mem::take(&mut job.begun);
         let mut r = Self {
-            job, answer, seen, swapped, cached, reading, start, read_ms: 0.0, first: None,
+            job, answer, seen, swapped, cached, prepared: reading.is_none(), reading, start, read_ms: 0.0, first: None,
             n: 0, input, over: false, wrote, said: Default::default(), stats: Stats::default(),
             running: Some(running), decoding: None,
         };

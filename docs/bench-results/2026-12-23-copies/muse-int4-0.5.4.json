@@ -1,0 +1,260 @@
+[
+ {
+  "task": "small edit",
+  "answer": {
+   "role": "assistant",
+   "content": "Adding `events.log` mirroring to `say`.",
+   "reasoning_content": "Edit say to also write events.log same folder (LOGS).",
+   "tool_calls": [
+    {
+     "id": "call_6b2bea4e-1-0",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"    with open(os.path.join(LOGS, \\\"start.log\\\"), \\\"a\\\", encoding=\\\"utf8\\\") as f: f.write(line + \\\"\\\\n\\\")\", \"newString\": \"    with open(os.path.join(LOGS, \\\"start.log\\\"), \\\"a\\\", encoding=\\\"utf8\\\") as f: f.write(line + \\\"\\\\n\\\")\\n    with open(os.path.join(LOGS, \\\"events.log\\\"), \\\"a\\\", encoding=\\\"utf8\\\") as f: f.write(line + \\\"\\\\n\\\")\"}"
+     }
+    }
+   ]
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 3581,
+   "prompt_ms": 2319.5,
+   "prompt_per_second": 1543.9,
+   "predicted_n": 204,
+   "predicted_ms": 583.4,
+   "predicted_per_second": 348.0,
+   "draft_n": 291,
+   "draft_n_accepted": 183
+  },
+  "usage": {
+   "prompt_tokens": 3581,
+   "completion_tokens": 204,
+   "total_tokens": 3785,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ },
+ {
+  "task": "several edits",
+  "answer": {
+   "role": "assistant",
+   "content": "Renaming `chosen` and adding docstrings to the undocumented functions.",
+   "reasoning_content": "Rename chosen -> settings_for everywhere: def and call line 91. Also functions without docstring: say, health, stop, start, main. (chosen/servers/open_monitor have). Need one-line docstrings.\n\nMake several edit calls in one answer - parallel? Edits to same file parallel risky? Instruction says several calls in one answer. Do them as separate messages consecutive.",
+   "tool_calls": [
+    {
+     "id": "call_6b2bea51-2-0",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def say(model, text):\\n    line = f\\\"{time.strftime('%Y-%m-%d %H:%M:%S')} [{model}] {text}\\\"; print(line, flush=True)\", \"newString\": \"def say(model, text):\\n    \\\"\\\"\\\"Print a timestamped line and append it to the start log.\\\"\\\"\\\"\\n    line = f\\\"{time.strftime('%Y-%m-%d %H:%M:%S')} [{model}] {text}\\\"; print(line, flush=True)\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-1",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def chosen(model):\", \"newString\": \"def settings_for(model):\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-2",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def health():\\n    try: b = urllib.request.urlopen(f\\\"http://127.0.0.1:{PORT}/health\\\", timeout=3).read()\", \"newString\": \"def health():\\n    \\\"\\\"\\\"The /health reply from the running server, or None if it does not answer as Pyroclast.\\\"\\\"\\\"\\n    try: b = urllib.request.urlopen(f\\\"http://127.0.0.1:{PORT}/health\\\", timeout=3).read()\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-3",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def stop():\\n    for how, tries in ((signal.SIGTERM, 60), (signal.SIGKILL, 20)):\", \"newString\": \"def stop():\\n    \\\"\\\"\\\"Stop the servers of this folder, first gently, then forcefully.\\\"\\\"\\\"\\n    for how, tries in ((signal.SIGTERM, 60), (signal.SIGKILL, 20)):\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-4",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def start(model, again):\\n    runs = servers()\", \"newString\": \"def start(model, again):\\n    \\\"\\\"\\\"Start the given model (restarting it first if again), and wait until it answers.\\\"\\\"\\\"\\n    runs = servers()\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-5",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"    opts = chosen(model); say(model, f\\\"starting Pyroclast ({MODELS[model]}) on http://127.0.0.1:{PORT}/v1\\\" + (f\\\", settings: {' '.join(opts)}\\\" if opts else \\\"\\\"))\", \"newString\": \"    opts = settings_for(model); say(model, f\\\"starting Pyroclast ({MODELS[model]}) on http://127.0.0.1:{PORT}/v1\\\" + (f\\\", settings: {' '.join(opts)}\\\" if opts else \\\"\\\"))\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea51-2-6",
+     "type": "function",
+     "function": {
+      "name": "edit",
+      "arguments": "{\"path\": \"tools/start.py\", \"oldString\": \"def main():\\n    do, model = (sys.argv[1:] + [\\\"\\\", \\\"\\\"])[:2]; runs = servers() if os.path.isdir(\\\"/proc/self\\\") else {}\", \"newString\": \"def main():\\n    \\\"\\\"\\\"Handle the start, stop, status and restart commands from the command line.\\\"\\\"\\\"\\n    do, model = (sys.argv[1:] + [\\\"\\\", \\\"\\\"])[:2]; runs = servers() if os.path.isdir(\\\"/proc/self\\\") else {}\"}"
+     }
+    }
+   ]
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 3596,
+   "prompt_ms": 2380.0,
+   "prompt_per_second": 1511.0,
+   "predicted_n": 1126,
+   "predicted_ms": 3640.0,
+   "predicted_per_second": 309.1,
+   "draft_n": 1710,
+   "draft_n_accepted": 997
+  },
+  "usage": {
+   "prompt_tokens": 3596,
+   "completion_tokens": 1126,
+   "total_tokens": 4722,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ },
+ {
+  "task": "rewrite a file",
+  "answer": {
+   "role": "assistant",
+   "content": "Adding doc comments to every struct, field, and function while preserving the existing behaviour.",
+   "reasoning_content": "Rewrite same behaviour, doc comment above every struct, field and function. Need write complete file.\n\nNeed ensure every struct, field, function has doc comment. Constants? Probably also? Task says every struct, field and function. Add docs to constants too safe. Fields: queue, wake, bad, count. Struct Fetch. Functions ask, next, start. Also impl? Not needed.\n\nPreserve behaviour exactly: order, semantics. Keep code same except formatting/docs? Safer keep logic identical, just add docs and maybe expand struct fields to multi-line for doc per field.\n\nWrite file.",
+   "tool_calls": [
+    {
+     "id": "call_6b2bea57-3-0",
+     "type": "function",
+     "function": {
+      "name": "write",
+      "arguments": "{\"path\": \"src/fetch.rs\", \"content\": \"// Experts that fit into neither VRAM nor RAM stay in the model file on the SSD. This brings them into RAM when one is needed, with the\\n// loader's own code, so the bytes are the same. The file is only ever read.\\nuse crate::gguf::{Aligned, Gguf};\\nuse std::collections::VecDeque;\\nuse std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};\\nuse std::sync::{Arc, Condvar, Mutex};\\n\\n/// Number of worker threads that read experts from the SSD.\\npub const THREADS: usize = 8;\\n/// Longest wait for the drive while the GPU waits too. Windows restarts the graphics driver after two seconds.\\npub const PATIENCE: std::time::Duration = std::time::Duration::from_millis(1200);\\n\\n/// Parts of experts to read: (expert, part).\\n#[derive(Default)]\\npub struct Fetch {\\n    /// Pending requests, in the order they should be read.\\n    queue: Mutex<VecDeque<(u32, u8)>>,\\n    /// Signalled when a new request is queued, to wake a waiting worker.\\n    wake: Condvar,\\n    /// Set when a part could not be read after all retries.\\n    pub bad: AtomicBool,\\n    /// Number of requests made, counted once per `ask` call.\\n    pub count: AtomicU64,\\n}\\nimpl Fetch {\\n    /// Queue the parts of one expert for reading; `first`: before everything else that waits.\\n    pub fn ask(&self, e: usize, parts: std::ops::Range<u8>, first: bool) {\\n        let mut q = self.queue.lock().unwrap();\\n        for p in parts { if first { q.push_front((e as u32, p)) } else { q.push_back((e as u32, p)) } }\\n        drop(q);\\n        self.count.fetch_add(1, Relaxed);\\n        self.wake.notify_all();\\n    }\\n    /// Take the next queued request, waiting until one is available.\\n    fn next(&self) -> (u32, u8) {\\n        let mut q = self.queue.lock().unwrap();\\n        loop { if let Some(x) = q.pop_front() { return x; } q = self.wake.wait(q).unwrap(); }\\n    }\\n    /// `read` loads one part of one expert.\\n    pub fn start(self: &Arc<Self>, g: &Gguf, read: Arc<dyn Fn(&Gguf, usize, usize, &mut Aligned) -> Result<(), String> + Send + Sync>) -> Result<(), String> {\\n        for i in 0..THREADS {\\n            let (me, g, read) = (self.clone(), g.twin()?, read.clone());\\n            std::thread::Builder::new().name(format!(\\\"experts from the SSD {i}\\\")).spawn(move || {\\n                let mut buf = Aligned::new();\\n                loop {\\n                    let (e, p) = me.next();\\n                    let mut tries = 0;\\n                    while let Err(x) = read(&g, e as usize, p as usize, &mut buf) {\\n                        tries += 1;\\n                        if tries == 4 { eprintln!(\\\"  expert {e} from the SSD: {x}\\\"); me.bad.store(true, Release); break; }\\n                        std::thread::sleep(std::time::Duration::from_millis(20));\\n                    }\\n                }\\n            }).map_err(|e| e.to_string())?;\\n        }\\n        Ok(())\\n    }\\n}\\n\"}"
+     }
+    }
+   ]
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 1773,
+   "prompt_ms": 1166.1,
+   "prompt_per_second": 1520.5,
+   "predicted_n": 941,
+   "predicted_ms": 3150.3,
+   "predicted_per_second": 298.4,
+   "draft_n": 1635,
+   "draft_n_accepted": 830
+  },
+  "usage": {
+   "prompt_tokens": 1773,
+   "completion_tokens": 941,
+   "total_tokens": 2714,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ },
+ {
+  "task": "full code in chat",
+  "answer": {
+   "role": "assistant",
+   "content": "```python\n\"\"\"Starts and stops the Pyroclast server on Linux, as pyroclast.ps1 does on Windows. Called by pyroclast.sh:\n\n  ./pyroclast.sh start [MODEL]     http://127.0.0.1:8083/v1 (also 8082); another model that runs is stopped first\n  ./pyroclast.sh stop\n  ./pyroclast.sh status\n  ./pyroclast.sh restart [MODEL]   also when the model runs already: this is how the live display applies new settings\n\nMODEL is nemochonk (the default), qwen4 (8-bit), qwen4-4bit, qwen4-3bit, qwen4-unbound, muse or muse-int4. settings.json holds the settings chosen in the live display (key S), for each\nmodel; they are passed on as options here. Needs nothing but Python; the live display also needs psutil.\n\"\"\"\nimport importlib.util, json, os, re, signal, socket, subprocess, sys, time, urllib.error, urllib.request\n\nROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"..\"))\nEXE, LOGS, PORT = os.path.join(ROOT, \"target\", \"release\", \"pyroclast\"), os.path.join(ROOT, \"logs\"), 8083\nMODELS = {\"nemochonk\": \"NemoChonk Nano 95B MXFP4_MOE\", \"qwen4\": \"Qwen4 35B-A3B UD-Q8_K_XL\", \"qwen4-4bit\": \"Qwen4 35B-A3B UD-Q4_K_XL\", \"qwen4-3bit\": \"Qwen4 35B-A3B UD-Q3_K_XL\", \"qwen4-unbound\": \"Qwen4 35B-A3B Unbound v2.0 Q4_K_M-Paired\",\n          \"muse\": \"Muse Glimmer 1.5 30B Q4_K_M\", \"muse-int4\": \"Muse Glimmer 1.5 30B INT4\"}\nKNOWN = (\"ctx\", \"kv-spill\", \"kv-window\", \"kv\", \"reserve\", \"card\", \"ram\", \"table\", \"ssd\", \"park\", \"eyes\", \"guess\", \"swaps\", \"belt\", \"chunk\", \"prefill-cpu-cost\", \"threads\")\n# A restart from the live display comes from another terminal, which may not have these. So they are kept from the start before.\nKEPT = re.compile(r\"(PYROCLAST_(?!MONITOR)|HSA_|HIP_|ROCR_|GPU_|AMD_)\\w+|LD_LIBRARY_PATH|PYTHONPATH\")\nNOTE = os.path.join(LOGS, \"start.json\")  # the process this script started, and those variables\n\n\ndef say(model: str, text: str) -> None:\n    line = f\"{time.strftime('%Y-%m-%d %H:%M:%S')} [{model}] {text}\"; print(line, flush=True)\n    with open(os.path.join(LOGS, \"start.log\"), \"a\", encoding=\"utf8\") as f: f.write(line + \"\\n\")\n\n\ndef chosen(model: str) -> list[str]:\n    \"\"\"The options from settings.json for this model. Only known names and plain values get through.\"\"\"\n    try:\n        with open(os.path.join(ROOT, \"settings.json\"), encoding=\"utf-8-sig\") as f: mine = json.load(f).get(model) or {}\n        return [x for o, v in mine.items() if o in KNOWN and re.fullmatch(r\"[\\w.]+\", str(v)) and (o != \"kv-window\" or mine.get(\"kv-spill\")) for x in (\"--\" + o, str(v))]\n    except FileNotFoundError: return []\n    except (OSError, ValueError, AttributeError): say(model, \"settings.json cannot be read and is ignored\"); return []\n\n\ndef servers() -> dict[int, str]:\n    \"\"\"The servers of this folder on our port: {process id: model}.\"\"\"\n    out: dict[int, str] = {}\n    for pid in filter(str.isdigit, os.listdir(\"/proc\")):\n        try:\n            exe = os.readlink(f\"/proc/{pid}/exe\").replace(\" (deleted)\", \"\")  # that is what Linux adds after a new build\n            with open(f\"/proc/{pid}/cmdline\", \"rb\") as f: line = f.read().decode(\"utf8\", \"replace\").split(\"\\0\")[:-1]\n        except OSError: continue\n        def after(o: str, default: str) -> str:\n            return line[line.index(o) + 1] if o in line[:-1] else default\n        if exe == EXE and \"serve\" in line and after(\"--port\", str(PORT)) == str(PORT): out[int(pid)] = after(\"--model\", \"nemochonk\")\n    return out\n\n\ndef health() -> dict | None:\n    try: b = urllib.request.urlopen(f\"http://127.0.0.1:{PORT}/health\", timeout=3).read()\n    except urllib.error.HTTPError as e: b = e.read()  # 503 while the model loads\n    except OSError: return None\n    try: h = json.loads(b); return h if h.get(\"engine\") == \"pyroclast\" else None\n    except (ValueError, AttributeError): return None\n\n\ndef stop() -> bool:\n    for how, tries in ((signal.SIGTERM, 60), (signal.SIGKILL, 20)):\n        for pid in servers():\n            try: os.kill(pid, how)\n            except ProcessLookupError: pass\n        for _ in range(tries):\n            if not servers(): return True\n            time.sleep(.5)\n    return False\n\n\ndef open_monitor(model: str) -> None:\n    \"\"\"The live display (tools/monitor.py): one window, however often this is called. PYROCLAST_MONITOR=0 switches it off.\"\"\"\n    if os.environ.get(\"PYROCLAST_MONITOR\") == \"0\": return\n    if not importlib.util.find_spec(\"psutil\"): return say(model, \"the live display needs psutil (python3-psutil, or pip install psutil)\")\n    if not (os.environ.get(\"DISPLAY\") or os.environ.get(\"WAYLAND_DISPLAY\")): return say(model, \"live display: python3 tools/monitor.py in a second terminal\")\n    subprocess.Popen([sys.executable, os.path.join(ROOT, \"tools\", \"monitor.py\"), \"--open\"], stdin=subprocess.DEVNULL, start_new_session=True)\n\n\ndef start(model: str, again: bool) -> int:\n    runs = servers()\n    if not again and model in runs.values(): open_monitor(model); say(model, \"already running\"); return 0\n    if not os.path.exists(EXE): say(model, f\"not built: {EXE} (run cargo build --release)\"); return 1\n    env = {k: v for k, v in os.environ.items() if KEPT.fullmatch(k)}\n    if again:\n        try:\n            with open(NOTE, encoding=\"utf8\") as f: env = {**json.load(f)[\"env\"], **env}\n        except (OSError, ValueError, KeyError): pass\n    if not stop(): say(model, \"the old Pyroclast process does not end\"); return 1\n    with socket.socket() as s:\n        if s.connect_ex((\"127.0.0.1\", PORT)) == 0: say(model, f\"port {PORT} is used by another program\"); return 1\n    for f in (\"server\", \"engine\"):\n        if os.path.exists(f\"{LOGS}/{f}.log\"): os.replace(f\"{LOGS}/{f}.log\", f\"{LOGS}/{f}.prev.log\")\n    opts = chosen(model); say(model, f\"starting Pyroclast ({MODELS[model]}) on http://127.0.0.1:{PORT}/v1\" + (f\", settings: {' '.join(opts)}\" if opts else \"\"))\n    with open(f\"{LOGS}/server.log\", \"wb\") as out, open(f\"{LOGS}/engine.log\", \"wb\") as err:  # a session of its own: closing the terminal does not end it\n        p = subprocess.Popen([EXE, \"serve\", \"--model\", model, *opts], cwd=ROOT, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)\n    with open(os.open(NOTE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), \"w\", encoding=\"utf8\") as f: json.dump(dict(pid=p.pid, env=env), f)\n    open_monitor(model)\n    for i in range(300):\n        time.sleep(1)\n        if p.poll() is not None:\n            say(model, f\"exited during start (code {p.returncode}); see logs/engine.log\")\n            with open(f\"{LOGS}/engine.log\", encoding=\"utf8\", errors=\"replace\") as f: print(\"\".join(f.readlines()[-8:]))\n            return 1\n        h = health()\n        if h and h.get(\"status\") == \"ok\":\n            say(model, f\"ready after {i + 1} s (Pyroclast, context {h.get('max_ctx')}\" + (f\", {h['vram_experts']} of {h['total_experts']} experts in VRAM)\" if h.get(\"total_experts\") else \")\")); return 0\n    say(model, \"not ready after 5 min\"); return 1\n\n\ndef main() -> int:\n    do, model = (sys.argv[1:] + [\"\", \"\"])[:2]; runs = servers() if os.path.isdir(\"/proc/self\") else {}\n    if do not in (\"start\", \"stop\", \"status\", \"restart\") or model and model not in MODELS: print(__doc__); return 2\n    if do == \"status\":\n        h = health(); print(f\"running: {', '.join(runs.values())} ({h['status'] if h else 'does not answer'})\" if runs else \"nothing is running\"); return 0\n    os.makedirs(LOGS, exist_ok=True)\n    if do == \"stop\": return 0 if stop() else 1\n    if not model: model = next((m for m in runs.values() if m in MODELS), \"nemochonk\") if do == \"restart\" else \"nemochonk\"\n    return start(model, do == \"restart\")\n\n\nif __name__ == \"__main__\":\n    try: sys.exit(main())\n    except KeyboardInterrupt: print(\"Pyroclast goes on by itself; ./pyroclast.sh stop ends it.\"); sys.exit(130)\n```",
+   "reasoning_content": "User wants complete file with type hints, in one code block, no tools. But system instruction: coding agent, use tools... However user explicitly says no tools. Probably this is test? We already read file. Need output whole file with type hints added to all functions.\n\nAdd hints: say(model: str, text: str) -> None, chosen(model: str) -> list[str], servers() -> dict[int, str], health() -> dict | None, stop() -> bool, open_monitor(model: str) -> None, start(model: str, again: bool) -> int, main() -> int\n\nAlso lambda after: def? Keep lambda with hints? Lambda can't annotate. Could convert to nested function with hints. Better preserve? Type hints to all functions - lambda is function. Convert to def inside loop? Define helper.\n\nAlso need imports typing? Use builtins.\n\nProvide code block only? Probably just code block.\n\n"
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 3575,
+   "prompt_ms": 2376.1,
+   "prompt_per_second": 1504.6,
+   "predicted_n": 2533,
+   "predicted_ms": 5945.7,
+   "predicted_per_second": 425.9,
+   "draft_n": 3152,
+   "draft_n_accepted": 2318
+  },
+  "usage": {
+   "prompt_tokens": 3575,
+   "completion_tokens": 2533,
+   "total_tokens": 6108,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ },
+ {
+  "task": "new tests",
+  "answer": {
+   "role": "assistant",
+   "content": "Writing tests for numbers, escapes, nesting, and errors \u2014 first checking the crate's public API.",
+   "reasoning_content": "Check lib.rs",
+   "tool_calls": [
+    {
+     "id": "call_6b2bea64-5-0",
+     "type": "function",
+     "function": {
+      "name": "read",
+      "arguments": "{\"path\": \"src/lib.rs\"}"
+     }
+    },
+    {
+     "id": "call_6b2bea64-5-1",
+     "type": "function",
+     "function": {
+      "name": "read",
+      "arguments": "{\"path\": \"Cargo.toml\"}"
+     }
+    }
+   ]
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 3617,
+   "prompt_ms": 2442.0,
+   "prompt_per_second": 1481.1,
+   "predicted_n": 126,
+   "predicted_ms": 480.6,
+   "predicted_per_second": 260.1,
+   "draft_n": 232,
+   "draft_n_accepted": 108
+  },
+  "usage": {
+   "prompt_tokens": 3617,
+   "completion_tokens": 126,
+   "total_tokens": 3743,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ },
+ {
+  "task": "explain",
+  "answer": {
+   "role": "assistant",
+   "content": "`src/fetch.rs` is a small producer-consumer queue for loading expert weights from a model file on disk into RAM. Producers call `ask` with an expert ID and a range of parts; each part is enqueued as an `(expert, part)` pair, pushed to the front of the deque if marked urgent (`first`) or to the back otherwise. A counter is incremented and all waiting workers are woken via a condition variable. Eight worker threads, spawned once by `start`, loop forever: they block in `next` until work appears, then call a caller-supplied `read` closure to load one part into a per-thread aligned buffer. Each read is retried up to four times with a short 20 ms pause between attempts; after the fourth failure the error is printed, a shared `bad` flag is set, and that item is dropped rather than retried indefinitely.\n\nThe design is deliberately simple and read-only: the file is never written, workers use their own buffers so they don't contend on shared memory, and urgency is handled by queue position rather than by preemption. The constants reflect a real constraint \u2014 `PATIENCE` (1200 ms) is defined as the longest tolerable stall before the GPU driver may be reset on Windows, though notably nothing in this file itself enforces that deadline.\n\nWhat could go wrong is mostly around failure handling and unbounded growth. If the disk is slow, the queue can grow without bound because `ask` never blocks or drops work, and there is no backpressure or deduplication \u2014 asking for the same part twice will fetch it twice. If reads keep failing, workers burn CPU retrying and eventually give up silently except for the `bad` flag, leaving the caller to notice and decide what to do; there is no propagation of which expert failed beyond the log line. The workers also never exit, so `start` leaks threads for the lifetime of the process, and a panic while holding the queue lock would poison the mutex and make every subsequent `ask`/`next` panic on `unwrap`. Finally, `first` only reorders pending work \u2014 a part already being read by a worker cannot be prioritized, and `notify_all` wakes all eight threads for every request, which is wasteful under load.",
+   "reasoning_content": "Explain few paragraphs how src/fetch.rs works and what could go wrong. No code, no tools. But we already used tool? Instruction: No code, no tools. Probably final answer no code, no tools. We read file. Need explain.\n\nProvide paragraphs."
+  },
+  "timings": {
+   "cache_n": 0,
+   "prompt_n": 1764,
+   "prompt_ms": 1206.1,
+   "prompt_per_second": 1462.6,
+   "predicted_n": 526,
+   "predicted_ms": 4856.9,
+   "predicted_per_second": 108.1,
+   "draft_n": 2422,
+   "draft_n_accepted": 363
+  },
+  "usage": {
+   "prompt_tokens": 1764,
+   "completion_tokens": 526,
+   "total_tokens": 2290,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   }
+  }
+ }
+]

@@ -313,9 +313,9 @@ pub mod tests {
                         let e = |i: usize| (mem + (first + i * 97) % all * slot) as *const u8;
                         let pieces = if name == "NemoChonk" { n::PIECES } else { q8::PIECES };
                         pool.run(48, &|j| unsafe { let (i, p) = (j / 16, j % 16); let to = (mp as *mut f32).add(i * mid);
-                            if name == "NemoChonk" { n::layer1(e(i), x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } else { q::layer1(q::E { p: e(i), kind }, x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } });
+                            if name == "NemoChonk" { n::layer1(e(i), x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } else { q::layer1(q::E::new(e(i), kind), x.as_ptr(), p * mid / 16, (p + 1) * mid / 16, to) } });
                         pool.run(3 * pieces, &|j| unsafe { let (i, p) = (j / pieces, j % pieces); let (m, to) = ((mp as *const f32).add(i * mid), (op as *mut f32).add(i * dim));
-                            if name == "NemoChonk" { n::layer2(e(i), m, p, to) } else { q::layer2(q::E { p: e(i), kind }, m, p, to) } });
+                            if name == "NemoChonk" { n::layer2(e(i), m, p, to) } else { q::layer2(q::E::new(e(i), kind), m, p, to) } });
                         us.push(t.elapsed().as_secs_f64() * 1e6 / 3.0);
                     } else {
                         let first = take(48);
@@ -324,7 +324,7 @@ pub mod tests {
                             T.with(|v| { let (tmp, out) = &mut *v.borrow_mut(); out.resize(32 * dim, 0.0);
                                 let (xs, ys): (Vec<_>, Vec<_>) = (0..what).map(|t| (x[t].as_ptr(), out.as_mut_ptr().add(t * dim))).unzip();
                                 let e = (mem + (first + j * 97) % all * slot) as *const u8;
-                                if name == "NemoChonk" { n::expert(e, &xs, &ys, tmp) } else { q::expert(q::E { p: e, kind }, &xs, &ys, tmp) } });
+                                if name == "NemoChonk" { n::expert(e, &xs, &ys, tmp) } else { q::expert(q::E::new(e, kind), &xs, &ys, tmp) } });
                         });
                         us.push(t.elapsed().as_secs_f64() * 1e6 / 48.0);
                     }

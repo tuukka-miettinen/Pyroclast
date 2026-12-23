@@ -1,0 +1,16 @@
+Same text, two ways of waiting, in turn. A test build in which the number of looks before the first nap can be set: 200000 as in 0.5.4, 4000000 as in 0.5.5.
+Per text: fingerprint, passes, tokens per second with guesses / without. Command: pyroclast same --at ... --n ... --swaps 0 --reserve 4.75, temperature 0, 0.7 and 1.
+
+Qwen4 4-bit, after 1,000 and after 3,000 tokens, 300 tokens each
+looks   200000: 9e08f879 122 passes 236/149 | b34c9673 179 passes 189/158 | ad404e81 232 passes 151/158 | cb0aa004 122 passes 274/163 | f5bd5216 172 passes 208/164 | 78c5263d 202 passes 182/166  (processor time 587 s)
+looks  4000000: 9e08f879 122 passes 244/149 | b34c9673 179 passes 196/158 | ad404e81 232 passes 157/157 | cb0aa004 122 passes 287/163 | f5bd5216 172 passes 218/164 | 78c5263d 202 passes 190/166  (processor time 599 s)
+looks   200000: 9e08f879 122 passes 234/148 | b34c9673 179 passes 188/158 | ad404e81 232 passes 151/156 | cb0aa004 122 passes 274/163 | f5bd5216 172 passes 208/164 | 78c5263d 202 passes 180/166  (processor time 588 s)
+looks  4000000: 9e08f879 122 passes 244/150 | b34c9673 179 passes 198/158 | ad404e81 232 passes 159/157 | cb0aa004 122 passes 287/164 | f5bd5216 172 passes 217/164 | 78c5263d 202 passes 192/166  (processor time 600 s)
+
+NemoChonk, 200 tokens each
+looks   200000: a73081d2 107 passes 176/131 | 8740a14f 118 passes 155/129 | ff4c3d63 115 passes 165/131  (processor time 231 s)
+looks  4000000: a73081d2 107 passes 183/132 | 8740a14f 118 passes 159/129 | ff4c3d63 115 passes 170/131  (processor time 237 s)
+
+Qwen4 8-bit, 200 tokens each
+looks   200000: ca0c034c 128 passes 101/85 | 60e6c460 165 passes 81/84 | 0164626c 162 passes 85/87  (processor time 369 s)
+looks  4000000: ca0c034c 131 passes 101/85 | 60e6c460 154 passes 85/84 | 0164626c 153 passes 87/86  (processor time 381 s)

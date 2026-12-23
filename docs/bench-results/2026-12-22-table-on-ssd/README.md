@@ -16,7 +16,7 @@ same answers. Asked for in [issue #29](https://github.com/AlienTekOrigin/Pyrocla
 | 16 GB | 152,000 tokens | about 6,700 tok/s | 186 tok/s |
 | 12 GB | 74,000 tokens | about 5,800 tok/s | 148 tok/s |
 
-8 GB cards are too small. The 8-bit file needs a card with 24 GB.
+8 GB cards are too small. The 8-bit file needs a card with 24 GB, or version 0.5.3, which can [leave experts on the SSD](../2026-12-23-experts-on-ssd/README.md).
 
 > [!IMPORTANT]
 > **These PCs are imitated**, by limiting a PC with an RX 7900 XTX. A real smaller card is slower. If you have such a PC,

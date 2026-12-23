@@ -171,6 +171,27 @@ impl Engine {
     fn save_pages(&mut self) -> Vec<Arc<Vec<u8>>> {
         let count = self.tokens.len().div_ceil(KV_POS);
         let mut kv = Vec::with_capacity(count);
+        // In both layouts kv[i] is the complete image of logical page i.
+        // Streaming keeps index bytes in VRAM even after K/V moved to RAM.
+        // Save them together so a branch can share a page without copying it.
+        if self.win > 0 {
+            for i in 0..count {
+                let mut image = vec![0u8; self.kv_idxb + self.kvkvb];
+                let (idx, data) = image.split_at_mut(self.kv_idxb);
+                self.main.copy_d2h(idx.as_mut_ptr(), self.win_base - ((i + 1) * self.kv_idxb) as Ptr, idx.len());
+                if i < self.first {
+                    // set_aside synchronized both streams before taking the snapshot.
+                    let src = unsafe { self.spill_host.add(i * self.kvkvb) };
+                    data.copy_from_slice(unsafe { std::slice::from_raw_parts(src, data.len()) });
+                } else {
+                    let slot = self.win_base + ((i & self.win_mask as usize) * self.kvkvb) as Ptr;
+                    self.main.copy_d2h(data.as_mut_ptr(), slot, data.len());
+                }
+                kv.push(Arc::new(image));
+            }
+            self.main.sync();
+            return kv;
+        }
         for i in 0..count {
             let j = self.pages.map[self.selected][i];
             let full = i < self.tokens.len() / KV_POS;
@@ -190,6 +211,27 @@ impl Engine {
         kv
     }
     fn load_pages(&mut self, kv: &[Arc<Vec<u8>>], tokens: usize) {
+        if self.win > 0 {
+            self.room((tokens + 1).min(self.max_ctx()), 0);
+            let first = kv.len().saturating_sub(self.win);
+            assert!(first <= self.spill_blocks);
+            for (i, image) in kv.iter().enumerate() {
+                let (idx, data) = image.split_at(self.kv_idxb);
+                assert_eq!(data.len(), self.kvkvb);
+                self.main.copy_h2d(self.win_base - ((i + 1) * self.kv_idxb) as Ptr, idx.as_ptr(), idx.len());
+                if i < first {
+                    let dst = unsafe { self.spill_host.add(i * self.kvkvb) };
+                    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len()); }
+                } else {
+                    let slot = self.win_base + ((i & self.win_mask as usize) * self.kvkvb) as Ptr;
+                    self.main.copy_h2d(slot, data.as_ptr(), data.len());
+                }
+            }
+            self.first = first;
+            self.stage = 0;
+            self.stage_bufs = [0, 0];
+            return;
+        }
         let (moves, upload) = self.pages.restore(self.selected, kv, tokens);
         self.publish_pages(&moves,0);
         for i in upload {

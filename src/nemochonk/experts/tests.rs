@@ -89,6 +89,6 @@ fn packed_weights(e: &[u8]) -> Vec<u8> {
     let w = &e[W_NIB + W_SCL..];
     let mut raw = vec![0u8; W_NIB + W_SCL];
     for b in 0..W_SCL { raw[b*17] = w[W_NIB+b]; raw[b*17+1..b*17+17].copy_from_slice(&w[b*16..b*16+16]); }
-    unsafe { pack2(raw.as_ptr(),p.as_mut_ptr().add(W_NIB+W_SCL)); }
+    unsafe { pack2(raw.as_ptr(), p.as_mut_ptr().add(W_NIB+W_SCL), 0..PIECES); }
     p
 }

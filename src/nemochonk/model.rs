@@ -1,5 +1,5 @@
 // Loading NemoChonk: dense weights to VRAM, all 14336 experts to page-locked RAM, and the plan of the 40 blocks.
-use super::experts::{pack2, SLOT, W_NIB, W_SCL};
+use super::experts::{pack2, PIECES, SLOT, W_NIB, W_SCL};
 use crate::gguf::{self, f32_to_f16, Aligned, Gguf};
 use crate::hip::{self, Ptr, Stream};
 pub use crate::mem::Vram;
@@ -53,6 +53,8 @@ pub struct Model {
     pub head: Mat,
     pub head_read: ReadOp,
     pub store: Store,         // the experts in RAM, by mi * 512 + e
+    names: Vec<String>,       // of the experts' tensors, by block and part: for those that stay on the SSD
+    pub source: Option<Gguf>, // the model file, if there are any
     later: [Vec<Job>; 2],     // what loads them, for the model and for the draft head
     pub host: usize,          // bytes of RAM the rest takes
     pub embed_dev: Ptr,       // page-locked Q8_0 rows, 96 x 34 bytes each, as the GPU addresses them
@@ -257,16 +259,45 @@ impl Model {
         let draft = match draft { None => None, Some(g) => { let (d, n, jobs) = Draft::load(g, threads)?; vram += n; later[1] = jobs; Some(d) } };
         let eps = match g.meta.get("nemochonk.attention.layer_norm_rms_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
         let ctx = g.int("nemochonk.context_length").unwrap_or(1 << 20) as usize;
-        Ok(Model { flash: None, draft, blocks, head, head_read, embed_dev, store: Store::none(), later, host, eps, ctx, vram })
+        Ok(Model { flash: None, draft, blocks, head, head_read, embed_dev, store: Store::none(), names: vec![], source: None, later, host, eps, ctx, vram })
     }
     /// Loads the experts into `places` places in RAM; the ones with an address in `direct` end up there, in VRAM, and only there.
-    pub fn load_experts(&mut self, g: &Gguf, draft: Option<&Gguf>, threads: usize, places: usize, direct: Vec<Ptr>) -> Result<(), String> {
+    /// Those in `skip` stay on the SSD.
+    pub fn load_experts(&mut self, g: &Gguf, draft: Option<&Gguf>, threads: usize, places: usize, direct: Vec<Ptr>, skip: &[bool]) -> Result<(), String> {
         let (t, all) = (std::time::Instant::now(), direct.len());
-        self.store = Store::new(SLOT, places, if places < all { 64 } else { EXPERTS }, 2, direct)?;
+        self.store = Store::new(SLOT, places, if places < all { 64 } else { EXPERTS }, 2, direct, skip.contains(&true))?;
         mem::told(self.store.locked * SLOT, self.store.places - self.store.locked, t);
-        let [main, more] = std::mem::take(&mut self.later);
+        let [mut main, more] = std::mem::take(&mut self.later);
+        if self.store.on_ssd {
+            self.source = Some(g.twin()?);
+            self.store.pieces = [6, 2];
+            self.names = vec![String::new(); MOE * 2];
+            for j in &main { if let Job::Experts { name, mi, which, .. } = j { self.names[mi * 2 + which] = name.clone(); } }
+            main = main.into_iter().flat_map(|j| match j {
+                Job::Experts { name, mi, e0, e1, which } => (e0..e1).filter(|e| !skip[mi * EXPERTS + e]).map(|e| Job::Experts { name: name.clone(), mi, e0: e, e1: e + 1, which }).collect(),
+                j => vec![j],
+            }).collect();
+        }
         run_all(g, main, threads, &self.store, std::ptr::null_mut(), places < all)?;
         if let Some(g) = draft { run_all(g, more, threads, &self.store, std::ptr::null_mut(), places < all)?; }
+        Ok(())
+    }
+    /// Loads part `which` of expert `id` into its place in RAM, by itself.
+    pub fn load_part(&self, g: &Gguf, id: usize, which: usize, buf: &mut Aligned, s: &Stream) -> Result<(), String> {
+        if which >= 6 {
+            let which = which - 6;
+            let j = Job::Experts { name: self.names[id / EXPERTS * 2 + which].clone(), mi: id / EXPERTS, e0: id % EXPERTS, e1: id % EXPERTS + 1, which };
+            return run(g, &j, buf, std::ptr::null_mut(), s, &self.store, std::ptr::null_mut());
+        }
+        // thirds of both matrices: the drive and the processor get through them side by side
+        let (w, i) = (which / 3, which % 3);
+        let n = 768 * 4096 / 3;
+        let d = g.read(g.tensor(&self.names[id / EXPERTS * 2 + w])?, (id % EXPERTS * 3 + i) * n, n, buf)?;
+        unsafe {
+            let dst = self.store.load_to(id).add(w * (W_NIB + W_SCL));
+            if w == 1 { pack2(d.as_ptr(), dst, i * PIECES / 3..(i + 1) * PIECES / 3) } else { pack1(d, dst, i * W_SCL / 3..(i + 1) * W_SCL / 3) }
+        }
+        self.store.loaded(id, SLOT, std::ptr::null_mut(), s);
         Ok(())
     }
     /// How many experts there are, the draft head's included.
@@ -276,6 +307,8 @@ impl Model {
     pub fn slot(&self) -> usize { SLOT }
     pub fn size(&self, _id: usize) -> usize { SLOT }
     /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
+    /// See `Lists`: the kernels need no expert's number.
+    pub fn mark(&self) -> u32 { 0 }
     pub fn cost(&self) -> (f64, f64) { super::experts::COST }
     pub fn timed(&self) -> Option<(f64, f64)> { Some(super::experts::TIMED) }
     pub fn weights(&self, id: usize) -> *const u8 { self.expert(id) }
@@ -358,13 +391,7 @@ fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: 
                 let src = &d[(e - e0) * (W_NIB + W_SCL)..];
                 let id = mi * EXPERTS + e;
                 let dst = unsafe { store.load_to(id).add(which * (W_NIB + W_SCL)) };
-                if *which == 1 { unsafe { pack2(src.as_ptr(), dst) }; store.loaded(id, SLOT, stage, s); continue; }
-                for b in 0..W_SCL {
-                    unsafe {
-                        *dst.add(W_NIB + b) = src[b * 17];
-                        std::ptr::copy_nonoverlapping(src.as_ptr().add(b * 17 + 1), dst.add(b * 16), 16);
-                    }
-                }
+                if *which == 1 { unsafe { pack2(src.as_ptr(), dst, 0..PIECES) } } else { unsafe { pack1(src, dst, 0..W_SCL) } }
                 store.loaded(id, SLOT, stage, s);
             }
         }
@@ -391,6 +418,14 @@ fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: 
         }
     }
     Ok(())
+}
+
+/// The blocks `bs` of W1: the scales go behind all the weights. `src` begins with the first of them, `dst` is all of W1.
+unsafe fn pack1(src: &[u8], dst: *mut u8, bs: std::ops::Range<usize>) {
+    for (x, b) in src.chunks_exact(17).zip(bs) {
+        *dst.add(W_NIB + b) = x[0];
+        std::ptr::copy_nonoverlapping(x.as_ptr().add(1), dst.add(b * 16), 16);
+    }
 }
 
 /// F32 values as Q8_0 blocks: one f16 scale per 32 (the amax over 127), then rounded values (the rounding of qwen4's as_q8).

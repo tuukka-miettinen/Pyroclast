@@ -109,7 +109,7 @@ mod tests {
                 let mut one = vec![[0f32; 32]; 2 * M / 32];
                 let mut many = vec![vec![0f32; 2 * M]; 5];
                 let to: Vec<_> = many.iter_mut().map(|y| y.as_mut_ptr()).collect();
-                macro_rules! k { ($m:ident, $ty:ident) => {{ let m = Matrix::<$ty> { m: k.as_ptr(), n: W1 }; for (i, o) in one.iter_mut().enumerate() { $m::k_rows32::<$ty, 64>(m, i * 32, xp[0], &t[0], o); } $m::k_gemm::<$ty, 64>(m, &xp, 2 * M, &to); }} }
+                macro_rules! k { ($m:ident, $ty:ident) => {{ let m = Matrix::<$ty> { m: k.as_ptr(), n: W1, ext: k[kq::ext_at(W1)..].as_ptr() as _ }; for (i, o) in one.iter_mut().enumerate() { $m::k_rows32::<$ty, 64>(m, i * 32, xp[0], &t[0], o); } $m::k_gemm::<$ty, 64>(m, &xp, 2 * M, &to); }} }
                 macro_rules! all { ($m:ident) => { match which {
                     0 => { for (i, o) in one.iter_mut().enumerate() { $m::rows32::<64>(w.as_ptr(), s.as_ptr(), i * 32, xp[0], o); } $m::gemm::<64>(w.as_ptr(), s.as_ptr(), &xp, 2 * M, &to); }
                     1 => k!($m, Q4_K), 2 => k!($m, Q5_K), _ => k!($m, Q6_K),

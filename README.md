@@ -12,10 +12,22 @@ prefixes, per-request limits, the KV memory budget and optional DFlash2.
 The [Mainframe benchmarks](docs/bench-results/mainframe-optimization-20261223/README.md)
 compare slot counts, latency under load and MTP against DFlash2.
 
-## Linux results
+The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/README.md)
+measures how the number of active clients affects total throughput and the
+speed of each stream on the installed Mainframe build.
 
-This fork includes upstream 0.2.0 through [`99836cd`](https://github.com/AlienTekOrigin/Pyroclast/commit/99836cd9f88871cf7940e767d4c47a5f2133e8c9).
-This update brings Muse Glimmer support, additional Qwen4 weight and KV cache
+## Upstream 0.5.5
+
+The Linux fork includes [AlienTekOrigin/Pyroclast at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
+It adds copy candidates from numbered files, RAM-backed KV streaming for
+single-context runs, optional SSD expert loading, Qwen4 Unbound and the
+upstream Linux monitor. See [Linux settings](LINUX.md#memory-and-diagnostics)
+for how these options interact with multiple slots.
+
+## Earlier Linux results
+
+The earlier Linux build incorporated upstream 0.2.0 through [`99836cd`](https://github.com/AlienTekOrigin/Pyroclast/commit/99836cd9f88871cf7940e767d4c47a5f2133e8c9).
+That update brought Muse Glimmer support, additional Qwen4 weight and KV cache
 formats, the `/status` and `/metrics` endpoints, and better prompt reuse for
 NemoChonk follow-ups with reasoning disabled. The fork keeps the Ubuntu
 launcher, native image decoding, `--allow-host` and prefill tuning options.
@@ -121,11 +133,11 @@ The original project and license are credited below. The following original READ
 ---
 
 <p align="center">
-  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 192 and reads up to 5,350 tokens per second, first token after 171 ms; Qwen4 35B-A3B: writes 284 and reads up to 7,159 tokens per second, first token after 130 ms; Muse Glimmer 1.5 30B: writes 167 and reads up to 1,536 tokens per second, first token after 161 ms">
+  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 196 and reads up to 5,295 tokens per second, first token after 169 ms; Qwen4 35B-A3B: writes 298 and reads up to 7,126 tokens per second, first token after 136 ms; Muse Glimmer 1.5 30B: writes 171 and reads up to 1,500 tokens per second, first token after 162 ms">
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.2-257de0" alt="Version 0.4.2"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.5-257de0" alt="Version 0.5.5"></a>
   <a href="docs/HARDWARE.md"><img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%202%20and%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3; RDNA 2 and 4 experimental"></a>
   <a href="docs/HARDWARE.md#ram-and-system"><img src="https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux-0078D4" alt="Windows 11 and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>
@@ -140,7 +152,7 @@ The original project and license are credited below. The following original READ
 </p>
 
 > [!NOTE]
-> **New, and in need of testers:** 4-bit Qwen4 on [PCs with 32 GB of RAM](docs/bench-results/2026-12-22-table-on-ssd/README.md) and a card with 12 GB or more. It works on [an RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/29); 12 and 16 GB were only measured by limiting a bigger PC
+> **New, and in need of testers:** [NemoChonk and 8-bit Qwen4 with 32 GB of RAM](docs/bench-results/2026-12-23-experts-on-ssd/README.md) and an SSD, so far only measured by limiting a bigger PC. Also 4-bit Qwen4 on [PCs with 32 GB of RAM](docs/bench-results/2026-12-22-table-on-ssd/README.md) and a card with 12 GB or more. It works on [an RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/29); 12 and 16 GB were only measured by limiting a bigger PC
 > ([tell us how it goes](https://github.com/AlienTekOrigin/Pyroclast/issues/29)), and experimental support for the [RX 6000 series](docs/HARDWARE.md#testing-on-an-rx-6000).
 
 Pyroclast runs large AI models on your own PC with one AMD Radeon card. It is written from scratch in Rust, with its own GPU code for every
@@ -150,10 +162,11 @@ model it supports. Chat apps and coding tools connect to it as they would to Ope
 
 | Model | File size | Needs | Longest chat | Option |
 | --- | ---: | --- | ---: | --- |
-| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | 50 GiB | 47 GiB of RAM | 524,288 tokens | `--model nemochonk` |
+| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | 50 GiB | 47 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model nemochonk` |
 | **[Qwen4 35B-A3B, 3-bit](docs/MODELS.md#qwen4-35b-a3b)** 🆕 | 29 GiB | 29 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-3bit` |
 | **[Qwen4 35B-A3B, 4-bit](docs/MODELS.md#qwen4-35b-a3b)** | 34 GiB | 34 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-4bit` |
-| **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM | 524,288 tokens | `--model qwen4` |
+| **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4` |
+| **[Qwen4 35B-A3B Unbound](docs/MODELS.md#qwen4-35b-a3b-unbound)** 🆕 | 34 GiB | 31 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-unbound` |
 | **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** 🆕 | 19 GiB | a 24 GB card | 80,000 tokens or more | `--model muse` |
 | **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 378,880 tokens, about 56,000 with 20 GB | `--model muse-int4` |
 
@@ -164,12 +177,14 @@ All of them read pictures, call tools, answer in JSON and think before they answ
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-dark.svg">
-  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 192 instead of 110 tokens per second, reads 5,043 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 284 instead of 157 tokens per second, reads 6,626 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 191 instead of 122 tokens per second, reads 6,139 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 294 instead of 169 tokens per second, reads 6,725 instead of 5,321. Muse Glimmer 1.5 30B against Avalon: writes 167 instead of 84 tokens per second, reads 1,489 instead of 1,090.">
+  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 196 instead of 110 tokens per second, reads 5,013 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 298 instead of 157 tokens per second, reads 6,631 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 203 instead of 122 tokens per second, reads 6,095 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 305 instead of 169 tokens per second, reads 6,691 instead of 5,321. Muse Glimmer 1.5 30B against Avalon: writes 171 instead of 84 tokens per second, reads 1,453 instead of 1,090.">
 </picture>
 
 Reading speed depends on the length of the prompt, and the lead shrinks with longer ones: with Qwen4 in 8 bits, the two engines are about equal at 32K tokens.
 Pyroclast itself no longer slows down with long prompts of Qwen4: [130,000 tokens are read as fast as 32,000](docs/bench-results/2026-12-22-long-prompts/README.md).
 One quick run each, so small differences mean nothing.
+
+**Writing code:** where a coding tool shows files and the model repeats parts of them, 0.5.5 is [7 to 21% faster than 0.5.3](docs/bench-results/2026-12-23-copies/README.md#with-version-055).
 
 **[All numbers](docs/BENCHMARKS.md)** · [NemoChonk](docs/benchmarks/nemochonk.md) · [Qwen4](docs/benchmarks/qwen4.md) · [Muse Glimmer](docs/benchmarks/muse.md) · [from version to version](docs/benchmarks/versions.md)
 

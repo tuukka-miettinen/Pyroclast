@@ -356,7 +356,7 @@ impl Engine {
             }
             let room = if lead.is_none() && self.opt.guess > 0 { (lane.remaining - 1).min(self.opt.copy.clamp(self.draft_limit(), VT-1)) } else { 0 };
             let text = if room > 0 { self.look.guess(room) } else { vec![] };
-            let copy = !text.is_empty() && (!draft || self.look.rate[self.look.class] > 0.8);
+            let copy = !text.is_empty() && self.look.rate[self.look.class] > if draft { 0.8 } else { 0.4 };
             let wanted = if copy { text.len() } else if draft && self.last_n > 0 { room.min(self.draft_limit()) } else { 0 };
             needs.push((1 + lead.is_some() as usize, wanted, lane.priority));
             proposals.push(Proposal { lead, ids: if copy { text.clone() } else { vec![] }, text, confidence: vec![] });
@@ -431,7 +431,11 @@ impl Slots for Engine {
 
     fn capacity(&self) -> (usize, usize) { (self.page_budget(), KV_POS) }
 
-    fn interleaved_limit(&self) -> usize { self.m.blocks.len() * VT }
+    fn interleaved_limit(&self) -> usize {
+        // Decode may evict a RAM expert that the pipelined SSD reader is
+        // still copying. Alternate at chunk boundaries in that mode.
+        if self.m.store.on_ssd { 0 } else { self.m.blocks.len() * VT }
+    }
 
     // Idle slots may keep a useful prefix until an active request grows.
     fn reclaim(&mut self, free: &[usize], selected: usize, spare: usize) {
@@ -622,6 +626,11 @@ impl Slots for Engine {
         }).unwrap()
     }
 
+    fn sources_for(&mut self, slot: usize, texts: Vec<Vec<u32>>) {
+        let look = self.peers[slot].as_mut().map_or(&mut self.look, |p| &mut p.look);
+        look.sources(texts);
+    }
+
     fn begin(&mut self, ids: &[u32]) -> Reading {
         let plan = self.begin_prompt(ids);
         if self.pages.map[self.selected].len() > ids.len().div_ceil(KV_POS) {
@@ -645,6 +654,7 @@ impl Slots for Engine {
             }
         }
         if ready { return; }
+        self.make_ssd_room();
         let resume = prompts[0].plan.held.is_some();
         if resume {
             let p = self.in_progress.as_ref().unwrap();
@@ -657,13 +667,14 @@ impl Slots for Engine {
         let can_yield = turns.arrivals.is_some() && self.in_progress.is_none()
             && self.parking_left() >= self.opt.chunk.min(plan.end-i) * 3 * H * 4 + STATE;
         let urgent = turns.lanes.iter().any(|l| l.priority > turns.priority);
+        let chunk = if busy && self.m.store.on_ssd { self.opt.chunk.min(512) } else { self.opt.chunk };
         let solo = if busy {
-            mixed_limit(self.opt.chunk, 1, urgent)
+            mixed_limit(chunk, 1, urgent)
         } else if !can_yield && plan.pos == plan.cached && plan.end - plan.pos > 4096 {
             // Probe for arrivals before a large, uninterruptible read.
             self.opt.chunk.min(SUB)
         } else { self.opt.chunk };
-        if busy { self.reserve_turns(turns); }
+        if busy && !self.m.store.on_ssd { self.reserve_turns(turns); }
         if !others.is_empty() {
             // Fork at the earliest substantial split. Two agents might
             // share a few more tokens than the rest of the group.
@@ -697,7 +708,7 @@ impl Slots for Engine {
             // Each prompt owns at least one recurrent step. Limit the
             // total to eight so the ring keeps all inputs and outputs.
             let width = prompts.len();
-            let limit = if busy { mixed_limit(self.opt.chunk, width, urgent) }
+            let limit = if busy { mixed_limit(chunk, width, urgent) }
                 else { (self.opt.chunk / width).min((RING - 1) / width * SUB) };
             let mut chunks = Vec::with_capacity(width);
             let mut rows = vec![];

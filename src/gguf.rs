@@ -162,21 +162,52 @@ fn ple_only(path: &Path) -> bool {
     open_raw(path, false).is_ok_and(|f| one(f).unwrap_or(false)) && open_one(path).is_ok_and(|(_, _, t)| t[0].name == "per_layer_token_embd.weight")
 }
 
+/// The formats of n-gram tables that some kind of model can use.
+pub fn is_table(ty: u32) -> bool { matches!(ty, IQ4_NL | Q8_0 | BF16 | F8) }
+/// A separate n-gram table for a model that has none, or one in a format that cannot be used: a file with "engram" in its name (*.gguf or
+/// *.gguf_file) in the model's folder, in a folder engram there, or the same one folder up.
+pub fn table_near(dir: &Path) -> Option<PathBuf> {
+    let up = dir.parent().unwrap_or(dir);
+    for d in [dir.to_path_buf(), dir.join("engram"), up.to_path_buf(), up.join("engram")] {
+        let Ok(list) = std::fs::read_dir(d) else { continue };
+        let mut v: Vec<PathBuf> = list.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| { let n = name_of(p).to_lowercase(); n.contains("engram") && (n.ends_with(".gguf") || n.ends_with(".gguf_file")) }).collect();
+        v.sort();
+        if let Some(p) = v.into_iter().find(|p| open_one(p).is_ok_and(|(_, _, t)| t.iter().any(|t| t.name == "per_layer_token_embd.weight" && is_table(t.ty)))) { return Some(p); }
+    }
+    None
+}
+
 /// Files that lie beside a model without being part of it: draft models and picture readers.
 pub fn is_draft(name: &str) -> bool { let n = name.to_lowercase(); n.starts_with("mtp") || n.starts_with("dflash") || n.ends_with("-dflash.gguf") }
 pub fn is_companion(name: &str) -> bool { is_draft(name) || name.to_lowercase().contains("mmproj") }
 fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
+/// A split GGUF groups files with the same model name and total part count.
+/// Ignore "-of-" in parent folders and in the unnumbered part of a name.
+fn split_name(name: &str) -> Option<(&str, &str)> {
+    let (head, count) = name.rsplit_once("-of-")?;
+    let (prefix, part) = head.rsplit_once('-')?;
+    let number = |n: &str| n.len() == 5 && n.bytes().all(|c| c.is_ascii_digit());
+    (number(part) && number(count.strip_suffix(".gguf")?)).then_some((prefix, count))
+}
+
 /// The parts of a model given a .gguf file or a folder.
 fn shards(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
-    if path.is_file() && !path.to_string_lossy().contains("-of-") { return Ok(vec![path.into()]); }
+    // A missing model must never resolve to the model or picture reader
+    // beside it. Only an existing shard can select files in its parent.
+    let meta = path.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = name_of(path);
+    let shard = if meta.is_dir() { None } else {
+        let Some(key) = split_name(&name) else { return Ok(vec![path.into()]); };
+        Some(key)
+    };
+    let dir = if shard.is_none() { path } else {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "gguf")).filter(|p| !ple_only(p)).collect();
-    if path.is_file() {
-        let n = path.file_name().unwrap().to_string_lossy().into_owned();
-        let stem = n[..n.find("-of-").unwrap() - 5].to_string();
-        v.retain(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem));
+    if let Some(key) = shard {
+        v.retain(|p| split_name(&name_of(p)) == Some(key));
     } else if v.iter().any(|p| !is_companion(&name_of(p))) {
         v.retain(|p| !is_companion(&name_of(p)));
     }
@@ -221,6 +252,12 @@ impl Gguf {
     }
     pub fn int(&self, k: &str) -> Option<i64> { match self.meta.get(k) { Some(Value::Int(i)) => Some(*i), _ => None } }
     pub fn tensor(&self, name: &str) -> Result<&Tensor, String> { self.tensors.get(name).ok_or_else(|| format!("the model has no tensor {name}")) }
+
+    /// The same files opened once more, for a thread of its own: Windows does the reads through one open file one after another.
+    pub fn twin(&self) -> Result<Gguf, String> {
+        let files = self.paths.iter().map(|p| open_raw(p, true).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
+        Ok(Gguf { meta: HashMap::new(), tensors: self.tensors.clone(), files, paths: self.paths.clone(), dir: self.dir.clone() })
+    }
 
     /// Reads elements [first, first + n) of a tensor; the returned slice lives in `buf`.
     pub fn read<'a>(&self, t: &Tensor, first: usize, n: usize, buf: &'a mut Aligned) -> Result<&'a [u8], String> {
@@ -463,6 +500,17 @@ mod tests {
     }
 
     #[test]
+    fn missing_model_cannot_open_an_unrelated_gguf() {
+        let d = temp_dir("pair-of-models");
+        let p = d.join("mmproj-BF16.gguf");
+        write_gguf(&p, &[], &[T { name: "eyes.weight", ty: F8, dims: &[4], data: &[1, 2, 3, 4] }]);
+        assert_eq!(shards(&p).unwrap(), [p]);
+        assert!(shards(&d.join("UD-Q3_K_XL")).is_err());
+        assert!(shards(&d.join("missing.gguf")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn numbered_shards_unchanged() {
         let d = temp_dir("numbered");
         let a = d.join("qwen-00001-of-00002.gguf");
@@ -477,6 +525,8 @@ mod tests {
         for x in [&m, &n] { std::fs::remove_file(x).unwrap(); }
         let ple = d.join("qwen-PLE.gguf");
         write_gguf(&ple, &[], &[T { name: "per_layer_token_embd.weight", ty: F8, dims: &[4], data: &[9, 10, 11, 12] }]);
+        let other = d.join("qwen-large-00001-of-00002.gguf");
+        write_gguf(&other, &[], &[T { name: "other", ty: F8, dims: &[4], data: &[9, 8, 7, 6] }]);
         assert_eq!(shards(&a).unwrap(), vec![a.clone(), b.clone()]);
         let g = Gguf::open(&a).unwrap();
         assert!(g.tensor("a.weight").is_ok() && g.tensor("b.weight").is_ok());

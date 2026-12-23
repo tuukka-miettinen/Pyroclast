@@ -6,6 +6,7 @@
 | --- | --- |
 | `src/engine.rs` | the engine of NemoChonk and Qwen4: reading, writing, expert cache, guessing |
 | `src/nemochonk/`, `src/qwen4/` | each model's weights, its layers and its experts on the processor (`avx512.rs`, `avx2.rs`) |
+| `src/source.rs` | files from the chat the way the model would write them, for guesses |
 | `src/muse/` | Muse Glimmer: its own engine, draft model, chat layout and picture reader |
 | `kernels/` | the GPU code (C++/HIP), compiled by `build.rs` |
 | `src/picture.rs`, `src/qwen4/eyes.rs` | opening pictures; the picture readers |
@@ -32,4 +33,4 @@ Stop the server before `same` and `check`: only one engine fits on the graphics 
 text unless you pass `--text FILE`; compare two versions with the same file. The rules for changes are in [AGENTS.md](../AGENTS.md).
 
 `pyroclast.ps1` starts and stops the server on the author's PC, together with other engines that are not part of this repository.
-On Linux `run.sh` and `tools/run.sh` take the place of the PowerShell scripts.
+On Linux `pyroclast.sh`, `run.sh` and `tools/run.sh` take the place of the PowerShell scripts.

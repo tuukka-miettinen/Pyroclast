@@ -115,7 +115,7 @@ pub fn rocm_dir() -> Option<PathBuf> {
 
 /// (chip, NemoChonk's kernels, Qwen4's, probe kernels, Qwen4's for 4-bit files, Muse's, Qwen4's for files with NVFP4 experts, Qwen4's for
 /// 3-bit files, Qwen4's for files with experts in i-quants), one entry per chip build.rs compiled for.
-type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
+type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
 static CODES: &[Code] = include!(concat!(env!("OUT_DIR"), "/codes.rs"));
 
 pub struct Gpu { index: i32, pub name: String, pub chip: String, pub total: usize, pub integrated: bool, pub luid: u64, pub pci: String }
@@ -152,6 +152,7 @@ impl Gpu {
     pub fn qwen4(&self) -> &'static [u8] { self.codes().unwrap().2 }
     pub fn qwen4k(&self) -> &'static [u8] { self.codes().unwrap().4 }
     pub fn qwen4k3(&self) -> &'static [u8] { self.codes().unwrap().7 }
+    pub fn qwen4km(&self) -> &'static [u8] { self.codes().unwrap().9 }
     pub fn muse(&self) -> &'static [u8] { self.codes().unwrap().5 }
     pub fn qwen4n(&self) -> &'static [u8] { self.codes().unwrap().6 }
     pub fn qwen4i(&self) -> &'static [u8] { self.codes().unwrap().8 }
@@ -349,6 +350,8 @@ impl Relay {
 }
 
 impl Stream {
+    /// For code that takes a stream and will not use it.
+    pub fn nowhere() -> Stream { Stream(std::ptr::null_mut()) }
     pub fn new() -> Stream {
         let mut s = null_mut();
         ck(unsafe { (api().hipStreamCreateWithFlags)(&mut s, 1) }, "hipStreamCreate");

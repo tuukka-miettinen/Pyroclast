@@ -50,11 +50,12 @@ pub const TIMED: (f64, f64) = (38.2, 133.0);
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) { if wide() { avx512::layer2(e, inter, q, out) } else { avx2::layer2(e, inter, q, out) } }
 /// Brings W2 from the order of the file (rows of blocks: one scale, then 16 bytes for 32 columns) into the one above.
-pub unsafe fn pack2(src: *const u8, dst: *mut u8) {
+/// Only the pieces `qs`; `src` begins with the first of them, `dst` is all of W2.
+pub unsafe fn pack2(src: *const u8, dst: *mut u8, qs: std::ops::Range<usize>) {
     let low = _mm_set1_epi8(15);
-    for q in 0..PIECES {
+    for q in qs.clone() {
         for b in 0..I / 32 {
-            let from = |r: usize| src.add(((q * ROWS + r) * (I / 32) + b) * 17);
+            let from = |r: usize| src.add((((q - qs.start) * ROWS + r) * (I / 32) + b) * 17);
             let to = dst.add(q * I * 64 + b * 32 * 64);
             for g in 0..4 {
                 let (mut x, mut y) = ([_mm_setzero_si128(); 16], [_mm_setzero_si128(); 16]);
@@ -127,7 +128,7 @@ mod tests {
         #[repr(C, align(64))] #[derive(Clone)] struct A { _bytes: [u8; 64] }
         let mut e = vec![A { _bytes: [0; 64] }; SLOT / 64];
         let p = e.as_mut_ptr().cast::<u8>();
-        unsafe { pack2(src.as_ptr(), p.add(W_NIB + W_SCL)) };
+        unsafe { pack2(src.as_ptr(), p.add(W_NIB + W_SCL), 0..PIECES) };
         let inter: Vec<f32> = (0..I).map(|_| if rnd() % 6 == 0 { (rnd() % 1000) as f32 / 100.0 } else { 0.0 }).collect();
         let mut out = vec![0f32; L];
         for q in 0..PIECES { unsafe { layer2(p, inter.as_ptr(), q, out.as_mut_ptr()) }; }

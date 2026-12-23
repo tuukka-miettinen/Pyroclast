@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast through `5528b310dceb1b80fa0dd20d3e76b6bed8a0282a`.
+This fork includes AlienTekOrigin/Pyroclast 0.5.5 through [`2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -67,6 +67,10 @@ and Origin, independent of the port. Tailscale Serve does not require
 While the model loads, `/health` returns HTTP 503 with the engine, version
 and model name. Wait for HTTP 200 and `"status":"ok"` before sending work.
 
+The upstream `./pyroclast.sh` launcher manages its own instance. For a
+systemd installation, keep using `systemctl --user` and the existing unit.
+Only one process can load the model on this machine.
+
 The existing model location convention is retained: `../models/` beside this repo.
 `python3 tools/download_models.py` downloads the supported MXFP4_MOE model, MTP head,
 and vision projector from pinned Hugging Face revisions, checks sizes and SHA-256,
@@ -103,6 +107,10 @@ The flag takes precedence. The default is one. Qwen4 and Muse support one.
 service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
 The [Mainframe measurements](docs/bench-results/mainframe-optimization-20261223/README.md)
 include the tested 5700X settings, the cost of preemption and the DFlash2 comparison.
+See the [balanced worker sweep](docs/bench-results/mainframe-workers-20261223/README.md)
+for active-client counts on an eight-slot server. The server can use idle
+slots for requests as they arrive. Six background clients leave two slots
+for foreground chats without changing the configured limit.
 
 For a quick check, run this from a second shell with the server idle.
 Both requests use the same OpenAI-compatible endpoint.
@@ -147,8 +155,27 @@ curl -fsS http://127.0.0.1:8083/stats
   rows verify speculative proposals, with priority and rotating ties.
   With eight active answers, each can advance one token in the same pass.
   The target samples each answer independently and rejects incorrect drafts.
+- The server prepares potential copies from numbered source files and
+  JSON strings during prefill. Each slot has a separate candidate list
+  even when several requests use the same prefix. The target model
+  verifies copied tokens with the same rules as other draft proposals.
 
 ### Memory and diagnostics
+
+`--kv-spill GIB` uses upstream's single sliding window for NemoChonk
+or Qwen4 with `--parallel 1`. Its default is zero. `--kv-window N` sizes
+the window in 4096-token blocks. Old keys and values move to locked
+host RAM. The GPU keeps the index and stages older layers as needed.
+For multiple slots, use the shared GPU page pool and `--kv-budget`.
+The engine rejects a positive spill size with multiple slots because
+one sliding window cannot track independent positions.
+
+`--ssd auto` allows rare experts to stay on the model drive when the
+weights do not fit in RAM and VRAM. `--ssd off` disables the fallback.
+`--ssd on` can favor extra context when memory is tight. While experts
+are actively streamed from disk, generation resumes at chunk boundaries
+so a decode cannot evict an in-flight expert. With all experts in memory,
+generation can also run between prompt layers.
 
 `--ctx` is a per-request maximum. The GPU arena grows KV on demand, giving
 back expert slots as needed. Admission reserves a prompt, the next turn

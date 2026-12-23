@@ -53,7 +53,8 @@ the ID prefixes in retrieval case R4.
 | `src/mem.rs` | `VirtualAlloc` / `VirtualFree` | `mmap(MAP_PRIVATE\|MAP_ANONYMOUS)` / `munmap` |
 | `src/win.rs` | PDH GPU Adapter Memory counter | `/sys/class/drm/card*/device/mem_info_vram_used` (the busiest card) |
 | `src/picture.rs` | Windows Imaging Component (WIC) | Python 3 + Pillow subprocess (EXIF orientation applied, alpha blended over white) |
-| `run.sh`, `tools/run.sh` | `pyroclast.ps1`, `tools/run.ps1` | the POSIX equivalents |
+| `tools/monitor.py` | sensors from ADL and PDH, a console window | sensors from `/sys/class/drm`, hwmon and `/sys/class/kfd`, a terminal |
+| `pyroclast.sh`, `run.sh`, `tools/run.sh` | `pyroclast.ps1`, `tools/run.ps1` | `pyroclast.sh` starts and stops the server in the background and opens the [live display](USAGE.md#live-display); `run.sh` runs any command in the terminal |
 
 The experts' maths uses AVX-512 or AVX2, whichever the processor has. That is decided at the start and is the same on both systems.
 
@@ -141,4 +142,4 @@ Remove the environment line and restart the service to restore the default.
 - On this host the GPU is power-capped at its stock 303 W; prefill and decode rates vary with card clock state.
 - `PYROCLAST_HIP` overrides only the runtime library path (for example a different ROCm install than the one used to
   build); the build always uses `PYROCLAST_ROCM`.
-- `pyroclast.ps1` and the Windows helper scripts are kept as shipped; they are not used on Linux.
+- `pyroclast.ps1` and the Windows helper scripts are not used on Linux.

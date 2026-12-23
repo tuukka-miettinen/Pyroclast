@@ -56,9 +56,10 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 m.w[off / 8][r] = lo;
                 m.w[off / 8 + 1][r] = hi;
             }
-        } else if constexpr (FMT == K4T || FMT == K5T || FMT == K6T || FMT == I3T || FMT == I4T) { // whole tiles, laid out as for Q8T
-            constexpr int BITS = FMT == K4T ? 4 : FMT == K5T ? 5 : FMT == K6T ? 6 : FMT == I3T ? 3 : 14;
-            const KParts p = kq_parts(w, (i64)rows * K);
+        } else if constexpr (FMT == K4T || FMT == K5T || FMT == K6T || FMT == I3T || FMT == I4T || FMT == K8T || FMT == K40T) { // whole tiles, laid out as for Q8T; s: the upper bits, if they lie apart
+            constexpr int BITS = FMT == K4T ? 4 : FMT == K5T ? 5 : FMT == K6T ? 6 : FMT == I3T ? 3 : FMT == K8T ? 8 : FMT == K40T ? 40 : 14;
+            KParts p = kq_parts(w, (i64)rows * K);
+            if (s) p.ext = (const u32*)s;
 #pragma unroll
             for (int q = l; q < NN * (KS / 32); q += NT) {
                 const int r = q / (KS / 32), off = (q % (KS / 32)) * 32;
@@ -68,6 +69,8 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 u32 e0 = 0, e1 = 0;
                 if constexpr (BITS == 5) e0 = p.ext[b];
                 if constexpr (BITS == 6) { const u32x2 e = ((const u32x2*)p.ext)[b]; e0 = e.x; e1 = e.y; }
+                u32x4 up = {0, 0, 0, 0};
+                if constexpr (BITS == 8) up = ((const u32x4*)p.ext)[b];
                 // the byte q below 0x64 is the f16 number 1024 + q; one multiply-add then gives the weight, rounded to f16 once
                 const f32 c0 = -(k.c0 + 1024.0f * k.a0), c1 = -(k.c1 + 1024.0f * k.a1);
                 f16x8 e[4];
@@ -75,7 +78,8 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 for (int i = 0; i < 4; ++i)
 #pragma unroll
                     for (int h = 0; h < 2; ++h) {
-                        const u32 c = kq_codes<BITS>(v[i], e0, e1, i, h);
+                        u32 c = kq_codes<BITS>(v[i], BITS == 8 ? up[i] : e0, e1, i, h);
+                        if constexpr (BITS == 8) c ^= 0x80808080u;     // weight + 128
                         const f16x2 x = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04010400u)), y = __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, c, 0x04030402u));
                         const f32 a = h ? k.a1 : k.a0, o = h ? c1 : c0;
                         f16x8& d = e[h * 2 + (i >> 1)];

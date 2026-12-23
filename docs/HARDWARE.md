@@ -29,7 +29,8 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 - ✅ **Tested.** Unless it says otherwise, the speeds on this page were measured on the RX 7900 XTX. On the RX 6800 XT its owner ran `probe`, `check` and
   `bench`, not the server or pictures. The RX 7900 XT was used with the server and OpenCode; no `check` or pictures were reported.
 - 🟡 **Should work, but nobody has tried it on such a card yet.** With NemoChonk, the GPU code for these chips gives bit-identical results on an RX 7900 XTX.
-- 🧪 **Experimental: never run on this hardware.** RDNA 4 has its own code for its matrix units, tested only by imitating them on an RX 7900 XTX.
+- 🧪 **Experimental.** RDNA 4 has its own code for its matrix units, tested by imitating them on an RX 7900 XTX. An RX 9070 XT has run `probe`, the test without a model, and
+  [everything it shows is as expected](https://github.com/AlienTekOrigin/Pyroclast/issues/38); a model has not run on RDNA 4 yet.
   For the graphics inside processors, the RDNA 3 code (`gfx1103`) gave the right results on that card too; the RDNA 3.5 code has only been compiled.
 - 🧪 **RDNA 2 (RX 6000) has no matrix units.** Ordinary instructions do their work, so it reads prompts more slowly. That code
   [passed all checks on an RX 7900 XTX](bench-results/2026-12-21-rdna2/README.md), and `probe` and `check` on [an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md) with Windows 10. AMD's [list for Windows](https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/system-requirements.html)
@@ -111,7 +112,7 @@ These are three short rounds each, not the BetterBench runs. With 8 GB it only s
 
 | | Tested | Others |
 | --- | --- | --- |
-| **RAM** | 96 GB, and 32 GB in one report | NemoChonk takes 47 GiB, Qwen4 34 GiB in 4 bits and 53 GiB in 8 bits, parked chats up to 8 GiB more (`--park`). Muse Glimmer needs RAM only for parked chats and its picture reader (3.6 GiB). Qwen4 with 64 GB is untested; the 8-bit file will be very tight there. With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. With NemoChonk that is [tested with the limit lowered](bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. If RAM is short, some experts are kept in graphics memory only, and Qwen4's biggest table stays on the SSD: [see below](#qwen4-with-32-gb-of-ram). |
+| **RAM** | 96 GB, and 32 GB in one report | NemoChonk takes 47 GiB, Qwen4 34 GiB in 4 bits and 53 GiB in 8 bits, parked chats up to 8 GiB more (`--park`). Muse Glimmer needs RAM only for parked chats and its picture reader (3.6 GiB). Qwen4 with 64 GB is untested; the 8-bit file will be very tight there. With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. With NemoChonk that is [tested with the limit lowered](bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. If RAM is short, some experts are kept in graphics memory only, Qwen4's biggest table stays on the SSD ([see below](#qwen4-with-32-gb-of-ram)), and if that is not enough, [the rarest experts too](#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram). |
 | **System** | Windows 11 | Windows 10 worked in [one report](bench-results/2026-12-22-rx-6800-xt/README.md). **Linux works too:** ported and tested by [tanc](https://github.com/tanc) on Fedora with NemoChonk, and by [tuukka-miettinen](https://github.com/tuukka-miettinen) on Ubuntu with NemoChonk and both Qwen4 files. See [Pyroclast on Linux](LINUX-PORT.md). Muse Glimmer has not been tried there yet. macOS: no. |
 | **GPU software** | ROCm 10.2 for Windows | On Linux ROCm 10.2 and HIP 7.1, an earlier version of the port also with ROCm 7.10. Other versions are untested. |
 
@@ -136,9 +137,28 @@ RX 7900 XTX limited with `--card`, with 8 threads and AVX2. Of the 25 GiB that a
 - **It needs an SSD**, best an NVMe one: a prompt of 8,000 tokens takes about 80,000 small reads. The test PC's WD SN850X does about 700,000 per second. On a hard disk
   Pyroclast does not try.
 - **Against Avalon** on an imitated 12 GB card: [reads 1.2 to 10 times as fast, writes 30% faster](bench-results/2026-12-22-table-on-ssd/README.md#against-avalon).
-- NemoChonk does not fit into 32 GB: its experts alone take 46 GiB.
 
 [All runs, and how it works](bench-results/2026-12-22-table-on-ssd/README.md).
+
+### NemoChonk and 8-bit Qwen4 with 32 GB of RAM
+
+These two do not fit into 32 GB of RAM and a graphics card. Since 0.5.3 the experts that are needed least stay on the SSD, and Pyroclast reads one when a token needs it. The answers
+are as good as with enough RAM. The same imitated PCs as above, with AVX-512:
+
+| Model | Card | Longest chat | Reads 2,000 tokens | Reads 12,000 tokens | Writes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| NemoChonk | 24 GB | 65,536 | 1,240 to 1,430 tok/s | 3,000 to 3,190 tok/s | 110 to 150 tok/s |
+| NemoChonk | 12 GB | 65,536 | 640 to 760 tok/s | 1,820 to 2,030 tok/s | 52 to 68 tok/s |
+| Qwen4, 8-bit | 24 GB, `--ssd on` | 65,536 | 3,430 to 4,280 tok/s | 5,960 to 6,430 tok/s | 153 to 223 tok/s |
+| Qwen4, 8-bit | 16 GB | 65,536 | 1,100 to 2,510 tok/s | 3,870 to 4,340 tok/s | 89 to 131 tok/s |
+| Qwen4, 8-bit | 12 GB | 65,536 | 860 to 1,720 tok/s | 3,010 to 3,490 tok/s | 61 to 111 tok/s |
+
+- **No real PC of this size has tried it yet.** A real smaller card is slower in itself. [Tell us how it goes](https://github.com/AlienTekOrigin/Pyroclast/issues/42).
+- **It needs a fast SSD.** The test PC's WD SN850X (PCIe 4.0) delivers an expert in about 0.9 ms. If a drive takes more than 6 ms, Pyroclast does not start and says so.
+- **Short prompts suffer most.** They need many rare experts for few tokens. With enough RAM, NemoChonk reads 2,000 tokens at about 4,400 tok/s.
+- With 32 GB of RAM, 3- and 4-bit Qwen4 are faster.
+
+[All runs, and how it works](bench-results/2026-12-23-experts-on-ssd/README.md).
 
 ## Processors
 

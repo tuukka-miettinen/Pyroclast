@@ -6,3 +6,4 @@ logs/
 *.eprof
 __pycache__/
 last-validation-path.txt
+settings.json

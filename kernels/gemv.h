@@ -17,19 +17,22 @@ DEV f32 act(f32 x) { return x; }
 #endif
 
 // ================================================================ weight formats
-enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T, I3T, I4T, KR4, KR5, XR4, IQ8T, IQ4T, IQ4XT }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, XR4, NV4T, IQ*: see below
+enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T, I3T, I4T, KR4, KR5, XR4, IQ8T, IQ4T, IQ4XT, K8T, K40T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, XR4, NV4T, IQ*: see below
 
 // The K formats of 4-bit files, 4 to 6 bits per weight (see src/qwen4/kq.rs): the low four bits of 32 weights in 16 bytes, byte j
 // holding weights j and j + 16; two bytes per 32 weights to scale them; two f16 per 256 weights of a row; the upper bits.
 // Word i of the low bits has weights 4i .. 4i + 3 (`second`: 16 more); a byte of the result is one weight's whole number q.
 // Two formats of 3-bit files lie the same way, without upper bits: BITS 3 (IQ3_S: q = (v + 15) / 2 of the odd numbers v from -15 to 15)
 // and BITS 14 (IQ4_XS: 4 bits pick one of 16 numbers; q is that number + 128).
+// So do two formats of files with mixed experts, whose two bytes per 32 weights are one f16: BITS 8 (Q8_0: a signed byte, its upper four
+// bits apart like the lower ones; e0 is word i of them) and BITS 40 (Q4_0: q - 8).
 template <int BITS> DEV u32 kq_codes(u32 low, u32 e0, u32 e1, int i, bool second) {
     u32 q = (second ? low >> 4 : low) & 0x0F0F0F0Fu;
     if constexpr (BITS == 14) {
         const u32 c = q & 0x07070707u, top = q >> 3 & 0x01010101u, m = (top << 8) - top;
         return (__builtin_amdgcn_perm(0xF1D9C5B5u, 0xA6998D81u, c) & m) | (__builtin_amdgcn_perm(0x766A5D4Fu, 0x3F2D1801u, c) & ~m);
     }
+    if constexpr (BITS == 8) q |= ((second ? e0 >> 4 : e0) & 0x0F0F0F0Fu) << 4;
     if constexpr (BITS == 5 || BITS == 6) q |= (e0 >> (second ? 4 + i : i) & 0x01010101u) << 4;
     if constexpr (BITS == 6) q |= (e1 >> (second ? 4 + i : i) & 0x01010101u) << 5;
     return q;
@@ -40,6 +43,7 @@ template <int BITS, class Two> DEV KScale kq_scale(u32 sc, Two d) {
     KScale k;
     if constexpr (BITS == 6) { k.a0 = (f32)d.x * (f32)(i32)(i8)sc; k.a1 = (f32)d.x * (f32)(i32)(i8)(sc >> 8); k.c0 = 32.0f * k.a0; k.c1 = 32.0f * k.a1; }
     else if constexpr (BITS == 3) { const f32 a = (f32)d.x * (f32)(sc & 255); k.a0 = k.a1 = 2.0f * a; k.c0 = k.c1 = 15.0f * a; }
+    else if constexpr (BITS == 8 || BITS == 40) { k.a0 = k.a1 = (f32)__builtin_bit_cast(f16, (u16)sc); k.c0 = k.c1 = (BITS == 8 ? 128.0f : 8.0f) * k.a0; }
     else if constexpr (BITS == 14) { k.a0 = k.a1 = (f32)d.x * (f32)(i32)(i8)sc; k.c0 = k.c1 = 128.0f * k.a0; }
     else { k.a0 = k.a1 = (f32)d.x * (f32)(sc & 255); k.c0 = k.c1 = (f32)d.y * (f32)(sc >> 8 & 255); }
     return k;

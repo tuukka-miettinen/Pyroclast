@@ -2,9 +2,72 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
-## Unreleased
+## 0.5.5 - 2026-12-23
 
+**Faster**
+- NemoChonk and Qwen4 write 2 to 6% faster than with 0.5.4. In BetterBench, 4-bit Qwen4 goes from 284 to 298 tokens per second, 8-bit from 192 to 203, 3-bit from 292 to 305,
+  Unbound from 286 to 292 and NemoChonk from 189 to 196. While it waited for the graphics card, the processor used to take short naps, and so saw the words of a step about 0.3 ms late;
+  a step takes about 9 ms. Now it stays awake, for about 2% more processor time. [Measurements](docs/bench-results/v0.5.5/README.md).
+
+The texts are the same as before. Reading and the six [coding tasks](docs/bench-results/2026-12-23-copies/README.md#with-version-055) are about as fast as with 0.5.4 (NemoChonk's coding tasks 1% slower, within what one
+run can tell). Nothing changes for Muse Glimmer, which already waited this way.
+
+## 0.5.4 - 2026-12-23
+
+**Faster**
+- Coding answers that repeat code: on six typical requests of a coding tool, 4-bit Qwen4 writes 20% faster (312 to 376 tokens per second), 8-bit Qwen4 16%, Muse Glimmer INT4 14% and
+  NemoChonk 8%. Whole files gain most, up to 39%. Coding tools show files with line numbers, which the model leaves out when it writes the code back; Pyroclast now guesses from the files
+  without the numbers. [Measurements](docs/bench-results/2026-12-23-copies/README.md).
+- Qwen4 checks up to six tokens per pass instead of four, on cards with 22 GB or more. This takes about 130 MB of graphics memory. Smaller cards keep four, and their memory.
+
+Ordinary chats and reading are as fast as before, and the first token comes as soon as before. Guesses still never change an answer.
+
+## 0.5.3 - 2026-12-23
+
+**New**
+- Models that do not fit into graphics memory and RAM together: the experts that are needed least stay in the model file on the SSD and are read when one is needed. NemoChonk now starts
+  on PCs with 32 GB of RAM, and so does 8-bit Qwen4 with cards under 24 GB. The answers are as good as before, and nothing is ever written to the drive. Asked for by FasterFall (#42).
+  On a PC limited to a 24 GB card and 32 GB of RAM, NemoChonk writes 110 to 150 tokens per second; prompts are read much slower than with enough RAM. Not yet tried on a real PC of that size.
+  [Measurements](docs/bench-results/2026-12-23-experts-on-ssd/README.md).
+- `--ssd on` does the same for longer chats: 8-bit Qwen4 with a 24 GB card and 32 GB of RAM gets 65,536 tokens instead of 36,864. `--ssd off` never uses the SSD.
+  Also on the settings page of the live display ("Rarest experts"). For NemoChonk and Qwen4; Muse Glimmer has no experts.
+
+Nothing changes on PCs where the model fits: the same texts at the same speed, and the graphics card runs the same instructions as in 0.5.2.
+
+## 0.5.2 - 2026-12-23
+
+**New**
+- New model: Qwen4 35B-A3B Unbound (version 2.0, the "Paired" Q4_K_M file), with its draft head and pictures, started with `--model qwen4-unbound`. It is as fast as 4-bit Qwen4: it
+  writes 287 and reads up to 7,205 tokens per second. Its experts have 4, 6 or 8 bits, another mix in every layer, and nothing is rounded.
+  [How to get it](docs/MODELS.md#qwen4-35b-a3b-unbound) · [measurements](docs/bench-results/2026-12-23-qwen4-unbound/README.md).
+- A model without a word table for its layers finds one by itself: a file with "engram" in its name, in the model's folder, the one above, or a folder `engram` in either.
+- First report from a real RDNA 4 card: on an RX 9070 XT, `probe` shows what was expected. No model has run there yet. By SeanCreations15 (#38).
+
+The other models write the same texts and are as fast as before. All of them were [measured again](docs/benchmarks/versions.md).
+
+## 0.5.1 - 2026-12-23
+
+**New**
+- The live display and its settings page also run on Linux. `./pyroclast.sh start qwen4-4bit` starts a model in the background and opens the window; `stop`, `status` and `restart` do what they
+  say. Tried on Ubuntu 22.04 and 24.04 in seven terminal programs, but not yet with a real graphics card: if a number looks wrong, please open an issue. [More](docs/USAGE.md#live-display).
+
+Only scripts have changed: the engine is the same as in 0.5.0.
+
+## 0.5.0 - 2026-12-23
+
+**New**
+- Old parts of a long chat can move from the graphics card to RAM, with the same answers: `--kv-spill GIB`. It is meant for small cards. With a card limited to 12 GB, 4-bit Qwen4 has
+  room for 311,296 tokens instead of 192,512, and with 128K tokens in the chat it writes 22% faster. Reading is as fast as before. It is off by default: with 24 GB, Qwen4 writes
+  about 10% slower with it, and short chats gain nothing. For NemoChonk and Qwen4, not for Muse Glimmer. By [noctrex](https://github.com/noctrex) (#25, asked for in #23).
+  [Options](docs/USAGE.md#start-options) · [measurements](docs/bench-results/2026-12-23-kv-spill/README.md).
+- The live display has a settings page (key S): 16 start options with a sentence on each, kept for every model in `settings.json`. Enter restarts the model with them; if it does not start,
+  the settings before come back. [More](docs/USAGE.md#settings).
 - `--model muse-int4` starts the INT4 files of Muse Glimmer from `models\Muse-Glimmer-1.5-30B-INT4`, also in `pyroclast.ps1`.
+
+**Fixed**
+- `pyroclast.ps1` can stop Pyroclast on PCs that do not have the scripts of the author's other engines.
+
+Nothing changes without the new options: the graphics card runs the same instructions as in 0.4.2. The benchmarks were therefore not repeated.
 
 ## 0.4.2 - 2026-12-22
 

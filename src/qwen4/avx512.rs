@@ -1,9 +1,9 @@
 // The experts' maths with AVX-512. avx2.rs does the same sums in the same order: change both together.
 use super::experts::{place, TILE};
 use super::iq;
-use super::kq::{ext_at, Matrix, Scales, NL};
+use super::kq::{Matrix, Scales, NL};
 use super::nv::UE;
-use crate::gguf::{IQ4_XS, Q5_K, Q6_K};
+use crate::gguf::{IQ4_XS, Q5_K, Q6_K, Q8_0};
 use std::arch::x86_64::*;
 
 /// x / (1 + e^-x)
@@ -109,6 +109,12 @@ unsafe fn k_block<const TY: u32>(low: *const u8, ext: *const u32, k: usize) -> (
     let mut q = _mm256_set_m128i(_mm_and_si128(_mm_srli_epi16::<4>(v), f), _mm_and_si128(v, f));
     let upper = |p: *const u32| _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(p.read_unaligned() as i32), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)), _mm256_set1_epi8(1));
     if TY == IQ4_XS { q = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128(NL.as_ptr() as _)), q); }
+    if TY == Q8_0 { // signed: the upper 4 bits lie like the lower ones
+        let u = _mm_loadu_si128((ext as *const u8).add(k * 16) as _);
+        let f = _mm_set1_epi8(-16);
+        let q = _mm256_or_si256(q, _mm256_set_m128i(_mm_and_si128(u, f), _mm_and_si128(_mm_slli_epi16::<4>(u), f)));
+        return (_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm256_castsi256_si128(q))), _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm256_extracti128_si256::<1>(q))));
+    }
     if TY == Q5_K { q = _mm256_or_si256(q, _mm256_slli_epi16::<4>(upper(ext.add(k)))); }
     if TY == Q6_K { q = _mm256_or_si256(q, _mm256_or_si256(_mm256_slli_epi16::<4>(upper(ext.add(k * 2))), _mm256_slli_epi16::<5>(upper(ext.add(k * 2 + 1))))); }
     (_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_castsi256_si128(q))), _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_extracti128_si256::<1>(q))))
@@ -120,7 +126,7 @@ pub unsafe fn k_rows32<const TY: u32, const KB: usize>(m: Matrix<TY>, q: usize, 
     let mut a = [_mm512_setzero_ps(); 32];
     let mut off = [0f32; 32];
     let mut s = Scales::new();
-    let ext = m.m.add(ext_at(m.n)) as *const u32;
+    let ext = m.ext;
     for c in (0..KB).step_by(2) {
         let at = place(q, c, KB);
         if c + 2 < KB { for l in 0..16 { _mm_prefetch::<_MM_HINT_T0>(m.m.add((at + TILE * 2) * 16 + l * 64) as _); } }
@@ -157,7 +163,7 @@ pub unsafe fn k_gemm<const TY: u32, const KB: usize>(m: Matrix<TY>, x: &[*const 
     let mut piece = Piece([0.0; 16 * 64]);
     let pp = piece.0.as_mut_ptr();
     let mut s = Scales::new();
-    let ext = m.m.add(ext_at(m.n)) as *const u32;
+    let ext = m.ext;
     for q in (0..rows).step_by(16) {
         let mut a = [[_mm512_setzero_ps(); 16]; 32];
         for c in (0..KB).step_by(2) {

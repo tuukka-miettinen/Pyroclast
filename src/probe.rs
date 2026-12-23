@@ -249,7 +249,7 @@ fn verify_expert(module: &Module, stream: &Stream) -> Result<(), String> {
     }
     let mut raw = vec![0u8; W_NIB + W_SCL];
     for b in 0..W_SCL { raw[b*17] = weights[2*W_NIB+W_SCL+b]; raw[b*17+1..b*17+17].copy_from_slice(&weights[W_NIB+W_SCL+b*16..W_NIB+W_SCL+b*16+16]); }
-    unsafe { experts::pack2(raw.as_ptr(), weights.as_mut_ptr().add(W_NIB+W_SCL)); }
+    unsafe { experts::pack2(raw.as_ptr(), weights.as_mut_ptr().add(W_NIB+W_SCL), 0..experts::PIECES); }
     let input: Vec<f32> = (0..L).map(|i| ((i * 13 % 101) as f32 - 50.0) / 97.0).collect();
     let (w, x, mid, out) = (malloc(SLOT), malloc(L * 4), malloc(I * 4), malloc(L * 4));
     stream.copy_h2d(w, weights.as_ptr(), SLOT);
