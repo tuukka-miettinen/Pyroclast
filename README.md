@@ -23,6 +23,8 @@ It adds copy candidates from numbered files, RAM-backed KV streaming for
 single-context runs, optional SSD expert loading, Qwen4 Unbound and the
 upstream Linux monitor. See [Linux settings](LINUX.md#memory-and-diagnostics)
 for how these options interact with multiple slots.
+The [Mainframe merge report](docs/bench-results/mainframe-upstream-055-20261223/README.md)
+compares the two versions on the same RX 7900 XTX.
 
 ## Earlier Linux results
 

@@ -111,6 +111,8 @@ See the [balanced worker sweep](docs/bench-results/mainframe-workers-20261223/RE
 for active-client counts on an eight-slot server. The server can use idle
 slots for requests as they arrive. Six background clients leave two slots
 for foreground chats without changing the configured limit.
+The [0.5.5 merge results](docs/bench-results/mainframe-upstream-055-20261223/README.md)
+cover the standard benchmark, mixed requests and correctness checks.
 
 For a quick check, run this from a second shell with the server idle.
 Both requests use the same OpenAI-compatible endpoint.
@@ -169,6 +171,12 @@ host RAM. The GPU keeps the index and stages older layers as needed.
 For multiple slots, use the shared GPU page pool and `--kv-budget`.
 The engine rejects a positive spill size with multiple slots because
 one sliding window cannot track independent positions.
+
+For example, to exercise streaming with a small window, start the
+single-slot server with `--parallel 1 --chunk 4096 --kv-window 2 --kv-spill 1`.
+Leave `--kv-window` unset to let the engine choose a window for the
+configured chunk size. An explicit two-block window needs a chunk
+of at most 4,096 tokens.
 
 `--ssd auto` allows rare experts to stay on the model drive when the
 weights do not fit in RAM and VRAM. `--ssd off` disables the fallback.
@@ -251,7 +259,7 @@ All concurrent clients can use 8083.
 
 ```bash
 python3 tools/server_test.py
-for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity vision_batch
+for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity vision_batch source_batch
 do
     python3 "tools/${suite}_test.py" 8083 || exit 1
 done
@@ -261,6 +269,8 @@ Use a separate test session with `--parallel 8 --ctx 8192 --kv-budget 36864`
 for `tools/pressure_test.py`. Stop one engine before starting another.
 
 Run `python3 tools/bench.py` for the standard single-client protocol.
+[tools/bench_workers.py](tools/bench_workers.py) rotates a balanced set
+of tasks through one to eight clients on the same eight-slot instance.
 [tools/bench_agents.py](tools/bench_agents.py) measures synchronized
 batches, mixed reads and late arrivals. [tools/bench_load.py](tools/bench_load.py)
 keeps workers busy while a foreground chat joins. Set `--settings` to the
