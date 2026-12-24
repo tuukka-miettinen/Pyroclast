@@ -46,6 +46,9 @@ Layout:
 
 Rules of the road:
 
+- Keep [the Mainframe fork differences](docs/FORK-DIFFERENCES.md) current with feature changes and
+  upstream merges. Review the summary, stage new files and run `python3 tools/fork_diff.py` followed
+  by `python3 tools/fork_diff.py --check`. The page explains how to update the upstream revision.
 - Only one engine fits in VRAM/RAM. Never start a second Pyroclast (its `bench`/`check`/`same`/`profile`
   load the model too) while the server is up, and stop the server before running them.
 - Every measured number needs its machine and settings. Run `python tools/bench.py` and keep the run

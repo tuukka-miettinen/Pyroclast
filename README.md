@@ -5,11 +5,13 @@
 > I run several coding agents on a single Radeon RX 7900 XTX (24 GiB), a Ryzen 7 5700X and 96 GiB of RAM.
 > The [recommended settings](LINUX.md#concurrent-agents-on-one-radeon) reflect that hardware and workload.
 
+See [how this fork differs from upstream](docs/FORK-DIFFERENCES.md) for the feature list, Mainframe settings and a file-by-file comparison.
+
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
 ## Concurrent NemoChonk chats
 
-Run one server with `tools/run-linux.sh serve --parallel 8`.
+Run one server with `tools/run-linux.sh serve --parallel 8 --ctx 524288`.
 Point each agent at `http://127.0.0.1:8083/v1`. The main agent can send
 `"priority": 50` in the request body. Workers default to priority zero.
 The [Linux guide](LINUX.md#concurrent-agents-on-one-radeon) covers shared
@@ -19,7 +21,7 @@ compare slot counts, latency under load and MTP against DFlash2.
 
 The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/README.md)
 measures how the number of active clients affects total throughput and the
-speed of each stream on the installed Mainframe build.
+speed of each stream on the December 23 Mainframe build.
 
 ## Upstream 0.5.5
 
@@ -77,8 +79,8 @@ and [NemoChonk benchmark run](docs/bench-results/2026-12-21-pyroclast-xtx-072154
 
 ## Linux performance tuning (December 21)
 
-On the Ryzen 7 5700X / RX 7900 XTX Linux test machine, the tuned NemoChonk
-configuration uses a 262,144-token context, 8 CPU workers, 2 GiB VRAM reserve,
+On the Ryzen 7 5700X / RX 7900 XTX Linux test machine, the December 21
+configuration used a 262,144-token context, 8 CPU workers, 2 GiB VRAM reserve,
 16,384-token chunks, and the prefill scheduling options below. Each API column
 is one run of `tools/bench.py --rounds 1` against a freshly started server.
 

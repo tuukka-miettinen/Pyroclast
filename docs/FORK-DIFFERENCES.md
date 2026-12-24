@@ -1,0 +1,80 @@
+# Mainframe fork differences
+
+This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in my home server. The default branch is `linux-avx2`. The [file inventory](#file-inventory) pins the upstream revision used for this comparison.
+
+## What changes for an agent
+
+| Area | How the fork differs from upstream | Implementation |
+| --- | --- | --- |
+| Concurrent requests | One NemoChonk process accepts up to eight slots with `--parallel`. Agents can all use the same OpenAI-compatible URL. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
+| Prompt processing | Independent prompts can share a prefill batch. A long prompt can yield between layers while other slots decode. An interrupted read can resume from GPU scratch or spill to RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
+| Agent priority | Requests accept integer `priority` from −100 to 100. Higher values enter first. A foreground job can displace an eligible background job when the RAM parking budget allows. | [Scheduling rules](../LINUX.md#scheduling) |
+| Context memory | Slots draw from a shared pool of 4,096-token pages. The scheduler reserves room as each answer grows. `--kv-budget` can cap the pool. Identical full pages can be shared until a branch writes to them. | [Pages](../src/kv_pages.rs), [admission](../src/kv_budget.rs) and [checkpoints](../src/checkpoints.rs) |
+| Prefix reuse | Slots can reuse another slot’s matching prefix. `--tail-checkpoint on` saves intermediate recurrent states so a revised question can reuse most of a long document. | [Graph](../src/nemochonk/graph.rs) and [branch tests](../tools/branch_test.py) |
+| Speculative decoding | The target verifies proposals for several agents together. Unused rows go to draft tokens, with priority and rotating ties. The fork adds optional NemoChonk DFlash2 support and separate copy candidates per slot. | [Drafts](../src/nemochonk/dflash.rs) and [GPU verification](../kernels/nemo_dflash.h) |
+| Hermes and code | Agents can enable `pyroclast_cache_tools` to reuse the exact tokenizations of matching tool catalogs and tool results. The engine keeps separate source candidates for each concurrent request. | [Prompt layout](../src/prompt.rs), [tokenizer](../src/tok.rs) and [concurrent copies](../tools/source_batch_test.py) |
+| Monitoring | `/props` reports the number of slots. `/stats` exposes simultaneous decoders, shared KV bytes, reservations, yields, interruptions and preemptions. | [Counters and memory limits](../LINUX.md#memory-and-diagnostics) |
+
+## What changes under the hood
+
+| Area | Changes maintained here |
+| --- | --- |
+| Expert placement | [Offline calibration](../LINUX.md#expert-placement-and-repeatability) counts expert use on a separate prompt set. The optional profile guides initial placement. Multiple slots share an adaptive expert cache. A long prompt has limited influence on that cache. |
+| Prefill and decode | The fork adds configurable CPU cost, staging depth, event flushing and prefetching for missing experts. The [AVX2 implementation](../src/nemochonk/avx2.rs) shares work across tokens routed to the same expert. [Radeon kernels](../kernels/nemochonk.cpp) handle packed requests, per-lane state and batched sampling. |
+| Linux runtime | [Linux setup](../LINUX.md) covers the toolchain pin, local ROCm and compiler overrides, CPU affinity, explicit SIMD selection, memory mapping and optional huge pages. The fork adjusts HIP event handling, checks split GGUF selection and supports buffered weight reads with cache eviction. |
+| Images and deployment | The fork includes native GdkPixbuf image decoding, optional upstream Pillow decoding, launch scripts and [systemd examples](../packaging). Proxy settings include an explicit allowed hostname and Tailscale host discovery. [Hotspot pacing](../src/thermal.rs) is optional. |
+| Validation | The fork adds packed-versus-solo comparisons, concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py) and [Mainframe measurements](bench-results/mainframe-upstream-055-20261223/README.md). |
+
+## What comes from upstream
+
+Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides the underlying Qwen4 and Muse models, SSD expert loading, single-context KV streaming and the Linux monitor. The fork keeps these features. Its multi-slot scheduler is specific to NemoChonk. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
+
+## Mainframe settings
+
+The [normal Mainframe configuration](../LINUX.md#concurrent-agents-on-one-radeon) uses a 524,288-token per-request limit, eight slots and one model instance. The listeners on ports 8083 and 8082 share that instance. Slots share physical capacity, so eight slots do not guarantee eight full-length contexts. The service uses MTP by default. Local model files, expert profiles and systemd overrides live on the server. Installing the source alone leaves those deployment choices to the operator.
+
+The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
+
+## Keeping this page current
+
+Review the two tables whenever a feature lands or an upstream merge changes ownership. Stage new files first. The helper compares tracked files, including working-tree edits, with the recorded upstream commit. It never fetches or merges anything.
+
+```bash
+python3 tools/fork_diff.py
+python3 tools/fork_diff.py --check
+```
+
+For a partial commit, use `python3 tools/fork_diff.py --staged`. Stage the updated page and run `python3 tools/fork_diff.py --staged --check` to verify exactly what the commit will contain.
+
+After merging an updated upstream branch, refresh the comparison with the last common commit and review the generated changes before committing. When a local `upstream/main` reference exists, the helper also reports newer upstream merges. A clone with only `origin` can use the recorded commit as long as that commit is present in its history.
+
+```bash
+python3 tools/fork_diff.py --base "$(git merge-base HEAD upstream/main)"
+git diff -- docs/FORK-DIFFERENCES.md
+```
+
+## File inventory
+
+<!-- fork-inventory 2d70b1186f374165f31bf0cc6dc6e7b2a24c904d -->
+Compared with [AlienTekOrigin at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d...linux-avx2).
+
+| Directory | Change | Files |
+| --- | --- | --- |
+| `.` | new | `LINUX.md` |
+| `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
+| `docs` | new | `FORK-DIFFERENCES.md` |
+| `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
+| `docs/bench-results` | new | 253 benchmark and report files |
+| `kernels` | new | `nemo_dflash.h` |
+| `kernels` | changed | `gemm.h`, `nemochonk.cpp`, `sample.h` |
+| `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
+| `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
+| `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `hip.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `rows.rs`, `run.rs`, `server.rs`, `tok.rs`, `win.rs` |
+| `src/cpu` | new | `tests.rs` |
+| `src/nemochonk` | new | `dflash.rs` |
+| `src/nemochonk` | changed | `avx2.rs`, `experts.rs`, `graph.rs`, `model.rs` |
+| `src/nemochonk/experts` | new | `tests.rs` |
+| `src/qwen4` | changed | `graph.rs`, `maths.rs` |
+| `tools` | new | `batch_interrupt_test.py`, `bench_agents.py`, `bench_linux_power.py`, `bench_load.py`, `bench_summary.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `interrupt_test.py`, `pages_test.py`, `pressure_test.py`, `reader_test.py`, `run-linux.sh`, `source_batch_test.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
+| `tools` | changed | `bench.py`, `server_test.py` |
+<!-- /fork-inventory -->

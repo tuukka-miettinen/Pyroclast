@@ -98,8 +98,14 @@ Use one NemoChonk process. Every agent sends its normal chat requests to
 the same process and queue. A second model process would compete for its memory.
 
 ```bash
-tools/run-linux.sh serve --parallel 8 --port 8083,8082 --ctx 262144
+tools/run-linux.sh serve --parallel 8 --port 8083,8082 --ctx 524288
 ```
+
+Mainframe uses 524,288 tokens as the normal per-request limit. Context
+pages grow on demand. The total available to concurrent requests depends
+on the model, draft head and memory reservation. Check `kv_capacity_tokens`
+on `/stats` before planning several long jobs. Some older measurements
+and example service files below used a 262,144-token limit.
 
 Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
 The flag takes precedence. The default is one. Qwen4 and Muse support one.
