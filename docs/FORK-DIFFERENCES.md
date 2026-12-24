@@ -70,7 +70,7 @@ Compared with [AlienTekOrigin at `2d70b11`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 261 benchmark and report files |
+| `docs/bench-results` | new | 262 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
 | `kernels` | changed | `gemm.h`, `nemochonk.cpp`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |

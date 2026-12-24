@@ -37,7 +37,12 @@ The three workloads above use synthetic inputs sent to the chat API.
 The [repeat runs](#repeating-the-comparison-in-both-orders) check the
 effect of test order. Changes of a few percent can be run-to-run
 variation. [Context limits](#context-limits) and [hotspot readings](#gpu-temperature-during-long-reads)
-cover a separate 1M run. See the [correctness checks](#correctness),
+describe a separate 1M run. The [installed service checks](#installed-service-checks)
+cover actual Pi and Hermes clients, [large tool histories](#large-tool-histories-in-1m-mode)
+and [foreground latency](#priority-with-all-eight-slots-in-use). With eight busy workers,
+setting the main agent’s priority to 50 cut the initial median wait
+from 2.46 to 0.19 seconds at a 1.9% cost in total throughput.
+See the [correctness checks](#correctness),
 [commands](#reproduction) and [numeric results](metrics.json) for the
 two executable hashes and the measurements behind the tables.
 
@@ -747,6 +752,222 @@ The Python checks also covered the worker rotation, all 90 original
 archive requests, the larger optional fixtures, sensor sampling and
 service recovery on interruption or startup failure.
 
+## Installed service checks
+
+The [installed build](https://github.com/tuukka-miettinen/Pyroclast/commit/b21de3f58aa49a898cc7f6ad0d8c18afc1ab30a2)
+serves both 8083 and 8082 from one process. It uses eight slots, 64
+host checkpoints and a 524,288-token window. The shared KV pool
+reported 1,544,192 tokens. See [live.json](live.json)
+for both builds, the service settings and the measured data.
+
+### Concurrent Pi and Hermes clients
+
+With the [Pi concurrency test](../../../tools/pi_concurrency_test.py),
+each Pi process asked for a different 120-line list with tools and
+thinking disabled. Overlap runs from the last client’s first text
+to the first client’s final text. The startup time includes launching
+the clients on the Mac and contacting Mainframe.
+
+| Pi clients | Peak decoding | Joint decode batches | All started (s) | Overlap (s) | Exact lists |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 2 | 187 | 0.90 | 3.29 | 2/2 |
+| 8 | 8 | 629 | 1.86 | 9.87 | 8/8 |
+
+In a separate test, half the clients ran Pi 1.10.0 and
+half ran [Hermes 1.0.6](https://github.com/NousResearch/hermes-agent/tree/7cc97ea7350a834371e3744e0aa15c27bcc770bc).
+Each received a private synthetic Python file, a different target
+value and three turns. The agent had to read the file, change only
+`DEFAULT_LIMIT` and reply `DONE`. The test checked every byte
+of the result and verified that the working directory contained
+only that file.
+
+| Build | Clients | HTTP calls | Correct files | Sessions passed | Peak decoding | Joint decode batches | Output tokens | Elapsed (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Earlier | 4 | 12 | 4 | 4/4 | 4 | 95 | 592 | 15.45 |
+| Earlier | 8 | 24 | 8 | 8/8 | 8 | 172 | 1,118 | 18.40 |
+| Installed | 4 | 12 | 4 | 4/4 | 4 | 99 | 592 | 14.57 |
+| Installed | 8 | 24 | 8 | 8/8 | 8 | 184 | 1,184 | 16.52 |
+
+These runs include launching the clients, starting the local test
+relays, inference and tool execution. The relays restricted each edit
+to the fixture. They streamed Hermes replies and buffered Pi replies
+to check the tool arguments before allowing execution. Both used
+medium reasoning, temperature zero and seed 93. Pi had 384 output
+tokens per turn and Hermes had 512 with `pyroclast_cache_tools` enabled.
+Each row is one integration check. The earlier build used 16 host
+checkpoints and output lengths varied, so these times cannot isolate
+a change in engine speed.
+
+After returning from 1M mode to 524K, I repeated the test with four
+clients of each kind. Each file had 90 additional functions with
+names unique to each workspace. The counts include the entire chat
+at every turn, so a cached token can appear repeatedly. The relay
+checked that the second request contained the file’s last function name.
+
+| Run | Calls | Prompt tokens | Cached | Output | Peak decoding | Last function present | Correct files | Passed | Elapsed (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 24 | 145,150 | 86,722 | 1,033 | 8 | 8 | 8 | 8/8 | 30.55 |
+| 2 | 24 | 145,218 | 88,739 | 1,171 | 7 | 8 | 8 | 8/8 | 32.24 |
+
+### Normal service after agent traffic
+
+After the short file and direct Pi tests, the API replay passed
+40/40 turns in 33.93 seconds.
+The standard benchmark passed 12/12 checks.
+These are three-round medians for one request at a time. The prefill
+rate counts only newly read tokens. Server decode timing excludes
+the first token.
+
+| Input tokens | Prefill tok/s | Decode tok/s | First token (s) | Hit output limit |
+| --- | ---: | ---: | ---: | ---: |
+| 43 | 163 | 117.3 | 0.292 | 2/3 |
+| 4,095 | 3,906 | 110.6 | 1.108 | 0/3 |
+| 16,359 | 4,374 | 103.8 | 3.827 | 2/3 |
+
+The [independent histories](#eight-independent-tool-histories) then
+passed 96/96 checks in 62.05 seconds.
+The server read 496 new tokens per group of eight edits
+after loading histories one at a time and 15,892 after
+loading them together. Both counts match the fresh 64-checkpoint run.
+
+### Large tool histories in 1M mode
+
+The [temporary 1M procedure](../../../LINUX.md#occasional-1m-context-jobs)
+kept both ports, eight slots and 64 host checkpoints. A separate Pi
+profile with a 1,048,576-token limit reached the correct model and
+returned a short code exactly. For the long prompts I used the HTTP
+replay with generated files. It bypasses any history compaction or
+file length limits in the clients. The replay used temperature
+zero, seed 71 and no reasoning. The optional tool tokenization
+cache was off.
+
+The replay ran Pi first and Hermes second on the same engine. Each
+started its own history and added a second file after nine revisions.
+Pi used 6,000 functions per file, Hermes 3,800 with numbered lines
+and JSON escaping. The first read starts a new conversation. The
+second includes the preceding file, so its time measures adding
+to the existing history. Prefill counts only new prompt tokens per
+second of server prompt time. For a cold read of the entire window, see
+[context limits](#context-limits).
+
+| History | Prompt tokens | New tokens | Load (s) | Prefill tok/s | Cached per revision | Checks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pi 1 | 490,219 | 490,219 | 155.5 | 3,156 | 490,207 | 10/10 |
+| Pi 2 | 979,247 | 489,040 | 240.1 | 2,038 | 979,231 | 10/10 |
+| Hermes 1 | 487,307 | 487,307 | 172.6 | 2,826 | 487,290 | 10/10 |
+| Hermes 2 | 973,556 | 486,266 | 241.3 | 2,016 | 973,530 | 10/10 |
+
+The server passed 40/40 checks. Each group includes a readiness
+reply and three repetitions of three tasks. The short question checks
+an exact status code at the end of simulated terminal output. The code
+sample checks the 192-token limit and Python source markers. It does
+not verify a working program. The copy forces the write tool and
+checks its name, destination and the entire file. The times below are
+medians over three repetitions and include the client’s request and
+response.
+The code columns show the first token, total time and decode rate.
+Both decode rates use the server’s generation timing.
+
+| History | Short answer (s) | Code first (s) | Code total (s) | Code tok/s | Copy (s) | Copy tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pi 1 | 0.30 | 0.33 | 2.22 | 101.1 | 2.68 | 205.0 |
+| Pi 2 | 0.39 | 0.44 | 2.94 | 76.5 | 3.87 | 143.3 |
+| Hermes 1 | 0.50 | 0.49 | 4.27 | 50.6 | 5.53 | 92.9 |
+| Hermes 2 | 0.48 | 0.47 | 3.43 | 64.5 | 4.11 | 140.9 |
+
+The sensor ran every 250 ms throughout each replay, including the
+reads, generation and client overhead. Times below include the
+benchmark process starting and writing its data. The pacing target
+remained 81 °C.
+
+| Replay | Elapsed (s) | Hotspot median (°C) | p95 (°C) | Peak (°C) | Samples ≥90 °C | Memory peak (°C) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pi | 434.8 | 83 | 88 | 90 | 17/1,739 | 86 |
+| Hermes | 470.5 | 84 | 88 | 91 | 30/1,882 | 86 |
+
+### Reclaiming idle GPU memory
+
+In 1M mode, the server reported **1,540,096 tokens**
+of physical KV capacity across all slots. After the Pi replay, its
+idle history could stay in GPU memory alongside the first Hermes file.
+The second Hermes file needed more room.
+
+I sampled `/stats` once a second from the end of the first Hermes
+history through the second. In two consecutive readings,
+`kv_bytes` fell from 14.10 to 4.84 GiB while one
+request kept a reservation of 974,848 tokens.
+The [scheduler](../../../src/server.rs) can [free idle pages](../../../src/slots.rs)
+for the growing history. All 272 samples reported `kv_blocked`
+at zero. Brief waits between samples would not appear here.
+
+For a large job, finish one history before starting the next. Keep
+the early messages unchanged across revisions. The server can reclaim
+an idle prefix under pressure, so a later return to it may need
+another read.
+
+To check the switch back to 524K, I interrupted the helper while the
+server was generating a 192-token coding sample. The caller received
+all 192 tokens. The helper stopped the large process and restarted
+the usual service. Both ports reported 524,288 tokens and eight slots
+with the same executable hash.
+
+### Foreground requests during background work
+
+The [load test](../../../tools/bench_load.py) kept eight slots configured
+and varied the number of busy background clients. Each run submitted
+24 mixed tasks at priority 0, with new work replacing completed tasks.
+A foreground client requested up to 16 tokens at priority 50 after the
+first background token, then after eight and sixteen background tasks.
+All requests in a run shared a prefix of 96 records. Each run used a
+fresh marker.
+
+There were 4 runs per setting. The combined rate counts all generated
+tokens divided by the sum of elapsed times. Latencies are measured on
+Mainframe. Each row covers 96 background and 12 foreground requests.
+The p95 gap uses each background stream’s longest pause between chunks.
+The percentiles use nearest ranks. The last column counts all preemptions.
+
+| Background clients | Combined tok/s | Background first p95 (s) | Gap p95 (s) | Foreground first p50 (s) | Worst first (s) | Worst finish (s) | Preemptions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 153.3 | 1.094 | 0.090 | 0.171 | 0.294 | 0.745 | 0 |
+| 6 | 166.5 | 1.186 | 0.183 | 0.168 | 0.263 | 0.835 | 0 |
+| 7 | 163.4 | 1.161 | 0.094 | 0.162 | 0.218 | 0.783 | 0 |
+| 8 | 172.9 | 1.224 | 0.121 | 0.176 | 0.235 | 0.835 | 4 |
+
+During a 160-second window in this sweep, the GPU hotspot
+was 81 °C at the median, 82 °C at the 95th percentile and 86 °C
+at the peak. The [sensor tool](../../../tools/bench_linux_power.py)
+collected 641 readings with `--observe 160`. The window includes
+several worker counts.
+
+### Priority with all eight slots in use
+
+I repeated the eight-worker workload with the foreground requests
+at priority 0 and 50. Only the trial marker and the priority sent
+to the server varied. Each setting ran first and last in one
+block of four trials. Each row covers 4 runs. The three milestone
+columns show the median seconds until the first foreground token
+at that point in a run. The two worst times cover all 12 foreground
+requests at each setting.
+
+| Priority | Combined tok/s | After first token (s) | After 8 jobs (s) | After 16 jobs (s) | Worst first (s) | Worst finish (s) | Preemptions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 173.6 | 2.457 | 0.178 | 0.218 | 2.574 | 3.222 | 0 |
+| 50 | 170.3 | 0.192 | 0.176 | 0.263 | 0.273 | 0.915 | 4 |
+
+The biggest difference came when the first worker began to decode.
+Raising the foreground priority cut the median wait for its first
+token from **2.46 to 0.19 seconds**. Across the whole
+workload, combined throughput fell by 1.9%. The later requests
+arrived as workers finished and priority made much less difference.
+The foreground tests used short answers with a shared prefix.
+
+On Mainframe, keep eight slots enabled. Use `"priority": 50` on
+the main agent’s request when interactive latency matters and leave
+background requests at 0. For long, independent prompts, leave a
+slot free for the main agent. A preempted prompt can lose work on
+its unfinished chunk. See the [scheduling rules](../../../LINUX.md#scheduling).
+
 ## Reproduction
 
 The server measurements used Mainframe, a single Radeon RX 7900 XTX
@@ -861,3 +1082,72 @@ intermediate timings. The release runs cover the integrated changes.
 For the prompt-only test with the real tokenizer, follow the
 [tool replay instructions](../hermes-tool-cache-20261222/README.md#prompt-assembly)
 with the service stopped and the release build from this fork.
+
+### Repeating the service checks
+
+For [direct Pi sessions](../../../LINUX.md#verify-concurrent-pi-sessions),
+use the published Pi test on the client machine with an idle server.
+The mixed client file checks used a separate local harness. The
+HTTP replays use generated inputs and require no agent installation.
+
+For the large histories, switch an idle Mainframe service to
+[1M mode](../../../LINUX.md#occasional-1m-context-jobs). Run both
+commands from a second shell on Mainframe. Set `BENCH_SETTINGS` there
+to include `--ctx 1048576 --checkpoints 64` and the other machine,
+build and service details. Use a fresh directory.
+
+```bash
+out=docs/bench-results/my-1m-session
+mkdir -p "$out"
+args=(--base http://127.0.0.1:8083 --settings "${BENCH_SETTINGS:?describe the 1M server}")
+for agent in pi hermes; do
+  python3 tools/bench_turns.py "${args[@]}" --cases archive --archive-1m "$agent" \
+    --marker SEQUOIA --rounds 3 --out "$out/$agent.json"
+done
+```
+
+Return the service to 524,288 tokens before using the normal profile.
+
+The foreground test used the normal 524,288-token window and 64
+host checkpoints. Set `BENCH_SETTINGS` accordingly. Each number in
+the loop runs one batch of 24 background and three priority requests.
+
+```bash
+out=docs/bench-results/my-worker-run
+mkdir -p "$out"
+i=0
+for workers in 4 6 8 7 6 7 4 8 7 8 6 4 8 4 7 6; do
+  i=$((i + 1))
+  marker=$(printf '%02d' "$i")
+  python3 tools/bench_load.py --workers "$workers" --jobs 24 --limit 128 --rounds 1 \
+    --marker "LINDEN-$marker" --settings "${BENCH_SETTINGS:?describe the 524K server}" \
+    --out "$out/$marker.json"
+done
+```
+
+For the priority comparison, run the following from the fork root
+on the same idle service. The wrapper changes the priority in the
+outgoing request. It keeps the three foreground tasks in the same
+positions in the results.
+
+```bash
+python3 -B - <<'PY'
+import sys
+sys.path.insert(0, "tools")
+import bench_load
+
+client = bench_load.Client("http://127.0.0.1:8083")
+original = bench_load.stream
+def send(base, body, first):
+    if body["priority"] == 50:
+        body = dict(body, priority=current)
+    return original(base, body, first)
+
+bench_load.stream = send
+for i, current in enumerate([0, 50, 50, 0, 50, 0, 0, 50], 1):
+    tag = f"LARCH-{i:02d}"
+    run = bench_load.workload(client, tag, 8, 24, 128)
+    fg = run["requests"][-3:]
+    print(tag, current, [round(x["ttft"], 3) for x in fg], run["preemptions"])
+PY
+```

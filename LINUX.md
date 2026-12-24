@@ -188,6 +188,9 @@ Look for a peak decoding count equal to the client count, an increase
 in `decode_batches` and a positive overlap of **all** the streams. The
 test reports the time until every client sees text, including Pi startup.
 Formatting of the requested lists is checked separately.
+The [Mainframe client tests](docs/bench-results/mainframe-agent-20261224/README.md#concurrent-pi-and-hermes-clients)
+show the counters for two and eight Pi processes and for Pi and Hermes
+editing separate files at the same time.
 
 For a server-side check of tool behavior, run the following on an idle
 eight-slot NemoChonk process. Use both ports only when the same process
@@ -227,6 +230,8 @@ No proposed tool call is executed.
   last committed boundary. Other readers keep their partial results.
   Image reads and nearly finished answers keep their slots.
   `--park 0` disables RAM parking.
+  The [foreground latency test](docs/bench-results/mainframe-agent-20261224/README.md#priority-with-all-eight-slots-in-use)
+  compares priority 0 and 50 with eight background workers.
 - Every target pass has eight rows. Real inputs take precedence. Remaining
   rows verify speculative proposals, with priority and rotating ties.
   With eight active answers, each can advance one token in the same pass.
@@ -316,6 +321,11 @@ another terminal. In Pi, use a separate provider entry with the same
 endpoint and model ID and `"contextWindow": 1048576`. Select that entry
 only while the larger server is running. Keep the usual provider at
 524,288. Set a matching context window in Hermes if using it instead.
+
+For repeated questions about a large file, keep its tool result and the
+preceding messages unchanged. Put the new instruction at the end. See
+the [large tool history measurements](docs/bench-results/mainframe-agent-20261224/README.md#large-tool-histories-in-1m-mode)
+for the cost of the first read, adding another file and reusing both.
 
 When finished, press Ctrl+C in the server terminal. The helper waits
 for the queue to drain and verifies the normal limit on both ports after
