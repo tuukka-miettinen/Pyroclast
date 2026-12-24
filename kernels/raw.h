@@ -11,7 +11,14 @@ template <int N> DEV void raw_words(const u8* p, u32 (&w)[N]) {
 #pragma unroll
     for (int i = 0; i <= N; ++i) v[i] = q[i];
 #pragma unroll
-    for (int i = 0; i < N; ++i) w[i] = __builtin_amdgcn_alignbyte(v[i + 1], v[i], (u32)at & 3u);
+    for (int i = 0; i < N; ++i) {
+#if RDNA2
+        // Clang 21 crashes lowering alignbyte on gfx1030–1032. These blocks start on even bytes.
+        w[i] = (at & 2u) ? (v[i] >> 16) | (v[i + 1] << 16) : v[i];
+#else
+        w[i] = __builtin_amdgcn_alignbyte(v[i + 1], v[i], (u32)at & 3u);
+#endif
+    }
 }
 DEV u32 even_sign(u32 s) { return s | (__builtin_popcount(s) & 1u) << 7; }   // the eighth sign makes the number of negative weights even
 // Weights 32c .. 32c + 31 of the block at p as signed bytes, and what the first and the second 16 are multiplied by.
