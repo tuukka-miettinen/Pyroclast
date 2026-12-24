@@ -13,7 +13,7 @@ fn part(p: &J) -> Result<&str, String> {
         kind => Err(format!("content of type '{kind}' is not supported")),
     }
 }
-fn text(m: &J) -> Result<String, String> {
+pub fn text(m: &J) -> Result<String, String> {
     match m.get("content") {
         None => Ok(String::new()),
         Some(J::Str(s)) => Ok(s.clone()),
@@ -30,9 +30,9 @@ fn effort(body: &J) -> Result<&'static str, String> {
 }
 
 impl Out<'_> {
-    fn open(&mut self, role: &str) { self.special(START); self.text(role); self.text("\n"); }
+    pub fn open(&mut self, role: &str) { self.special(START); self.text(role); self.text("\n"); }
     /// A message's content with its pictures in their places.
-    fn content(&mut self, m: &J) -> Result<(), String> {
+    pub fn content(&mut self, m: &J) -> Result<(), String> {
         let is_picture = |p: &J| p.str().is_none() && matches!(p.get("type").and_then(|t| t.str()), Some("image" | "image_url" | "input_image"));
         let (Some(look), Some(J::Arr(parts))) = (self.look, m.get("content")) else { let s = text(m)?; self.text(&s); return Ok(()) };
         for p in parts {
@@ -47,9 +47,11 @@ impl Out<'_> {
         }
         Ok(())
     }
-    fn close(&mut self) { self.special(END); self.text("\n"); }
-    fn calls(&mut self, m: &J) -> Result<(), String> {
-        for c in m.get("tool_calls").map_or(&[][..], |c| c.arr()) {
+    pub fn close(&mut self) { self.special(END); self.text("\n"); }
+    /// The tool calls of an answer; `first` stands before the first one, `between` before the others.
+    pub fn calls(&mut self, m: &J, first: &str, between: &str) -> Result<(), String> {
+        for (i, c) in m.get("tool_calls").map_or(&[][..], |c| c.arr()).iter().enumerate() {
+            self.text(if i == 0 { first } else { between });
             let f = c.get("function").unwrap_or(c);
             self.special(CALL);
             self.text(&format!("\n<function={}>\n", f.get("name").and_then(|n| n.str()).ok_or("a tool call has no name")?));
@@ -67,6 +69,14 @@ impl Out<'_> {
     }
 }
 
+/// The tools a question offers, by name.
+pub fn tools(body: &J) -> Vec<(String, J)> {
+    body.get("tools").map_or(&[][..], |t| t.arr()).iter().filter_map(|t| {
+        let f = t.get("function").unwrap_or(t);
+        let whole = t.get("type").and_then(|x| x.str()) == Some("function") && t.get("function").is_some();
+        Some((f.get("name")?.str()?.to_string(), if whole { t.clone() } else { J::Obj(vec![("type".into(), J::Str("function".into())), ("function".into(), f.clone())]) }))
+    }).collect()
+}
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
@@ -74,11 +84,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     let effort = effort(body)?;
     let choice = body.get("tool_choice");
     let no_tools = choice.and_then(|c| c.str()) == Some("none");
-    let tools: Vec<(String, J)> = body.get("tools").filter(|_| !no_tools).map_or(&[][..], |t| t.arr()).iter().filter_map(|t| {
-        let f = t.get("function").unwrap_or(t);
-        let whole = t.get("type").and_then(|x| x.str()) == Some("function") && t.get("function").is_some();
-        Some((f.get("name")?.str()?.to_string(), if whole { t.clone() } else { J::Obj(vec![("type".into(), J::Str("function".into())), ("function".into(), f.clone())]) }))
-    }).collect();
+    let tools = if no_tools { vec![] } else { tools(body) };
 
     o.open("system");
     o.text(&format!("Reasoning effort is set to {effort}."));
@@ -115,7 +121,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
                         o.text(m.get("reasoning_content").or(m.get("reasoning")).and_then(|t| t.str()).unwrap_or("").trim());
                         o.special(THINK_END);
                         o.text(text(m)?.trim());
-                        o.calls(m)?;
+                        o.calls(m, "", "")?;
                     }
                 }
                 if !open { o.close(); }

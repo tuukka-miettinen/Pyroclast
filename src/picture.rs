@@ -15,10 +15,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Whose picture reader a picture is prepared for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Nemo, Qwen, Muse }
+pub enum Kind { Nemo, Qwen, Muse, Deep }
 impl Kind {
-    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), _ => None } }
-    pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen => Kind::Qwen, crate::tok::Family::Muse => Kind::Muse } }
+    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), Some(gguf::Value::Str(s)) if s == b"deepseek41v" => Some(Kind::Deep), _ => None } }
+    pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen => Kind::Qwen, crate::tok::Family::Muse => Kind::Muse, crate::tok::Family::DeepSeek => Kind::Deep } }
 }
 /// A model's picture reader. Each stays in page-locked RAM and borrows VRAM only while it reads.
 pub trait Reader: Sized {
@@ -34,6 +34,10 @@ const QWEN_CELL: usize = 32;
 pub const MUSE_PATCH: usize = 14;
 const MUSE_CELL: usize = 28;
 const MUSE_TOKENS: usize = 4096; // the most one picture gets
+pub const DEEP_PATCH: usize = 14;
+pub const DEEP_FOLD: usize = 3; // patches of a token, across and down
+const DEEP_TOKENS: usize = 1024; // the most one picture gets, with its marks
+const DEEP_PIXELS: f64 = 295936.0; // smaller pictures are enlarged
 /// Pixels a picture has for Qwen4. The model itself would take up to four times the most, 16,384 tokens for one picture.
 const QWEN_PIXELS: (usize, usize) = (65536, 4096 * QWEN_CELL * QWEN_CELL);
 
@@ -172,6 +176,37 @@ fn muse_grid(w: usize, h: usize) -> (usize, usize) {
     } }
     best.map_or(((fw.round_ties_even() as usize).max(1), (fh.round_ties_even() as usize).max(1)), |x| (x.1, x.2))
 }
+/// DeepSeek: width and height in patches, as its own preparation finds them.
+fn deep_grid(w: usize, h: usize) -> (usize, usize) {
+    let (mut w, mut h) = (w as f64, h as f64);
+    if w * h < DEEP_PIXELS { let by = (DEEP_PIXELS / (w * h)).sqrt(); (w, h) = ((w * by).floor().max(1.0), (h * by).floor().max(1.0)); }
+    let (p, cell) = (DEEP_PATCH as f64, (DEEP_PATCH * DEEP_FOLD) as f64);
+    let (gw, gh) = ((w / p).ceil() as usize, (h / p).ceil() as usize);
+    if deep_tokens(gw.div_ceil(DEEP_FOLD), gh.div_ceil(DEEP_FOLD)) <= DEEP_TOKENS { return (gw, gh); }
+    let r = h / w;
+    let mw = ((DEEP_TOKENS - 2) as f64 / r + 0.25).sqrt() - 0.5;
+    let mh = mw * r;
+    if mw < 1.0 { return (DEEP_FOLD, (DEEP_TOKENS - 2) / 2 * DEEP_FOLD); }
+    if mh < 1.0 { return ((DEEP_TOKENS - 3) * DEEP_FOLD, DEEP_FOLD); }
+    let by = (mw.floor() * cell / w).min(mh.floor() * cell / h);
+    (((w * by / p).floor() as usize).max(1), ((h * by / p).floor() as usize).max(1))
+}
+/// A mark before the picture, one after each row, and one behind it.
+fn deep_tokens(gw: usize, gh: usize) -> usize { gh * (gw + 1) + 2 }
+/// The picture in its own shape in the middle, grey beside it.
+fn deep_patches(img: &Rgb, gw: usize, gh: usize) -> Vec<f32> {
+    let (w, h) = (gw * DEEP_PATCH, gh * DEEP_PATCH);
+    let (own, want) = (img.w as f64 / img.h as f64, w as f64 / h as f64);
+    let (mut iw, mut ih) = (w, h);
+    if own > want { ih = ((img.h as f64 / img.w as f64 * w as f64).round_ties_even() as usize).clamp(1, h); }
+    if own < want { iw = ((img.w as f64 / img.h as f64 * h as f64).round_ties_even() as usize).clamp(1, w); }
+    let px = resize(img, iw, ih, false);
+    if (iw, ih) == (w, h) { return cut::<DEEP_PATCH>(&px, w, h); }
+    let (x, y) = (((w - iw) as f64 * 0.5).round_ties_even() as usize, ((h - ih) as f64 * 0.5).round_ties_even() as usize);
+    let mut all = vec![127u8; w * h * 3];
+    for (r, row) in px.chunks_exact(iw * 3).enumerate() { all[((y + r) * w + x) * 3..][..iw * 3].copy_from_slice(row); }
+    cut::<DEEP_PATCH>(&all, w, h)
+}
 /// The cubic filter of the Python imaging library, which Qwen4 was trained with, or its Lanczos filter, for Muse: shrinking averages over all the pixels that
 /// end up in one. For every output pixel the first input pixel and the weights from there on.
 fn smooth(from: usize, to: usize, lanczos: bool) -> Vec<(usize, Vec<f32>)> {
@@ -211,10 +246,10 @@ fn resize(img: &Rgb, w: usize, h: usize, lanczos: bool) -> Vec<u8> {
     });
     out
 }
-/// For each patch 3 colours x P rows x P columns, from -1 to 1; 2 x 2 patches make a cell. For Qwen4 and Muse.
-fn even_patches<const P: usize>(img: &Rgb, gw: usize, gh: usize, lanczos: bool) -> Vec<f32> {
-    let (w, h) = (gw * 2 * P, gh * 2 * P);
-    let px = resize(img, w, h, lanczos);
+/// 2 x 2 patches make a cell. For Qwen4 and Muse.
+fn even_patches<const P: usize>(img: &Rgb, gw: usize, gh: usize, lanczos: bool) -> Vec<f32> { let (w, h) = (gw * 2 * P, gh * 2 * P); cut::<P>(&resize(img, w, h, lanczos), w, h) }
+/// For each patch 3 colours x P rows x P columns, from -1 to 1.
+fn cut<const P: usize>(px: &[u8], w: usize, h: usize) -> Vec<f32> {
     let mut out = vec![0f32; w * h * 3];
     each_chunk(&mut out, w * P * 3, |py, band| for dy in 0..P { for x in 0..w { for k in 0..3 {
         band[x / P * (3 * P * P) + (k * P + dy) * P + x % P] = (px[((py * P + dy) * w + x) * 3 + k] as f32 / 255.0 - 0.5) / 0.5;
@@ -223,24 +258,29 @@ fn even_patches<const P: usize>(img: &Rgb, gw: usize, gh: usize, lanczos: bool) 
 }
 
 /// A picture on its way to the model.
-pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, patches: Mutex<Vec<f32>>, seen: OnceLock<Vec<f32>> }
+/// `gw` x `gh` tokens, made of `fine.0` x `fine.1` patches.
+pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, pub fine: (usize, usize), patches: Mutex<Vec<f32>>, seen: OnceLock<Vec<f32>> }
 impl Picture {
     /// `id` stands for the picture's content: the same picture must always get the same one.
     pub fn new(kind: Kind, id: u64, img: &Rgb) -> Result<Picture, String> {
-        let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, Kind::Muse => muse_grid(img.w, img.h) };
-        Ok(Picture { kind, id, gw, gh, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), Kind::Muse => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
+        if kind == Kind::Deep {
+            let (w, h) = deep_grid(img.w, img.h);
+            return Ok(Picture { kind, id, gw: w.div_ceil(DEEP_FOLD), gh: h.div_ceil(DEEP_FOLD), fine: (w, h), patches: Mutex::new(deep_patches(img, w, h)), seen: OnceLock::new() });
+        }
+        let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, _ => muse_grid(img.w, img.h) };
+        Ok(Picture { kind, id, gw, gh, fine: (gw * 2, gh * 2), patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), _ => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
     }
     pub fn take_patches(&self) -> Vec<f32> { std::mem::take(&mut *self.patches.lock().unwrap()) }
     pub fn set_seen(&self, v: Vec<f32>) { let _ = self.seen.set(v); }
-    /// Tokens it takes: one per cell; for NemoChonk also one after every row but the last (the end mark that follows is ordinary text).
-    pub fn tokens(&self) -> usize { self.gw * self.gh + if self.kind == Kind::Nemo { self.gh - 1 } else { 0 } }
+    /// Tokens it takes: one per cell; for DeepSeek also its marks; for NemoChonk also one after every row but the last (the end mark that follows is ordinary text).
+    pub fn tokens(&self) -> usize { match self.kind { Kind::Nemo => self.gw * self.gh + self.gh - 1, Kind::Deep => deep_tokens(self.gw, self.gh), _ => self.gw * self.gh } }
     /// Stand-ins for its tokens in the text: no real tokens, and different ones for different pictures, so that comparing two
     /// texts also compares their pictures. Qwen4's also say how wide the picture is, because that decides about the positions of
     /// all tokens from there on (see `Places`): 10 bits after the first.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.tokens() as u64).map(|i| {
             let x = (self.id ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32 }
+            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse | Kind::Deep => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32 }
         })
     }
     /// What the model gets instead of token embeddings, H values per token; after `Eyes::read`.
@@ -293,9 +333,10 @@ pub fn as_bf16<'a>(d: &'a [u8], ty: u32, name: &str) -> Result<std::borrow::Cow<
     Ok(exact_bf16(&v, name)?.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>().into())
 }
 /// Whether the picture reader in this file can be used, from its list of tensors alone: said at the start, not at the first picture.
-pub fn usable(file: &Path, kind: Kind) -> Result<(), String> {
+pub fn usable(file: &Path, kind: Kind, width: usize) -> Result<(), String> {
     let g = Gguf::open(file)?;
     if Kind::of(&g) != Some(kind) { return Err(format!("{} is not a picture reader for this model", file.display())); }
+    if g.int("clip.vision.projection_dim").is_some_and(|x| x as usize != width) { return Err(format!("{} belongs to a model of another size", file.display())); }
     let quant = kind == Kind::Muse;
     match g.tensors.values().find(|t| t.dims.len() > 1 && ![gguf::BF16, gguf::F16, gguf::F32].contains(&t.ty) && !(quant && [gguf::Q8_0, gguf::Q4_1].contains(&t.ty))) {
         Some(t) => Err(format!("{}: {} is quantized; pictures need the BF16 or the F16 file", file.display(), t.name)),
@@ -462,10 +503,13 @@ impl Eyes {
 
 /// `pyroclast see FILE`: the picture reader alone, without the language model.
 pub fn see(reader: &Path, file: &str, out: Option<&str>, card: Option<usize>) -> Result<(), String> {
-    match Kind::of(&Gguf::open(reader)?) {
+    let g = Gguf::open(reader)?;
+    match Kind::of(&g) {
         Some(Kind::Nemo) => see_with::<Eyes>(Kind::Nemo, reader, file, out, card),
+        Some(Kind::Qwen) if g.int("clip.vision.projection_dim") == Some(crate::flash::model::H as _) => see_with::<crate::flash::eyes::Eyes>(Kind::Qwen, reader, file, out, card),
         Some(Kind::Qwen) => see_with::<crate::qwen4::eyes::Eyes>(Kind::Qwen, reader, file, out, card),
         Some(Kind::Muse) => see_with::<crate::muse::eyes::Eyes>(Kind::Muse, reader, file, out, card),
+        Some(Kind::Deep) => see_with::<crate::deepseek::eyes::Eyes>(Kind::Deep, reader, file, out, card),
         None => Err(format!("{} is not a picture reader for these models", reader.display())),
     }
 }
@@ -506,6 +550,11 @@ mod tests {
     #[test] fn sizes() {
         // (picture, cells) as in the reference: at most 1540 on the longer side, then up to whole cells
         for ((w, h), want) in [((1540, 1540), (55, 55)), ((28, 28), (1, 1)), ((1, 1), (1, 1)), ((29, 28), (2, 1)), ((4000, 3000), (55, 42)), ((3000, 4000), (42, 55)), ((1920, 1080), (55, 31)), ((10000, 10), (55, 1)), ((640, 480), (23, 18))] { assert_eq!(grid(w, h), want, "{w} x {h}"); }
+    }
+    #[test] fn deep_sizes() {
+        // patches, as DeepSeek's own preparation has them
+        for ((w, h), want) in [((640, 480), (46, 35)), ((1920, 1080), (122, 69)), ((256, 256), (39, 39)), ((100, 50), (55, 28)), ((4000, 3000), (108, 81)), ((48, 80), (31, 51)), ((3000, 40), (337, 5)), ((30, 4000), (4, 449)), ((544, 544), (39, 39)), ((1, 1), (39, 39)), ((20000, 21), (1429, 2))] { assert_eq!(deep_grid(w, h), want, "{w} x {h}"); }
+        for w in (1..3000).step_by(7) { for h in (1..9000).step_by(61) { let (a, b) = deep_grid(w, h); assert!(a > 0 && b > 0 && deep_tokens(a.div_ceil(DEEP_FOLD), b.div_ceil(DEEP_FOLD)) <= DEEP_TOKENS, "{w} x {h}"); } }
     }
     #[test] fn qwen_sizes() {
         // as the model's own preparation has them

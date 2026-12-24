@@ -47,6 +47,20 @@ Add this to `opencode.json` (tested with opencode 2.5.1), then pick the model th
           "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
           "limit": { "context": 81920, "input": 65536, "output": 16384 }
         },
+        "qwen3.8-flash-next": {
+          "modelID": "Qwen3.8-Flash-Next-UD-Q4_K_XL",
+          "name": "Qwen3.8-Flash-Next",
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 262144, "input": 196608, "output": 65536 }
+        },
+        "deepseek-v4.1-flash": {
+          "modelID": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+          "name": "DeepSeek V4.1 Flash",
+          "compatibility": { "reasoningField": "reasoning_content" },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 1048576, "input": 983040, "output": 65536 }
+        },
         "qwen4-35b-4bit": {
           "modelID": "Qwen4-35B-A3B-UD-Q4_K_XL",
           "name": "Qwen4 35B-A3B, 4-bit",
@@ -71,7 +85,7 @@ memory. It needs Python with `psutil` (`pip install psutil`, or your distributio
 switches it off.
 
 ```sh
-./pyroclast.sh start qwen4-4bit     # Linux; the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, muse, muse-int4
+./pyroclast.sh start qwen4-4bit     # Linux; the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4
 ./pyroclast.sh stop                 # also: status, restart
 ```
 
@@ -94,7 +108,7 @@ are left out on purpose: they are only for the command line.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--ctx` | 524288 | longest chat, in tokens. Muse: at most what fits on the card |
+| `--ctx` | the model's own limit | longest chat, in tokens. Without it a chat can grow to what the model was made for, or to what fits on the card; the start says how far. If RAM is short, some experts live in graphics memory alone, which leaves less room; a number given here comes first, and more experts go to the SSD instead |
 | `--reserve` | 4 or more; Muse 3 or more; less on cards under 20 GB | GiB of graphics memory left for Windows and other programs |
 | `--gpu` | the largest supported card | which graphics card to use, by number |
 | `--prefill-cpu-cost` | measured | how expensive the processor's part of reading a prompt is taken to be. Higher: the graphics card fetches more of the missing experts instead. Without this option Pyroclast [times the processor at the start](bench-results/2026-12-22-processor-timing/README.md), which is usually best. A number switches that off: 1 stands for a Ryzen 9 9950X3D. Not for Muse; Qwen4 files with NVFP4 experts always count as 1 |
@@ -114,11 +128,11 @@ are left out on purpose: they are only for the command line.
 | `--tailscale` | off | `on`: learn this PC's name from Tailscale at the start, so that `tailscale serve --bg 8083`, which you run yourself, can pass requests on. Everyone your tailnet lets in can then use the model |
 | `--hosts` | none | names under which a proxy on this PC, such as llama-swap, is reached, separated by commas. Not needed for `localhost` and plain addresses, except if a web page served by the proxy is to use Pyroclast |
 | `--kv` | f16 | Qwen4 only. `int8` keeps the context's keys and values in 8 bits instead of 16, `nvfp4` or `q4_0` in 4, so that 1.7 or 2.6 times as many tokens fit on the card. **Not exact:** [answers can differ](MODELS.md#qwen4-files-with-nvfp4-experts) from those without it |
-| `--model` | nemochonk | `nemochonk`, `qwen4` (8-bit), `qwen4-4bit`, `qwen4-3bit`, `qwen4-unbound`, `muse`, `muse-int4`, or a model folder or file |
-| `--kv-spill` | 0 (off) | Requires `--parallel 1`. GiB of page-locked RAM for streaming old KV blocks out of VRAM. Rounded down to whole blocks of the selected `--kv` format: 32 MiB for NemoChonk, and 90, 51.25 or 32.5 MiB for Qwen4 `f16`, `int8` or 4-bit. Prompt reading stages spilled rows ahead in VRAM; writing reads them directly over PCIe; not for Muse |
+| `--model` | nemochonk | `nemochonk`, `qwen4` (8-bit), `qwen4-4bit`, `qwen4-3bit`, `qwen4-unbound`, `flash-next`, `deepseek`, `muse`, `muse-int4`, or a model folder or file |
+| `--kv-spill` | 0 (off) | Requires `--parallel 1`. GiB of page-locked RAM for streaming old KV blocks out of VRAM. Rounded down to whole blocks of the selected `--kv` format: 32 MiB for NemoChonk, and 90, 51.25 or 32.5 MiB for Qwen4 `f16`, `int8` or 4-bit. Prompt reading stages spilled rows ahead in VRAM. Writing reads them directly over PCIe. Muse and DeepSeek do not support KV streaming. |
 | `--kv-window` | automatic, at most 8 | blocks of 4,096 positions kept in VRAM for streamed KV; a power of two. Requires `--kv-spill`; must hold the prompt chunk and at least one open block |
-| `--ple` | off | Qwen4 only: the word table for the layers from a file of its own, instead of the one in the model file. [More](MODELS.md#a-word-table-from-another-file) |
-| `--draft` | found by itself | draft head: a folder for NemoChonk, a file for Qwen4 and Muse, or `off` |
+| `--ple` | off | Qwen4 and DeepSeek can read the word table for the layers from a separate file. [More](MODELS.md#a-word-table-from-another-file) |
+| `--draft` | found by itself | a draft folder for NemoChonk, a draft file for Qwen4, Qwen3.8-Flash-Next, Muse or DeepSeek, or `off` |
 | `--eyes` | found by itself | picture reader file, or `off` |
 
 `pyroclast.exe` without arguments lists all commands, such as `chat` for a single question without a server.

@@ -2,9 +2,7 @@
 // each model is in its experts.rs, avx512.rs and avx2.rs.
 use std::arch::x86_64::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex};
-#[cfg(windows)]
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 // ---------------------------------------------------------------- AVX-512 or AVX2
 static KIND: AtomicU8 = AtomicU8::new(0); // 1 = AVX2, 2 = AVX-512
@@ -77,7 +75,8 @@ unsafe impl Sync for Shared {}
 unsafe impl Send for Shared {}
 
 #[derive(Clone)]
-pub struct Pool { s: Arc<Shared> }
+pub struct Pool { s: Arc<Shared>, /// the processor has two last-level caches, and there are threads at both
+    pub two: bool }
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -107,13 +106,79 @@ pub fn cores() -> &'static [usize] {
         all.into_iter().map(|c| c.1).collect()
     })
 }
+/// The hardware threads that share a last-level cache, as masks. One mask with all of them if that cannot be found out.
+pub fn caches() -> &'static [usize] {
+    static CACHES: OnceLock<Vec<usize>> = OnceLock::new();
+    CACHES.get_or_init(|| if found().is_empty() { vec![usize::MAX] } else { found().iter().map(|c| c.0).collect() })
+}
+fn found() -> &'static [(usize, usize)] {
+    static FOUND: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+    FOUND.get_or_init(find_caches)
+}
+/// Bytes that fit into the last-level caches if work is dealt out evenly between them (`two`), or into the one that is used. None: unknown.
+pub fn cache_bytes(two: bool) -> Option<usize> { found().iter().map(|c| c.1).min().filter(|&b| b > 0).map(|b| if two { b * 2 } else { b }) }
+#[cfg(not(windows))]
+fn mask_of(list: &str) -> usize {
+    let n = |x: &str| x.trim().parse::<usize>().ok();
+    list.trim().split(',').filter_map(|p| match p.split_once('-') { Some((a, b)) => Some((n(a)?, n(b)?)), None => Some((n(p)?, n(p)?)) })
+        .flat_map(|(a, b)| a..=b.min(63)).filter(|&i| i < 64).fold(0, |m, i| m | 1 << i)
+}
+#[cfg(target_os = "linux")]
+fn find_caches() -> Vec<(usize, usize)> {
+    let mut all: Vec<(usize, usize)> = vec![];
+    for i in 0..64 {
+        let Ok(s) = std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/cache/index3/shared_cpu_list")) else { continue };
+        let m = mask_of(&s);
+        let size = std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/cache/index3/size")).ok().and_then(|s| s.trim().strip_suffix('K').and_then(|k| k.parse::<usize>().ok()));
+        if m != 0 && !all.iter().any(|c| c.0 == m) { all.push((m, size.unwrap_or(0) << 10)); }
+    }
+    all
+}
+#[cfg(windows)]
+fn find_caches() -> Vec<(usize, usize)> {
+    unsafe {
+        let mut n = 0u32;
+        GetLogicalProcessorInformationEx(2, std::ptr::null_mut(), &mut n);
+        let mut b = vec![0u64; n as usize / 8 + 1];
+        if GetLogicalProcessorInformationEx(2, b.as_mut_ptr() as _, &mut n) == 0 { return vec![]; }
+        let (p, mut at, mut all) = (b.as_ptr() as *const u8, 0, vec![]);
+        // entries: u32 kind, u32 size, u8 level, 3 bytes, u32 bytes of the cache, 22 bytes, u16 groups, then {usize mask, u16 group}
+        while at + 50 <= n as usize {
+            let e = p.add(at);
+            let m = (e.add(40) as *const usize).read_unaligned();
+            if *e.add(8) == 3 && (e.add(48) as *const u16).read_unaligned() == 0 && !all.iter().any(|c: &(usize, usize)| c.0 == m) { all.push((m, (e.add(12) as *const u32).read_unaligned() as usize)); }
+            at += ((e.add(4) as *const u32).read_unaligned() as usize).max(8);
+        }
+        all
+    }
+}
+thread_local! { static SIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Which of `caches` the calling thread uses, if `pin` was called.
+pub fn side() -> usize { SIDE.get() }
+#[cfg(windows)]
+fn core_mask(core: usize) -> usize { cores().get(core).copied().unwrap_or(0) }
+#[cfg(target_os = "linux")]
+fn core_mask(core: usize) -> usize {
+    // Cache IDs use the low 64 CPUs. Keep the full cpuset for affinity.
+    cores().get(core).into_iter().flatten().filter(|&&id| id < usize::BITS as usize)
+        .fold(0, |mask, &id| mask | (1usize << id))
+}
+fn find_side(core: usize) {
+    let mask = core_mask(core);
+    SIDE.set(caches().iter().position(|c| c & mask != 0).unwrap_or(0));
+}
 /// Keeps the calling thread on one physical core, either hardware thread, at raised priority. Pinned to a single hardware
 /// thread at normal priority it now and then lost it to another program for a 25 ms time slice, and every token waited.
 #[cfg(windows)]
-pub fn pin(core: usize) { unsafe { if let Some(&m) = cores().get(core) { SetThreadAffinityMask(GetCurrentThread(), m); } SetThreadPriority(GetCurrentThread(), 2); } }
+pub fn pin(core: usize) { unsafe { find_side(core); if let Some(&m) = cores().get(core) { SetThreadAffinityMask(GetCurrentThread(), m); } SetThreadPriority(GetCurrentThread(), 2); } }
 
 #[cfg(target_os = "linux")]
-pub use crate::platform::{cores, pin};
+pub use crate::platform::cores;
+#[cfg(target_os = "linux")]
+pub fn pin(core: usize) {
+    if !cores().is_empty() { find_side(core % cores().len()); }
+    crate::platform::pin(core);
+}
 
 impl Pool {
     /// `threads` workers including the caller of `run`.
@@ -143,7 +208,8 @@ impl Pool {
                 }
             }).unwrap();
         }
-        Pool { s }
+        let at = |c: &usize| (0..threads).any(|i| core_mask(i) & c != 0);
+        Pool { s, two: caches().len() == 2 && caches().iter().all(at) }
     }
     pub fn hot(&self, on: bool) {
         self.s.hot.store(on, Relaxed);

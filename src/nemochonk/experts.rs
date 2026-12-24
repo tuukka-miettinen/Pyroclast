@@ -20,7 +20,7 @@ pub(super) static LUT: [f32; 16] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0
 /// With eight AVX2 workers, assigning 32 rows at a time lets the last
 /// few workers share the tail of a cold expert. Every dot stays intact.
 pub fn layer1_parts(threads: usize) -> usize {
-    if threads == 8 && !wide() { I / 32 } else { 16 }
+    if threads == 8 && !wide() { I / 32 } else { PARTS }
 }
 
 /// Rows r0..r1 of the first layer of one expert, activation included.
@@ -49,12 +49,20 @@ pub unsafe fn layer1_batch(e: *const u8, x: &[*const f32], r0: usize, r1: usize,
 
 pub const ROWS: usize = 128; // rows of W2 in one piece
 pub const PIECES: usize = L / ROWS;
+/// The same for the first layer.
+pub const PARTS: usize = 16;
 /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
 pub const COST: (f64, f64) = (35.0, 1.6);
 /// What `time_cpu` finds on the same PC: microseconds per expert with 1 token and with 32. PYROCLAST_PACE=1 prints them.
 pub const TIMED: (f64, f64) = (38.2, 133.0);
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) { if wide() { avx512::layer2(e, inter, q, out) } else { avx2::layer2(e, inter, q, out) } }
+/// Share each read of a cold expert across tokens in the same pass.
+pub unsafe fn first(e: *const u8, x: &[*const f32], r0: usize, r1: usize, mid: &[*mut f32]) {
+    if x.len() == 1 { layer1(e, x[0], r0, r1, mid[0]); }
+    else { layer1_batch(e, x, r0, r1, mid); }
+}
+pub unsafe fn second(e: *const u8, mid: &[*const f32], q: usize, out: &[*mut f32]) { for (m, o) in mid.iter().zip(out) { layer2(e, *m, q, *o); } }
 /// Brings W2 from the order of the file (rows of blocks: one scale, then 16 bytes for 32 columns) into the one above.
 /// Only the pieces `qs`; `src` begins with the first of them, `dst` is all of W2.
 pub unsafe fn pack2(src: *const u8, dst: *mut u8, qs: std::ops::Range<usize>) {

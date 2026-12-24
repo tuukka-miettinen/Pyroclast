@@ -1,7 +1,7 @@
-// The tokenizers, read from the GGUF metadata: Tekken v15 (NemoChonk), Qwen3.5 (Qwen4) and Muse Glimmer's, which cuts text like
+// The tokenizers, read from the GGUF metadata: Tekken v15 (NemoChonk), Qwen3.5 (Qwen4), DeepSeek's and Muse Glimmer's, which cuts text like
 // GPT-4o's. All are byte-level BPE and differ in how text is cut into pieces first, and in where the control tokens are.
 use crate::gguf::{Gguf, Value};
-use crate::unicode::RUNS;
+use crate::unicode::{RUNS, SIGNS};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -88,7 +88,7 @@ pub const SETTINGS: u32 = 36;
 pub const SETTINGS_END: u32 = 37;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Family { Tekken, Qwen, Muse }
+pub enum Family { Tekken, Qwen, Muse, DeepSeek }
 /// The control tokens the engine asks for. Muse has none for thoughts and tool calls: there `think` and the others are never written.
 #[derive(Clone, Copy)]
 pub struct Control { pub eos: u32, pub think: u32, pub think_end: u32, pub calls: u32 }
@@ -118,7 +118,22 @@ pub mod muse {
     pub const IMG: u32 = 200092;
 }
 
-pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, short: Vec<u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128], pub(crate) tools: std::sync::Mutex<Arc<ToolBlocks>> }
+pub mod deepseek {
+    pub const BEGIN: u32 = 0;
+    pub const END: u32 = 1;
+    pub const PAD: u32 = 2;
+    pub const USUAL_END: u32 = 128000;
+    pub const SYSTEM: u32 = 128799;
+    pub const USER: u32 = 128803;
+    pub const ASSISTANT: u32 = 128804;
+    pub const THINK: u32 = 128821;
+    pub const THINK_END: u32 = 128822;
+    pub const DSML: u32 = 128825;
+    pub const REMINDER: u32 = 128828;
+    pub const IMG: u32 = 129264;
+}
+
+pub struct Tokenizer { pub family: Family, pub next: bool, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, short: Vec<u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128], pub(crate) tools: std::sync::Mutex<Arc<ToolBlocks>> }
 
 const NO_RANK: u32 = u32::MAX;
 const SMALL: usize = 16;
@@ -143,7 +158,7 @@ impl Tokenizer {
     pub fn load(g: &Gguf) -> Result<Tokenizer, String> {
         let Some(Value::Strs(toks)) = g.meta.get("tokenizer.ggml.tokens") else { return Err("the model file has no tokenizer".into()) };
         let Some(Value::Ints(types)) = g.meta.get("tokenizer.ggml.token_type") else { return Err("the model file has no token types".into()) };
-        let family = match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, Some(Value::Str(p)) if p == b"llama4" || p == b"inkling2" => Family::Muse, _ => Family::Tekken };
+        let family = match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, Some(Value::Str(p)) if p == b"llama4" || p == b"inkling2" => Family::Muse, Some(Value::Str(p)) if p == b"joyai-llm" => Family::DeepSeek, _ => Family::Tekken };
         let (usual, c) = match family {
             Family::Tekken => (types.iter().take_while(|&&t| t == 3).count() as u32..toks.len() as u32, Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS }),
             Family::Qwen => {
@@ -157,6 +172,14 @@ impl Tokenizer {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this tokenizer is not supported")); }
                 }
                 (0..muse::BEGIN, Control { eos: muse::END_OF_TURN, think: muse::PAD, think_end: muse::PAD, calls: muse::PAD })
+            }
+            Family::DeepSeek => {
+                use deepseek::*;
+                for (id, want) in [(BEGIN, "<｜begin▁of▁sentence｜>"), (END, "<｜end▁of▁sentence｜>"), (PAD, "<｜▁pad▁｜>"), (SYSTEM, "<｜System｜>"), (USER, "<｜User｜>"), (ASSISTANT, "<｜Assistant｜>"), (THINK, "<think>"), (THINK_END, "</think>"), (DSML, "｜DSML｜"), (REMINDER, "<｜latest_reminder｜>"), (IMG, "<｜deepseek_image｜>")] {
+                    if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this DeepSeek tokenizer is not supported")); }
+                }
+                if types[PAD as usize + 1..USUAL_END as usize].iter().any(|&t| t != 1) { return Err("the ordinary tokens are not where DeepSeek has them: this tokenizer is not supported".into()); }
+                (PAD + 1..USUAL_END, Control { eos: END, think: THINK, think_end: THINK_END, calls: PAD })
             }
         };
         let base = usual.start;
@@ -178,7 +201,7 @@ impl Tokenizer {
         let mut ascii = [0; 128];
         for (i, a) in ascii.iter_mut().enumerate() { *a = class(i as u8 as char); }
         let short = byte_ranks(&rank);
-        Ok(Tokenizer { family, c, bytes, rank, short, base, usual, ascii, tools: Default::default() })
+        Ok(Tokenizer { family, next: crate::is_next(g), c, bytes, rank, short, base, usual, ascii, tools: Default::default() })
     }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
     pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }
@@ -186,7 +209,7 @@ impl Tokenizer {
     pub fn usual(&self) -> std::ops::Range<u32> { self.usual.clone() }
     pub fn len(&self) -> usize { self.bytes.len() }
     /// The token a text starts with in tests.
-    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START, Family::Muse => muse::BEGIN } }
+    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START, Family::Muse => muse::BEGIN, Family::DeepSeek => deepseek::BEGIN } }
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
     // ASCII code can be indexed directly. Only allocate a per-character
@@ -211,10 +234,11 @@ impl Tokenizer {
         // reallocations, and a collision always falls back to the full BPE.
         let slots = if text.len() < 512 { 0 } else { (text.len() / 8).next_power_of_two().clamp(256, 16384) };
         let mut memo = vec![(&[][..], 0usize, 0usize); slots];
-        let (mut i, mut at, mut number_end) = (0, 0, 0);
+        let (mut i, mut at, mut number_end, mut part) = (0, 0, 0, 0);
         while i < len {
             let j = match self.family {
                 Family::Qwen => split_qwen(at_char, len, i),
+                Family::DeepSeek => split_deepseek(at_char, len, i, &mut part),
                 f => split(at_char, len, i, f == Family::Muse, ASCII, &mut number_end),
             };
             let end = if ASCII { j } else { at + (i..j).map(|k| at_char(k).0.len_utf8()).sum::<usize>() };
@@ -333,7 +357,7 @@ pub(crate) fn tiny_tokenizer() -> Tokenizer {
     }
     let mut bytes = vec![vec![]; 100+rank.len()];
     for (piece, &r) in &rank { bytes[100+r as usize] = piece.clone(); }
-    Tokenizer { family: Family::Tekken, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS },
+    Tokenizer { family: Family::Tekken, next: false, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS },
         ascii: std::array::from_fn(|i| class(i as u8 as char)), usual: 100..bytes.len() as u32,
         bytes, short: byte_ranks(&rank), rank, base: 100, tools: Default::default() }
 }
@@ -366,7 +390,7 @@ fn repeated_pieces_match_uncached_bpe() {
     // Aa and BB hash to the same entry. Include multi-byte characters,
     // long pieces and enough unmerged bytes to grow the output repeatedly.
     let sample = "Aa BB Aa BB abcd.abcd() ⏱ café  粗体  \tSää\r\n\"test_01\":true\n";
-    for family in [Family::Tekken, Family::Qwen, Family::Muse] {
+    for family in [Family::Tekken, Family::Qwen, Family::Muse, Family::DeepSeek] {
         tk.family = family;
         for text in [String::new(), "a".repeat(511), "b".repeat(512), "abcdefgh\n".repeat(512), sample.repeat(480),
                      "1234567 abcABCd A's ISO_00900\r\n\t   \x0b//BB".repeat(90), (0..=127u8).map(char::from).collect()] {
@@ -376,6 +400,7 @@ fn repeated_pieces_match_uncached_bpe() {
             let mut i = 0;
             while i < cs.len() {
                 let j = if family == Family::Qwen { split_qwen(|j| cs[j], cs.len(), i) }
+                        else if family == Family::DeepSeek { split_deepseek(|j| cs[j], cs.len(), i, &mut 0) }
                         else { split(|j| cs[j], cs.len(), i, family == Family::Muse, false, &mut 0) };
                 let end = chars.get(j).map_or(text.len(), |c| c.0);
                 tk.bpe_heap(&text.as_bytes()[chars[i].0..end], &mut reference);
@@ -474,4 +499,57 @@ fn split_qwen(s: impl Fn(usize) -> (char, u8) + Copy, n: usize, i: usize) -> usi
     let e = run(i, &ws);
     if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }
     if e == n || e - i < 2 { e.max(i + 1) } else { e - 1 }
+}
+/// Punctuation or a symbol.
+fn sign(c: char) -> bool { if c.is_ascii() { c.is_ascii_punctuation() } else { let i = SIGNS.partition_point(|r| r.0 <= c as u32); i > 0 && (c as u32) < SIGNS[i - 1].1 } }
+/// End of the piece starting at `i`, DeepSeek's way: first \p{N}{1,3} is cut out, then runs of Chinese characters and kana, and what lies
+/// between them is cut by itself:
+/// [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+ | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+ | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+/// `part`: where the part between such characters ends that the last piece came from; looked for once per part, not once per piece.
+fn split_deepseek(s: impl Fn(usize) -> (char, u8) + Copy, len: usize, i: usize, part: &mut usize) -> usize {
+    let far = |k: usize| matches!(s(k).0, '\u{4E00}'..='\u{9FA5}' | '\u{3040}'..='\u{30FF}');
+    let run = |mut k: usize, n: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
+    if s(i).1 == 5 { return run(i, len.min(i + 3), &|k| s(k).1 == 5); }
+    if far(i) { return run(i, len, &far); }
+    if *part <= i { *part = run(i, len, &|k| s(k).1 != 5 && !far(k)); }
+    let n = *part;
+    let letter = |k: usize| matches!(s(k).1, 1..=4); // L and M
+    let nl = |k: usize| matches!(s(k).0, '\r' | '\n');
+    let ws = |k: usize| s(k).0.is_whitespace();
+    let piece = |i: usize| -> Option<usize> {
+        if s(i).0.is_ascii_punctuation() { let e = run(i + 1, n, &|k| s(k).0.is_ascii_alphabetic()); if e > i + 1 { return Some(e); } }
+        if !nl(i) && !matches!(s(i).1, 1..=3) && !sign(s(i).0) { let e = run(i + 1, n, &letter); if e > i + 1 { return Some(e); } }
+        if letter(i) { return Some(run(i, n, &letter)); }
+        let start = if s(i).0 == ' ' { i + 1 } else { i };
+        let j = run(start, n, &|k| sign(s(k).0));
+        if j > start { return Some(run(j, n, &nl)); }
+        let e = run(i, n, &ws);
+        if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return Some(k + 1); }
+        if e == i { None } else if e == n || e - i < 2 { Some(e) } else { Some(e - 1) }
+    };
+    // what fits nothing stays together up to where something fits again
+    piece(i).unwrap_or_else(|| (i + 1..n).find(|&k| piece(k).is_some()).unwrap_or(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn deepseek_pieces() {
+        let cut = |t: &str| { let s: Vec<(char, u8)> = t.chars().map(|c| (c, class(c))).collect(); let (mut i, mut part, mut out) = (0, 0, vec![]); while i < s.len() { let j = split_deepseek(|k| s[k], s.len(), i, &mut part); assert_eq!(j, split_deepseek(|k| s[k], s.len(), i, &mut 0)); out.push(s[i..j].iter().map(|x| x.0).collect::<String>()); i = j; } out };
+        assert_eq!(cut("Hello world, it's 12345 x"), ["Hello", " world", ",", " it", "'s", " ", "123", "45", " x"]);
+        assert_eq!(cut("a.b (foo) \"bar\"!\n\nnext"), ["a", ".b", " (", "foo", ")", " \"", "bar", "\"!\n\n", "next"]);
+        assert_eq!(cut("  two   three  \n \n    x"), [" ", " two", "  ", " three", "  \n \n", "   ", " x"]);
+        assert_eq!(cut("end  "), ["end", "  "]);
+        assert_eq!(cut("n  7"), ["n", "  ", "7"]); // the digit is cut out first: nothing follows the spaces
+        assert_eq!(cut("中文字と kana。1年"), ["中文字と", " kana", "。", "1", "年"]);
+        assert_eq!(cut("\u{1}\u{2}?"), ["\u{1}\u{2}", "?"]);
+        assert_eq!(cut("\u{1}\u{2}ab"), ["\u{1}", "\u{2}ab"]);
+        assert_eq!(cut("€5 – ok"), ["€", "5", " –", " ok"]);
+        let t = std::time::Instant::now(); // a long text without digits, once cut in quadratic time
+        let s: Vec<(char, u8)> = "word ".repeat(200_000).chars().map(|c| (c, class(c))).collect();
+        let (mut i, mut part, mut k) = (0, 0, 0);
+        while i < s.len() { i = split_deepseek(|k| s[k], s.len(), i, &mut part); k += 1; }
+        assert_eq!(k, 200_001);
+        assert!(t.elapsed().as_secs() < 5);
+    }
 }

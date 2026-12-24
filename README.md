@@ -31,10 +31,19 @@ The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/RE
 measures how the number of active clients affects total throughput and the
 speed of each stream on the December 23 Mainframe build.
 
-## Upstream 0.5.5
+## Upstream 0.5.9
 
-The Linux fork includes [AlienTekOrigin/Pyroclast at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
-It adds copy candidates from numbered files, RAM-backed KV streaming for
+The Linux fork includes [AlienTekOrigin/Pyroclast at `1480353`](https://github.com/AlienTekOrigin/Pyroclast/commit/148035396363f819edfb7fe3e6d065cda5c05af5).
+This update adds [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
+and [Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next), both with image support.
+Use a single slot for either model. If you omit `--ctx`, Pyroclast now aims
+for the model's longest context that fits. The Mainframe service sets its
+NemoChonk limit explicitly.
+
+### Previous merge at 0.5.5
+
+The previous merge included [AlienTekOrigin/Pyroclast at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
+It added copy candidates from numbered files, RAM-backed KV streaming for
 single-context runs, optional SSD expert loading, Qwen4 Unbound and the
 upstream Linux monitor. See [Linux settings](LINUX.md#memory-and-diagnostics)
 for how these options interact with multiple slots.
@@ -150,11 +159,11 @@ The original project and license are credited below. The following original READ
 ---
 
 <p align="center">
-  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 196 and reads up to 5,295 tokens per second, first token after 169 ms; Qwen4 35B-A3B: writes 298 and reads up to 7,126 tokens per second, first token after 136 ms; Muse Glimmer 1.5 30B: writes 171 and reads up to 1,500 tokens per second, first token after 162 ms">
+  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 196 and reads up to 5,295 tokens per second, first token after 169 ms; Qwen4 35B-A3B: writes 298 and reads up to 7,126 tokens per second, first token after 136 ms; Muse Glimmer 1.5 30B: writes 171 and reads up to 1,500 tokens per second, first token after 162 ms; Qwen3.8-Flash-Next: writes 90 and reads up to 3,260 tokens per second, first token after 496 ms; DeepSeek V4.1 Flash in 2 bits: writes 47 and reads up to 1,878 tokens per second, first token after 863 ms">
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.5-257de0" alt="Version 0.5.5"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.9-257de0" alt="Version 0.5.9"></a>
   <a href="docs/HARDWARE.md"><img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%202%20and%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3; RDNA 2 and 4 experimental"></a>
   <a href="docs/HARDWARE.md#ram-and-system"><img src="https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux-0078D4" alt="Windows 11 and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>
@@ -179,31 +188,33 @@ model it supports. Chat apps and coding tools connect to it as they would to Ope
 
 | Model | File size | Needs | Longest chat | Option |
 | --- | ---: | --- | ---: | --- |
-| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | 50 GiB | 47 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model nemochonk` |
-| **[Qwen4 35B-A3B, 3-bit](docs/MODELS.md#qwen4-35b-a3b)** 🆕 | 29 GiB | 29 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-3bit` |
-| **[Qwen4 35B-A3B, 4-bit](docs/MODELS.md#qwen4-35b-a3b)** | 34 GiB | 34 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-4bit` |
-| **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4` |
-| **[Qwen4 35B-A3B Unbound](docs/MODELS.md#qwen4-35b-a3b-unbound)** 🆕 | 34 GiB | 31 GiB of RAM, or 32 GB and an SSD | 524,288 tokens | `--model qwen4-unbound` |
+| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | 50 GiB | 47 GiB of RAM, or 32 GB and an SSD | 1,048,576 tokens | `--model nemochonk` |
+| **[Qwen4 35B-A3B, 3-bit](docs/MODELS.md#qwen4-35b-a3b)** 🆕 | 29 GiB | 29 GiB of RAM, or 32 GB and an SSD | 675,840 tokens | `--model qwen4-3bit` |
+| **[Qwen4 35B-A3B, 4-bit](docs/MODELS.md#qwen4-35b-a3b)** | 34 GiB | 34 GiB of RAM, or 32 GB and an SSD | 671,744 tokens | `--model qwen4-4bit` |
+| **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM, or 32 GB and an SSD | 602,112 tokens | `--model qwen4` |
+| **[Qwen4 35B-A3B Unbound](docs/MODELS.md#qwen4-35b-a3b-unbound)** 🆕 | 34 GiB | 31 GiB of RAM, or 32 GB and an SSD | 577,536 tokens | `--model qwen4-unbound` |
 | **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** 🆕 | 19 GiB | a 24 GB card | 80,000 tokens or more | `--model muse` |
 | **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 378,880 tokens, about 56,000 with 20 GB | `--model muse-int4` |
+| **[Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next)** 🆕 | 107 GiB | 96 GB of RAM, a 24 GB card and an SSD | 262,144 tokens | `--model flash-next` |
+| **[DeepSeek V4.1 Flash, 2-bit](docs/MODELS.md#deepseek-v41-flash)** 🆕 | 241 GiB | 96 GB of RAM, a 24 GB card and a fast SSD | 1,048,576 tokens | `--model deepseek` |
 
 All of them read pictures, call tools, answer in JSON and think before they answer, if you want. Only these files work;
-[the models page](docs/MODELS.md) has the download commands.
+[the models page](docs/MODELS.md) has the download commands. The longest chat is what fitted on a card with 24 GB; `--ctx` sets another length.
 
 ## Benchmarks
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-dark.svg">
-  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 196 instead of 110 tokens per second, reads 5,013 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 298 instead of 157 tokens per second, reads 6,631 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 203 instead of 122 tokens per second, reads 6,095 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 305 instead of 169 tokens per second, reads 6,691 instead of 5,321. Muse Glimmer 1.5 30B against Avalon: writes 171 instead of 84 tokens per second, reads 1,453 instead of 1,090.">
+  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 196 instead of 110 tokens per second, reads 5,013 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 298 instead of 157 tokens per second, reads 6,631 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 203 instead of 122 tokens per second, reads 6,095 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 305 instead of 169 tokens per second, reads 6,691 instead of 5,321. Muse Glimmer 1.5 30B against Avalon: writes 171 instead of 84 tokens per second, reads 1,453 instead of 1,090. Qwen3.8-Flash-Next against Avalon: writes 90 instead of 69 tokens per second, reads 2,716 instead of 2,022. Not compared with another engine: DeepSeek V4.1 Flash, 2-bit, writes 47 and reads 1,394.">
 </picture>
 
 Reading speed depends on the length of the prompt, and the lead shrinks with longer ones: with Qwen4 in 8 bits, the two engines are about equal at 32K tokens.
 Pyroclast itself no longer slows down with long prompts of Qwen4: [130,000 tokens are read as fast as 32,000](docs/bench-results/2026-12-22-long-prompts/README.md).
-One quick run each, so small differences mean nothing.
+One quick run each, so small differences mean nothing. Avalon cannot run DeepSeek V4.1 Flash, so there is no comparison for it.
 
 **Writing code:** where a coding tool shows files and the model repeats parts of them, 0.5.5 is [7 to 21% faster than 0.5.3](docs/bench-results/2026-12-23-copies/README.md#with-version-055).
 
-**[All numbers](docs/BENCHMARKS.md)** · [NemoChonk](docs/benchmarks/nemochonk.md) · [Qwen4](docs/benchmarks/qwen4.md) · [Muse Glimmer](docs/benchmarks/muse.md) · [from version to version](docs/benchmarks/versions.md)
+**[All numbers](docs/BENCHMARKS.md)** · [NemoChonk](docs/benchmarks/nemochonk.md) · [Qwen4](docs/benchmarks/qwen4.md) · [Muse Glimmer](docs/benchmarks/muse.md) · [Qwen3.8-Flash-Next](docs/benchmarks/flash-next.md) · [DeepSeek](docs/benchmarks/deepseek.md) · [from version to version](docs/benchmarks/versions.md)
 
 ## Will it run on my PC?
 
@@ -276,6 +287,6 @@ $body = @{ messages = @(@{ role = "user"; content = "Hello! Who are you?" }) } |
 Free for noncommercial use under its [own license](LICENSE), © 2026 AlienTekOrigin. Selling it or using it in a paid product or service is not allowed.
 The model files have their own licenses.
 
-Thanks to Mistral AI, Qwen and Meta for the models; AtomicChat, Unsloth and nokeep labs for the GGUF files; GGZ14 for BetterBench; chaples55 for Avalon-TP
+Thanks to Mistral AI, Qwen, Meta and DeepSeek for the models; AtomicChat, Unsloth, nokeep labs and ISTA-DASLab for the GGUF files; GGZ14 for BetterBench; chaples55 for Avalon-TP
 and its published numbers; and freriadoc for Avalon. The Linux version is the work of [tanc](https://github.com/tanc);
 [tuukka-miettinen](https://github.com/tuukka-miettinen), [noctrex](https://github.com/noctrex) and [kpolo528491](https://github.com/kpolo528491) contributed code.

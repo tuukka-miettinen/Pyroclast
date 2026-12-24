@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 fn model(sh: &Shared) -> (&str, &'static str) {
     (&sh.name, KINDS[sh.kind.load(SeqCst)].1)
 }
-const KINDS: [(Family, &str); 3] = [(Family::Tekken, "nemochonk"), (Family::Qwen, "qwen4"), (Family::Muse, "muse")];
+const KINDS: [(Family, &str); 4] = [(Family::Tekken, "nemochonk"), (Family::Qwen, "qwen4"), (Family::Muse, "muse"), (Family::DeepSeek, "deepseek")];
 fn kind(f: Family) -> usize { KINDS.iter().position(|k| k.0 == f).unwrap() }
 const MAX_BODY: usize = 256 << 20;
 const MAX_CONNECTIONS: usize = 64;
@@ -476,7 +476,8 @@ impl<'a> RequestState<'a> {
         }), |p| p.cached);
         let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
         let answer = match tk.family {
-            Family::Qwen => Answer::qwen(&job.start, stops, job.one_call, tools, schemas, job.ids.last() == Some(&tk.c.think)),
+            Family::Qwen => Answer::qwen(&job.start, stops, job.one_call, tools, schemas, job.begun.contains(&tk.c.think) && !job.begun.contains(&tk.c.think_end)),
+            Family::DeepSeek => Answer::deepseek(&job.start, stops, job.one_call, tools, schemas, job.ids.last() == Some(&tk.c.think)),
             Family::Muse => Answer::muse(&job.start, stops, job.one_call, tools, schemas, crate::muse::chat::within(&job.ids)),
             Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
         };
@@ -731,9 +732,9 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let fresh = now().to_bits() ^ 0x5DEE_CE66_D1CE_4E5B;
     // what the makers of the model recommend
-    let (temp, min_p, top_k) = match tk.family { Family::Qwen => (1.0, 0.0, 20.0), Family::Muse => (1.0, 0.0, 64.0), Family::Tekken => (0.7, 0.005, 0.0) };
+    let (temp, top_p, min_p, top_k) = match tk.family { Family::Qwen => (1.0, 0.95, 0.0, 20.0), Family::Muse => (1.0, 0.95, 0.0, 64.0), Family::DeepSeek => (1.0, 1.0, 0.0, 0.0), Family::Tekken => (0.7, 0.95, 0.005, 0.0) };
     let sp = Sampling {
-        temp: number(b, "temperature", temp, 0.0, 10.0).map_err(bad)? as f32, top_p: number(b, "top_p", 0.95, 0.0, 1.0).map_err(bad)?.max(1e-6) as f32,
+        temp: number(b, "temperature", temp, 0.0, 10.0).map_err(bad)? as f32, top_p: number(b, "top_p", top_p, 0.0, 1.0).map_err(bad)?.max(1e-6) as f32,
         min_p: number(b, "min_p", min_p, 0.0, 1.0).map_err(bad)? as f32, top_k: number(b, "top_k", top_k, -1.0, 1e9).map_err(bad)?.max(0.0) as i32,
         seed: b.get("seed").and_then(|s| s.num()).map_or(fresh, |s| s as i64 as u64), penalty,
     };
@@ -757,8 +758,10 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
         Some(schema) if p.start == prompt::Start::Text => {
             if b.get("messages").and_then(|m| m.arr().last()).is_some_and(|m| m.get("role").and_then(|r| r.str()) == Some("assistant")) { return Err(bad("response_format cannot be combined with an answer that is already begun".into())); }
             let words = sh.words.get_or_init(|| Arc::new(Words::new(tk.clone()))).clone();
-            let r = Rules::new(schema.as_ref(), words, !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?;
-            Some(if p.ids.last() == Some(&tk.c.think) { r.thinking() } else { r })
+            // some models have line breaks after these marks, so what the chat code has begun counts as well
+            let (thought, over) = (p.begun.contains(&tk.c.think), p.begun.contains(&tk.c.think_end));
+            let r = Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?;
+            Some(if thought && !over || p.ids.last() == Some(&tk.c.think) { r.thinking() } else { r })
         }
         // Hiding the schemas alone still lets the model invent a call.
         // NemoChonk and Qwen4 start every tool call with a dedicated token.

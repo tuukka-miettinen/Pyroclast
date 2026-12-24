@@ -29,11 +29,11 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 | Prefill and decode | The fork adds configurable CPU cost, staging depth, event flushing and prefetching for missing experts. The [AVX2 implementation](../src/nemochonk/avx2.rs) shares work across tokens routed to the same expert. [Radeon kernels](../kernels/nemochonk.cpp) handle packed requests, per-lane state and batched sampling. |
 | Linux runtime | [Linux setup](../LINUX.md) covers the toolchain pin, local ROCm and compiler overrides, CPU affinity, explicit SIMD selection, memory mapping and optional huge pages. The fork adjusts HIP event handling, checks split GGUF selection and supports buffered weight reads with cache eviction. |
 | Images and deployment | The fork includes native GdkPixbuf image decoding, optional upstream Pillow decoding, launch scripts and [systemd examples](../packaging). Proxy settings include an explicit allowed hostname and Tailscale host discovery. [Hotspot pacing](../src/thermal.rs) is optional. |
-| Validation | The fork adds packed-versus-solo comparisons including uneven prompt suffixes (`same --tails on`), concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py), [coding](../tools/bench_coder.py) and [tool replays](../tools/bench_turns.py), [uncached prefill](../tools/bench_prefill.py), a [context limit test](../tools/context_test.py) and [Mainframe measurements](bench-results/mainframe-agent-20261224/README.md). |
+| Validation | The DeepSeek attention check reports signed zeros separately and requires exact equality of the rounded values. The fork adds packed-versus-solo comparisons including uneven prompt suffixes (`same --tails on`), concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py), [coding](../tools/bench_coder.py) and [tool replays](../tools/bench_turns.py), [uncached prefill](../tools/bench_prefill.py), a [context limit test](../tools/context_test.py) and [Mainframe measurements](bench-results/mainframe-agent-20261224/README.md). |
 
 ## What comes from upstream
 
-Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides the underlying Qwen4 and Muse models, SSD expert loading, single-context KV streaming and the Linux monitor. The fork keeps these features. Its multi-slot scheduler is specific to NemoChonk. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
+Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. The fork keeps these features. Its multi-slot scheduler is specific to NemoChonk. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
 
 ## Mainframe settings
 
@@ -61,8 +61,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory 2d70b1186f374165f31bf0cc6dc6e7b2a24c904d -->
-Compared with [AlienTekOrigin at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d...linux-avx2).
+<!-- fork-inventory 148035396363f819edfb7fe3e6d065cda5c05af5 -->
+Compared with [AlienTekOrigin at `1480353`](https://github.com/AlienTekOrigin/Pyroclast/commit/148035396363f819edfb7fe3e6d065cda5c05af5). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/148035396363f819edfb7fe3e6d065cda5c05af5...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -77,6 +77,7 @@ Compared with [AlienTekOrigin at `2d70b11`](https://github.com/AlienTekOrigin/Py
 | `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
 | `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `grammar.rs`, `hip.rs`, `json.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `tok.rs`, `win.rs` |
 | `src/cpu` | new | `tests.rs` |
+| `src/deepseek` | changed | `experts.rs`, `graph.rs`, `test.rs` |
 | `src/muse` | changed | `engine.rs` |
 | `src/nemochonk` | new | `dflash.rs` |
 | `src/nemochonk` | changed | `avx2.rs`, `avx512.rs`, `experts.rs`, `graph.rs`, `model.rs` |

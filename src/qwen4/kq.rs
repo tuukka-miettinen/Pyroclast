@@ -13,49 +13,60 @@
 // Files with mixed experts have two formats with one f16 per 32 weights. It takes the place of scale and low, the two f16 per 256 stay 0:
 //   Q8_0: a weight is f16 * q, q a signed byte. Its upper 4 bits lie like the lower ones, 16 bytes per block.
 //   Q4_0: a weight is f16 * (q - 8).
+// Qwen3.8-Flash-Next has down in one of two formats with f16 per 32 weights, without anything per 256: its rows are no multiple of that.
+//   Q5_1: a weight is scale * q + low, two f16. The lows of all blocks follow their scales, then the upper bits as in Q5_K.
+//   Q8_0: as above, its upper bits right behind the scales.
 // In such files the layers differ much (4 to 8 bits). So that one slot fits all, a slot has only the low bits and the scales. The upper bits
 // lie apart, for each expert gate and up's, then down's, and all of them stay in VRAM for good; the processor has a copy.
 use super::experts::{glu, pair_row, H, M, PIECES};
 use super::{avx2, avx512};
 use crate::cpu::wide;
-use crate::gguf::{f16_to_f32, IQ3_S, IQ4_XS, Q4_0, Q4_K, Q5_K, Q6_K, Q8_0};
+use crate::gguf::{f16_to_f32, IQ3_S, IQ4_XS, Q4_0, Q4_K, Q5_1, Q5_K, Q6_K, Q8_0};
 
 /// Where the parts of a matrix of `n` weights begin (after the low bits, at 0), and its size.
 pub const fn sc_at(n: usize) -> usize { n / 2 }
 pub const fn sup_at(n: usize) -> usize { n / 2 + n / 16 }
 pub const fn ext_at(n: usize) -> usize { n / 2 + n / 16 + n / 64 }
 /// Bytes of the upper bits.
-pub const fn upper(ty: u32, n: usize) -> usize { match ty { Q5_K => n / 8, Q6_K => n / 4, Q8_0 => n / 2, _ => 0 } }
+pub const fn upper(ty: u32, n: usize) -> usize { match ty { Q5_K | Q5_1 => n / 8, Q6_K => n / 4, Q8_0 => n / 2, _ => 0 } }
 pub const fn size(ty: u32, n: usize) -> usize { ext_at(n) + upper(ty, n) }
+/// The same for Flash-Next's down: where the upper bits begin, and the size.
+pub const fn tight_at(ty: u32, n: usize) -> usize { if ty == Q5_1 { n / 2 + n / 8 } else { n / 2 + n / 16 } }
+pub const fn tight(ty: u32, n: usize) -> usize { tight_at(ty, n) + upper(ty, n) }
 
 /// The kinds of experts: gate and up, down. The first four are those of UD-Q4_K_XL: gate and up 4 bits or (kind & 1) 5, down 5 bits or
-/// (kind & 2) 6. The next three are those of UD-Q3_K_XL, the others those of files with mixed experts. Down comes first in a slot.
-pub const KINDS: [(u32, u32); 13] = [(Q4_K, Q5_K), (Q5_K, Q5_K), (Q4_K, Q6_K), (Q5_K, Q6_K), (IQ3_S, Q4_K), (IQ4_XS, Q4_K), (Q4_K, Q4_K),
-    (Q4_K, Q4_K), (Q4_K, Q6_K), (Q6_K, Q4_K), (Q6_K, Q6_K), (Q8_0, Q8_0), (Q4_0, Q4_0)];
+/// (kind & 2) 6. The next three are those of UD-Q3_K_XL, then come those of files with mixed experts, and the last four are those of Flash-Next. Down comes first in a slot.
+pub const KINDS: [(u32, u32); 17] = [(Q4_K, Q5_K), (Q5_K, Q5_K), (Q4_K, Q6_K), (Q5_K, Q6_K), (IQ3_S, Q4_K), (IQ4_XS, Q4_K), (Q4_K, Q4_K),
+    (Q4_K, Q4_K), (Q4_K, Q6_K), (Q6_K, Q4_K), (Q6_K, Q6_K), (Q8_0, Q8_0), (Q4_0, Q4_0),
+    (Q4_K, Q5_1), (Q5_K, Q5_1), (Q4_K, Q8_0), (Q5_K, Q8_0)];
 const MIXED: usize = 7; // the first of them
-/// The sorts of files, each with kernels of its own: 4 bits, 3 bits, or mixed experts (the upper bits lie apart).
+pub const NEXT: usize = 13; // the first of Flash-Next's
+const fn mixed(kind: usize) -> bool { kind >= MIXED && kind < NEXT }
+/// The sorts of files, each with kernels of its own: 4 bits, 3 bits, mixed experts (the upper bits lie apart), or Flash-Next.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sort { Four, Three, Mixed }
+pub enum Sort { Four, Three, Mixed, Next }
 impl Sort {
-    pub const ALL: [Sort; 3] = [Sort::Four, Sort::Three, Sort::Mixed];
+    pub const ALL: &'static [Sort] = if super::sizes::NEXT { &[Sort::Next] } else { &[Sort::Four, Sort::Three, Sort::Mixed] };
     /// The kinds of experts such a file can have.
-    pub const fn kinds(self) -> std::ops::Range<usize> { match self { Sort::Four => 0..4, Sort::Three => 4..MIXED, Sort::Mixed => MIXED..KINDS.len() } }
-    pub const fn slot(self) -> usize { match self { Sort::Four => SLOT, Sort::Three => SLOT3, Sort::Mixed => used(MIXED) } }
-    pub fn code(self) -> &'static [u8] { let g = crate::hip::gpu(); match self { Sort::Four => g.qwen4k(), Sort::Three => g.qwen4k3(), Sort::Mixed => g.qwen4km() } }
+    pub const fn kinds(self) -> std::ops::Range<usize> { match self { Sort::Four => 0..4, Sort::Three => 4..MIXED, Sort::Mixed => MIXED..NEXT, Sort::Next => NEXT..KINDS.len() } }
+    pub const fn slot(self) -> usize { match self { Sort::Four => SLOT, Sort::Three => SLOT3, Sort::Mixed => used(MIXED), Sort::Next => used(KINDS.len() - 1) } }
+    pub fn code(self) -> &'static [u8] { let g = crate::hip::gpu(); match self { Sort::Four => g.qwen4k(), Sort::Three => g.qwen4k3(), Sort::Mixed => g.qwen4km(), Sort::Next => g.qwen4f() } }
     pub fn find(self, up: u32, down: u32) -> Option<usize> { self.kinds().find(|&k| KINDS[k] == (up, down)) }
+    /// What the kernels call a kind.
+    pub const fn number(self, kind: usize) -> i32 { (if let Sort::Next = self { kind - NEXT } else { kind }) as i32 }
 }
 /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
-pub const COST: (f64, f64) = (45.0, 2.8);
+pub const COST: (f64, f64) = super::sizes::KQ_COST;
 /// What `time_cpu` finds on the same PC: microseconds per expert with 1 token and with 32. PYROCLAST_PACE=1 prints them.
-pub const TIMED: (f64, f64) = (29.7, 94.6);
+pub const TIMED: (f64, f64) = super::sizes::KQ_TIMED;
 pub const N1: usize = 2 * M * H;
 pub const N2: usize = H * M;
 /// Where gate and up begin.
-pub const fn up_at(kind: usize) -> usize { if kind >= MIXED { ext_at(N2) } else { size(KINDS[kind].1, N2) } }
+pub const fn up_at(kind: usize) -> usize { if kind >= NEXT { tight(KINDS[kind].1, N2) } else if mixed(kind) { ext_at(N2) } else { size(KINDS[kind].1, N2) } }
 /// Bytes of an expert; a slot has room for the largest kind in its file.
-pub const fn used(kind: usize) -> usize { up_at(kind) + if kind >= MIXED { ext_at(N1) } else { size(KINDS[kind].0, N1) } }
+pub const fn used(kind: usize) -> usize { up_at(kind) + if mixed(kind) { ext_at(N1) } else { size(KINDS[kind].0, N1) } }
 /// Bytes of an expert that lie apart: gate and up's upper bits, then down's.
-pub const fn apart(kind: usize) -> usize { if kind >= MIXED { upper(KINDS[kind].0, N1) + upper(KINDS[kind].1, N2) } else { 0 } }
+pub const fn apart(kind: usize) -> usize { if mixed(kind) { upper(KINDS[kind].0, N1) + upper(KINDS[kind].1, N2) } else { 0 } }
 pub const SLOT: usize = used(3);
 pub const SLOT3: usize = used(4);
 
@@ -84,11 +95,19 @@ const FOURS: [u16; 512] = [
     3600, 3602, 3614, 3616, 3628, 3634, 3650, 3657, 3668, 3683, 3685, 3713, 3716, 3720, 3726, 3729, 3736, 3753, 3778, 3802, 3805, 3819, 3841, 3845, 3851, 3856, 3880, 3922, 3938, 3970, 3993, 4032,
 ];
 
-/// 256 weights as the file has them: q, {scale, low} of every 32 (or the 16 scales), the two f16.
-pub struct Block { pub q: [u8; 256], pub sc: [[u8; 2]; 8], pub sup: [u8; 4] }
-pub fn bytes(ty: u32) -> usize { match ty { Q8_0 => 272, Q4_0 => 144, IQ3_S => 110, IQ4_XS => 136, Q4_K => 144, Q5_K => 176, Q6_K => 210, _ => unreachable!() } }
+/// 256 weights as the file has them: q, {scale, low} of every 32 (or the 16 scales), the two f16; Q5_1: what is added, an f16 per 32.
+pub struct Block { pub q: [u8; 256], pub sc: [[u8; 2]; 8], pub sup: [u8; 4], pub low: [[u8; 2]; 8] }
+pub fn bytes(ty: u32) -> usize { match ty { Q8_0 => 272, Q4_0 => 144, Q5_1 => 192, IQ3_S => 110, IQ4_XS => 136, Q4_K => 144, Q5_K => 176, Q6_K => 210, _ => unreachable!() } }
 pub fn read(ty: u32, b: &[u8]) -> Block {
-    let mut r = Block { q: [0; 256], sc: [[0; 2]; 8], sup: [0; 4] };
+    let mut r = Block { q: [0; 256], sc: [[0; 2]; 8], sup: [0; 4], low: [[0; 2]; 8] };
+    if ty == Q5_1 {
+        for (c, x) in b.chunks_exact(24).enumerate() {
+            (r.sc[c], r.low[c]) = ([x[0], x[1]], [x[2], x[3]]);
+            let high = u32::from_le_bytes([x[4], x[5], x[6], x[7]]);
+            for i in 0..32 { r.q[c * 32 + i] = x[8 + i % 16] >> (i / 16 * 4) & 15 | ((high >> i & 1) as u8) << 4; }
+        }
+        return r;
+    }
     if ty == Q8_0 || ty == Q4_0 { // per 32 weights: an f16, then a byte each, or 16 bytes with weight j and j + 16
         for (c, x) in b.chunks_exact(bytes(ty) / 8).enumerate() {
             r.sc[c] = [x[0], x[1]];
@@ -143,29 +162,100 @@ pub fn values(ty: u32, b: &[u8]) -> Vec<f32> {
     let k = read(ty, b);
     let half = |i: usize| f16_to_f32(u16::from_le_bytes([k.sup[i], k.sup[i + 1]]));
     let (d, l) = (half(0), if matches!(ty, Q4_K | Q5_K) { half(2) } else { 0.0 });
+    if ty == Q5_1 { return (0..256).map(|i| f16_to_f32(u16::from_le_bytes(k.sc[i / 32])) * k.q[i] as f32 + f16_to_f32(u16::from_le_bytes(k.low[i / 32]))).collect(); }
     if ty == Q8_0 || ty == Q4_0 { return (0..256).map(|i| f16_to_f32(u16::from_le_bytes(k.sc[i / 32])) * if ty == Q8_0 { k.q[i] as i8 as f32 } else { k.q[i] as f32 - 8.0 }).collect(); }
     if ty == IQ3_S { return (0..256).map(|i| d * k.sc[i / 32][0] as f32 * (k.q[i] as f32 * 2.0 - 15.0)).collect(); }
     if ty == IQ4_XS { return (0..256).map(|i| d * k.sc[i / 32][0] as i8 as f32 * STEPS[k.q[i] as usize] as f32).collect(); }
     (0..256).map(|i| if ty == Q6_K { d * k.sc[i / 32][i / 16 % 2] as i8 as f32 * (k.q[i] as f32 - 32.0) } else { d * k.sc[i / 32][0] as f32 * k.q[i] as f32 - l * k.sc[i / 32][1] as f32 }).collect()
 }
+/// 256 weights rounded to Q4_K, Q5_K or Q5_1. Only for the draft head, whose guesses are all checked.
+pub fn round(ty: u32, w: &[f32; 256]) -> Block {
+    let mut r = Block { q: [0; 256], sc: [[0; 2]; 8], sup: [0; 4], low: [[0; 2]; 8] };
+    let top = if ty == Q4_K { 15.0f32 } else { 31.0 };
+    // scale and what is added of every 32: from the smallest and the largest, then twice the best for the numbers they give
+    let mut fit = [(0f32, 0f32); 8];
+    for (f, x) in fit.iter_mut().zip(w.chunks_exact(32)) {
+        let (lo, hi) = x.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        let lo = if ty == Q5_1 { lo } else { lo.min(0.0) };
+        if hi <= lo { *f = (0.0, lo); continue; }
+        let off = |s: f32, l: f32| { let up = 1.0 / s; x.iter().map(|&v| { let q = ((v - l) * up).round_ties_even().clamp(0.0, top); let d = q * s + l - v; d * d }).sum::<f32>() };
+        let mut best = ((hi - lo) / top, lo);
+        let mut e = off(best.0, best.1);
+        for _ in 0..2 {
+            let up = 1.0 / best.0;
+            let (mut a, mut b, mut c, mut d) = (0f32, 0f32, 0f32, 0f32); // sums of q, q q, v, q v
+            for &v in x { let q = ((v - best.1) * up).round_ties_even().clamp(0.0, top); a += q; b += q * q; c += v; d += q * v; }
+            let det = 32.0 * b - a * a;
+            if det <= 0.0 { break; }
+            let s = (32.0 * d - a * c) / det;
+            let mut t = ((c - s * a) / 32.0, s);
+            if ty != Q5_1 && t.0 > 0.0 { t = (0.0, d / b); }
+            if t.1 <= 0.0 { break; }
+            let e2 = off(t.1, t.0);
+            if e2 >= e { break; }
+            (best, e) = ((t.1, t.0), e2);
+        }
+        *f = best;
+    }
+    let mut have = fit;
+    if ty == Q5_1 {
+        for (c, f) in fit.iter().enumerate() {
+            let (s, l) = (crate::gguf::f32_to_f16(f.0), crate::gguf::f32_to_f16(f.1));
+            (r.sc[c], r.low[c]) = (s.to_le_bytes(), l.to_le_bytes());
+            have[c] = (f16_to_f32(s), f16_to_f32(l));
+        }
+    } else {
+        let (ds, dl) = fit.iter().fold((0f32, 0f32), |(a, b), f| (a.max(f.0), b.max(0.0 - f.1)));
+        let (hs, hl) = (crate::gguf::f32_to_f16(ds / 63.0), crate::gguf::f32_to_f16(dl / 63.0));
+        r.sup[..2].copy_from_slice(&hs.to_le_bytes());
+        r.sup[2..].copy_from_slice(&hl.to_le_bytes());
+        let (ds, dl) = (f16_to_f32(hs), f16_to_f32(hl));
+        let six = |x: f32, d: f32| if d > 0.0 { (x / d).round().clamp(0.0, 63.0) as u8 } else { 0 };
+        for (c, f) in fit.iter().enumerate() { r.sc[c] = [six(f.0, ds), six(-f.1, dl)]; have[c] = (ds * r.sc[c][0] as f32, -dl * r.sc[c][1] as f32); }
+    }
+    for (c, (s, l)) in have.into_iter().enumerate() {
+        let up = if s > 0.0 { 1.0 / s } else { 0.0 };
+        for i in c * 32..c * 32 + 32 { r.q[i] = ((w[i] - l) * up).round_ties_even().clamp(0.0, top) as u8; }
+    }
+    r
+}
 /// Puts block `c` / 8 of matrix row `q` in its place. `at(c)`: the number of the row's block of 32 weights `c`.
 /// Low bits, scales, f16 pairs and upper bits may lie in different memory: `to` has the four beginnings.
 pub unsafe fn store(ty: u32, b: &Block, to: [*mut u8; 4], sup: usize, at: impl Fn(usize) -> usize) {
-    std::ptr::copy_nonoverlapping(b.sup.as_ptr(), to[2].add(sup * 4), 4);
+    if ty != Q5_1 && !to[2].is_null() { std::ptr::copy_nonoverlapping(b.sup.as_ptr(), to[2].add(sup * 4), 4); }
     for c in 0..8 {
         let (w, k) = (&b.q[c * 32..c * 32 + 32], at(c));
         for j in 0..16 { *to[0].add(k * 16 + j) = w[j] & 15 | w[j + 16] << 4; }
         std::ptr::copy_nonoverlapping(b.sc[c].as_ptr(), to[1].add(k * 2), 2);
+        if ty == Q5_1 { std::ptr::copy_nonoverlapping(b.low[c].as_ptr(), to[2].add(k * 2), 2); }
         let upper = |bit: u32| (0..32).fold(0u32, |a, i| a | (w[i] as u32 >> bit & 1) << (8 * (i % 4) + i % 16 / 4 + i / 16 * 4)).to_le_bytes();
         match ty {
             Q8_0 => for j in 0..16 { *to[3].add(k * 16 + j) = w[j] >> 4 | w[j + 16] & 0xF0; },
-            Q5_K => std::ptr::copy_nonoverlapping(upper(4).as_ptr(), to[3].add(k * 4), 4),
+            Q5_K | Q5_1 => std::ptr::copy_nonoverlapping(upper(4).as_ptr(), to[3].add(k * 4), 4),
             Q6_K => { std::ptr::copy_nonoverlapping(upper(4).as_ptr(), to[3].add(k * 8), 4); std::ptr::copy_nonoverlapping(upper(5).as_ptr(), to[3].add(k * 8 + 4), 4); }
             _ => {}
         }
     }
 }
 pub fn parts(m: *mut u8, n: usize) -> [*mut u8; 4] { unsafe { [m, m.add(sc_at(n)), m.add(sup_at(n)), m.add(ext_at(n))] } }
+/// The same for an expert of `kind` at `e`: of gate and up, or of down. `more`: what lies apart of it, if anything does.
+pub fn parts_of(e: *mut u8, more: *mut u8, kind: usize, down: bool) -> [*mut u8; 4] {
+    let (m, n) = if down { (e, N2) } else { (unsafe { e.add(up_at(kind)) }, N1) };
+    let mut to = parts(m, n);
+    if mixed(kind) { to[3] = more.wrapping_add(if down { upper(KINDS[kind].0, N1) } else { 0 }); }
+    if kind >= NEXT && down { to[3] = unsafe { m.add(tight_at(KINDS[kind].1, n)) }; if KINDS[kind].1 == Q8_0 { to[2] = std::ptr::null_mut(); } }
+    to
+}
+/// Where the 32 weights from weight `i` of an expert's matrix on go: which = 0 gate, 1 up, 2 down.
+#[inline] pub fn seat(which: usize, i: usize) -> usize {
+    let k = if which < 2 { H } else { M };
+    super::experts::place(if which < 2 { pair_row(which, i / k) } else { i / k }, i % k / 32, k / 32)
+}
+/// The number of the two f16 per 256 weights that weight `i` belongs to. Formats that have none may have rows of any length.
+#[inline] pub fn pair(which: usize, i: usize) -> usize {
+    let k = if which < 2 { H } else { M };
+    if k % 256 == 0 { (if which < 2 { pair_row(which, i / k) } else { i / k }) * (k / 256) + i % k / 256 } else { 0 }
+}
 
 // ---------------------------------------------------------------- experts that are not in VRAM, FP32 sums
 /// One expert's memory and which of KINDS it is.
@@ -182,6 +272,14 @@ impl<const TY: u32> Matrix<TY> {
     pub unsafe fn scales(&self, q: usize, c: usize, kb: usize, at: usize, rows: usize, s: &mut Scales) {
         let sc = self.m.add(sc_at(self.n) + at * 2);
         let sup = self.m.add(sup_at(self.n));
+        if TY == Q5_1 { // the f16 that is added lies like the scale
+            for i in 0..rows * 2 {
+                s.a[i] = f16_to_f32((sc as *const u16).add(i).read_unaligned());
+                s.la[i] = -f16_to_f32((sup as *const u16).add(at + i).read_unaligned());
+                (s.b[i], s.lb[i]) = (s.a[i], s.la[i]);
+            }
+            return;
+        }
         for r in 0..rows {
             let p = sup.add(((q + r) * (kb / 8) + c / 8) * 4) as *const u16;
             let (d, l) = (f16_to_f32(p.read_unaligned()), f16_to_f32(p.add(1).read_unaligned()));
@@ -202,16 +300,16 @@ unsafe fn gemm<const TY: u32, const KB: usize>(m: Matrix<TY>, x: &[*const f32], 
 /// The sums of x over every 16 columns.
 unsafe fn sums<const N: usize>(x: *const f32) -> [f32; N] { let mut s = [0.0; N]; if wide() { avx512::sums(x, &mut s) } else { avx2::sums(x, &mut s) }; s }
 /// `more`: what lies apart, if anything does.
-unsafe fn up<const TY: u32>(e: *const u8, more: *const u8, kind: usize) -> Matrix<TY> { let m = e.add(up_at(kind)); Matrix { m, n: N1, ext: if kind >= MIXED { more } else { m.add(ext_at(N1)) } as _ } }
-unsafe fn down<const TY: u32>(e: *const u8, more: *const u8, kind: usize) -> Matrix<TY> { Matrix { m: e, n: N2, ext: if kind >= MIXED { more.wrapping_add(upper(KINDS[kind].0, N1)) } else { e.add(ext_at(N2)) } as _ } }
+unsafe fn up<const TY: u32>(e: *const u8, more: *const u8, kind: usize) -> Matrix<TY> { let m = e.add(up_at(kind)); Matrix { m, n: N1, ext: if mixed(kind) { more } else { m.add(ext_at(N1)) } as _ } }
+unsafe fn down<const TY: u32>(e: *const u8, more: *const u8, kind: usize) -> Matrix<TY> { Matrix { m: e, n: N2, ext: if mixed(kind) { more.wrapping_add(upper(KINDS[kind].0, N1)) } else if kind >= NEXT { e.add(tight_at(TY, N2)) } else { e.add(ext_at(N2)) } as _ } }
 /// `$f` with a matrix of the first kind of `kind` (gate and up), or of the second (down).
 macro_rules! first { ($f:ident, $e:expr, $m:expr, $kind:expr, $($a:expr),*) => { match KINDS[$kind].0 {
-    Q4_K => $f::<Q4_K, 64>(up($e, $m, $kind), $($a),*), Q5_K => $f::<Q5_K, 64>(up($e, $m, $kind), $($a),*), IQ3_S => $f::<IQ3_S, 64>(up($e, $m, $kind), $($a),*), IQ4_XS => $f::<IQ4_XS, 64>(up($e, $m, $kind), $($a),*),
-    Q6_K => $f::<Q6_K, 64>(up($e, $m, $kind), $($a),*), Q8_0 => $f::<Q8_0, 64>(up($e, $m, $kind), $($a),*), _ => $f::<Q4_0, 64>(up($e, $m, $kind), $($a),*),
+    Q4_K => $f::<Q4_K, { H / 32 }>(up($e, $m, $kind), $($a),*), Q5_K => $f::<Q5_K, { H / 32 }>(up($e, $m, $kind), $($a),*), IQ3_S => $f::<IQ3_S, { H / 32 }>(up($e, $m, $kind), $($a),*), IQ4_XS => $f::<IQ4_XS, { H / 32 }>(up($e, $m, $kind), $($a),*),
+    Q6_K => $f::<Q6_K, { H / 32 }>(up($e, $m, $kind), $($a),*), Q8_0 => $f::<Q8_0, { H / 32 }>(up($e, $m, $kind), $($a),*), _ => $f::<Q4_0, { H / 32 }>(up($e, $m, $kind), $($a),*),
 } } }
 macro_rules! second { ($f:ident, $e:expr, $m:expr, $kind:expr, $($a:expr),*) => { match KINDS[$kind].1 {
-    Q4_K => $f::<Q4_K, 16>(down($e, $m, $kind), $($a),*), Q5_K => $f::<Q5_K, 16>(down($e, $m, $kind), $($a),*), Q6_K => $f::<Q6_K, 16>(down($e, $m, $kind), $($a),*),
-    Q8_0 => $f::<Q8_0, 16>(down($e, $m, $kind), $($a),*), _ => $f::<Q4_0, 16>(down($e, $m, $kind), $($a),*),
+    Q4_K => $f::<Q4_K, { M / 32 }>(down($e, $m, $kind), $($a),*), Q5_K => $f::<Q5_K, { M / 32 }>(down($e, $m, $kind), $($a),*), Q6_K => $f::<Q6_K, { M / 32 }>(down($e, $m, $kind), $($a),*),
+    Q5_1 => $f::<Q5_1, { M / 32 }>(down($e, $m, $kind), $($a),*), Q8_0 => $f::<Q8_0, { M / 32 }>(down($e, $m, $kind), $($a),*), _ => $f::<Q4_0, { M / 32 }>(down($e, $m, $kind), $($a),*),
 } } }
 
 /// `more`: the bits of the expert that lie apart (`apart(kind)` bytes), if there are any.
@@ -232,7 +330,7 @@ pub unsafe fn layer2(e: *const u8, more: *const u8, kind: usize, mid: *const f32
         second!(rows32, e, more, kind, b, mid, &t, o);
     }
 }
-/// One whole expert for up to 32 tokens. `x[t]` and `out[t]` are 2048 floats each.
+/// One whole expert for up to 32 tokens. `x[t]` and `out[t]` are H floats each.
 pub unsafe fn expert(e: *const u8, more: *const u8, kind: usize, x: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) {
     tmp.resize(x.len() * 3 * M, 0.0);
     let base = tmp.as_mut_ptr();
@@ -246,16 +344,16 @@ pub unsafe fn expert(e: *const u8, more: *const u8, kind: usize, x: &[*const f32
 }
 
 /// Where a block of the file has its f16, for tests that make up weights.
-pub fn halves_at(ty: u32) -> Vec<usize> { match ty { Q6_K => vec![208], Q4_K | Q5_K => vec![0, 2], Q8_0 | Q4_0 => (0..8).map(|c| c * bytes(ty) / 8).collect(), _ => vec![0] } }
+pub fn halves_at(ty: u32) -> Vec<usize> { match ty { Q6_K => vec![208], Q4_K | Q5_K => vec![0, 2], Q8_0 | Q4_0 => (0..8).map(|c| c * bytes(ty) / 8).collect(), Q5_1 => (0..16).map(|c| c / 2 * 24 + c % 2 * 2).collect(), _ => vec![0] } }
 
 #[cfg(test)]
 pub mod tests {
-    use super::super::experts::place;
     use super::*;
     /// The weights of a block of the file, straight from the description of the format.
     pub fn plain(ty: u32, b: &[u8]) -> Vec<f64> {
         let half = |i: usize| f16_to_f32(u16::from_le_bytes([b[i], b[i + 1]])) as f64;
         if ty == Q8_0 { return (0..256).map(|i| half(i / 32 * 34) * b[i / 32 * 34 + 2 + i % 32] as i8 as f64).collect(); }
+        if ty == Q5_1 { return (0..256).map(|i| { let (b, j) = (&b[i / 32 * 24..], i % 32); half(i / 32 * 24) * ((if j < 16 { b[8 + j] & 15 } else { b[8 + j - 16] >> 4 }) as u32 + 16 * (b[4 + j / 8] >> (j % 8) & 1) as u32) as f64 + half(i / 32 * 24 + 2) }).collect(); }
         if ty == Q4_0 { return (0..256).map(|i| { let x = b[i / 32 * 18 + 2 + i % 16]; half(i / 32 * 18) * (if i % 32 < 16 { x & 15 } else { x >> 4 } as f64 - 8.0) }).collect(); }
         if ty == IQ3_S {
             let mut y = vec![];
@@ -320,26 +418,45 @@ pub mod tests {
             assert!(off < match a.ty { IQ3_S => 0.24, IQ4_XS | Q4_K => 0.12, Q5_K => 0.06, _ => 0.03 }, "{name}: {off}");
         } }
     }
+    /// The draft head's weights, rounded: as near as the formats allow.
+    #[test] fn rounding() {
+        let mut seed = 11u32;
+        let mut next = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / 8388608.0 - 1.0 };
+        for (ty, limit) in [(Q4_K, 0.095), (Q5_K, 0.05), (Q5_1, 0.045)] {
+            let (mut e, mut all) = (0f64, 0f64);
+            for _ in 0..50 {
+                let w: [f32; 256] = std::array::from_fn(|_| (next() + next() + next()) * 0.01);
+                let b = round(ty, &w);
+                let half = |x: [u8; 2]| f16_to_f32(u16::from_le_bytes(x));
+                for i in 0..256 {
+                    let (s, l) = if ty == Q5_1 { (half(b.sc[i / 32]), half(b.low[i / 32])) } else { (half([b.sup[0], b.sup[1]]) * b.sc[i / 32][0] as f32, -half([b.sup[2], b.sup[3]]) * b.sc[i / 32][1] as f32) };
+                    e += ((s * b.q[i] as f32 + l - w[i]) as f64).powi(2);
+                    all += (w[i] as f64).powi(2);
+                }
+            }
+            let off = (e / all).sqrt();
+            println!("type {ty}: {:.2}% off", off * 100.0);
+            assert!(off < limit, "type {ty}: {off}");
+        }
+        let b = round(Q4_K, &[0.0; 256]);
+        assert!(b.q.iter().all(|&q| q == 0) && b.sup == [0; 4]);
+    }
     #[test] fn experts_of_all_kinds() {
         let mut seed = 7u32;
         let mut next = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 };
-        for kind in 0..KINDS.len() {
-            let mut e = vec![0u8; Sort::ALL.into_iter().find(|s| s.kinds().contains(&kind)).unwrap().slot()];
+        for kind in Sort::ALL.iter().flat_map(|s| s.kinds()) {
+            let mut e = vec![0u8; used(kind)];
             let mut more = vec![0u8; apart(kind)];
             let mut want: Vec<Vec<f64>> = vec![]; // gate, up, down as plain matrices
             for which in 0..3 {
                 let (ty, k, rows) = if which < 2 { (KINDS[kind].0, H, M) } else { (KINDS[kind].1, M, H) };
-                let (m, n) = if which < 2 { (up_at(kind), N1) } else { (0, N2) };
                 let mut w = vec![];
-                for r in 0..rows {
-                    for s in 0..k / 256 {
+                {
+                    for i in 0..rows * k / 256 {
                         let mut b: Vec<u8> = (0..bytes(ty)).map(|_| next() as u8).collect();
                         for at in halves_at(ty) { b[at..at + 2].copy_from_slice(&crate::gguf::f32_to_f16(1e-4 + (next() % 100) as f32 * 1e-6).to_le_bytes()); }
                         w.extend(plain(ty, &b));
-                        let q = if which < 2 { pair_row(which, r) } else { r };
-                        let mut to = unsafe { parts(e.as_mut_ptr().add(m), n) };
-                        if kind >= MIXED { to[3] = more.as_mut_ptr().wrapping_add(if which < 2 { 0 } else { upper(KINDS[kind].0, N1) }); }
-                        unsafe { store(ty, &read(ty, &b), to, q * (k / 256) + s, |c| place(q, s * 8 + c, k / 32)) };
+                        unsafe { store(ty, &read(ty, &b), parts_of(e.as_mut_ptr(), more.as_mut_ptr(), kind, which == 2), pair(which, i * 256), |c| seat(which, i * 256 + c * 32)) };
                     }
                 }
                 want.push(w);
@@ -353,7 +470,7 @@ pub mod tests {
                 let out: Vec<f64> = (0..H).map(|r| (0..M).map(|i| want[2][r * M + i] * mid[i]).sum()).collect();
                 let top = out.iter().fold(0f64, |a, b| a.max(b.abs()));
                 let (mut m, mut one) = (vec![0f32; M], vec![0f32; H]);
-                unsafe { for q in 0..16 { layer1(e.as_ptr(), more.as_ptr(), kind, x.as_ptr(), q * 32, q * 32 + 32, m.as_mut_ptr()); } for q in 0..PIECES { layer2(e.as_ptr(), more.as_ptr(), kind, m.as_ptr(), q, one.as_mut_ptr()); } }
+                unsafe { for q in 0..M / 32 { layer1(e.as_ptr(), more.as_ptr(), kind, x.as_ptr(), q * 32, q * 32 + 32, m.as_mut_ptr()); } for q in 0..PIECES { layer2(e.as_ptr(), more.as_ptr(), kind, m.as_ptr(), q, one.as_mut_ptr()); } }
                 for r in 0..H { assert!((out[r] - y[r] as f64).abs() < top * 4e-6 && (out[r] - one[r] as f64).abs() < top * 4e-6, "kind {kind}, {r}: {} {} {}", out[r], y[r], one[r]); }
             }
         }

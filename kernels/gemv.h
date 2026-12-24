@@ -17,7 +17,7 @@ DEV f32 act(f32 x) { return x; }
 #endif
 
 // ================================================================ weight formats
-enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T, I3T, I4T, KR4, KR5, XR4, IQ8T, IQ4T, IQ4XT, K8T, K40T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, XR4, NV4T, IQ*: see below
+enum { Q8, MX4, F16P, BF16P, Q8T, MX4C, K6, K4T, K5T, K6T, NV4T, I3T, I4T, KR4, KR5, XR4, IQ8T, IQ4T, IQ4XT, K8T, K40T, BFW, RAW0, RAW1, RAW2, K51T }; // Q8T: Q8 stored in the tiles that `gemm` reads, see there; MX4C: MXFP4 by columns, NemoChonk's second expert matrix; K*, XR4, NV4T, IQ*: see below
 
 // The K formats of 4-bit files, 4 to 6 bits per weight (see src/qwen4/kq.rs): the low four bits of 32 weights in 16 bytes, byte j
 // holding weights j and j + 16; two bytes per 32 weights to scale them; two f16 per 256 weights of a row; the upper bits.
@@ -33,7 +33,7 @@ template <int BITS> DEV u32 kq_codes(u32 low, u32 e0, u32 e1, int i, bool second
         return (__builtin_amdgcn_perm(0xF1D9C5B5u, 0xA6998D81u, c) & m) | (__builtin_amdgcn_perm(0x766A5D4Fu, 0x3F2D1801u, c) & ~m);
     }
     if constexpr (BITS == 8) q |= ((second ? e0 >> 4 : e0) & 0x0F0F0F0Fu) << 4;
-    if constexpr (BITS == 5 || BITS == 6) q |= (e0 >> (second ? 4 + i : i) & 0x01010101u) << 4;
+    if constexpr (BITS == 5 || BITS == 6 || BITS == 51) q |= (e0 >> (second ? 4 + i : i) & 0x01010101u) << 4;
     if constexpr (BITS == 6) q |= (e1 >> (second ? 4 + i : i) & 0x01010101u) << 5;
     return q;
 }
@@ -44,6 +44,7 @@ template <int BITS, class Two> DEV KScale kq_scale(u32 sc, Two d) {
     if constexpr (BITS == 6) { k.a0 = (f32)d.x * (f32)(i32)(i8)sc; k.a1 = (f32)d.x * (f32)(i32)(i8)(sc >> 8); k.c0 = 32.0f * k.a0; k.c1 = 32.0f * k.a1; }
     else if constexpr (BITS == 3) { const f32 a = (f32)d.x * (f32)(sc & 255); k.a0 = k.a1 = 2.0f * a; k.c0 = k.c1 = 15.0f * a; }
     else if constexpr (BITS == 8 || BITS == 40) { k.a0 = k.a1 = (f32)__builtin_bit_cast(f16, (u16)sc); k.c0 = k.c1 = (BITS == 8 ? 128.0f : 8.0f) * k.a0; }
+    else if constexpr (BITS == 51) { k.a0 = k.a1 = (f32)__builtin_bit_cast(f16, (u16)sc); k.c0 = k.c1 = -(f32)d.x; }
     else if constexpr (BITS == 14) { k.a0 = k.a1 = (f32)d.x * (f32)(i32)(i8)sc; k.c0 = k.c1 = 128.0f * k.a0; }
     else { k.a0 = k.a1 = (f32)d.x * (f32)(sc & 255); k.c0 = k.c1 = (f32)d.y * (f32)(sc >> 8 & 255); }
     return k;
@@ -51,6 +52,8 @@ template <int BITS, class Two> DEV KScale kq_scale(u32 sc, Two d) {
 // The parts of a matrix of n weights.
 struct KParts { const u8* low; const u16* sc; const u8* sup; const u32* ext; };
 DEV KParts kq_parts(const u8* w, i64 n) { return {w, (const u16*)(w + n / 2), w + n / 2 + n / 16, (const u32*)(w + n / 2 + n / 16 + n / 64)}; }
+// BITS 51 (Q5_1): 5 bits as in Q5_K, but every 32 weights have an f16 to scale them and, in `sup`, an f16 to add.
+DEV KParts q51_parts(const u8* w, i64 n) { return {w, (const u16*)(w + n / 2), w + n / 2 + n / 16, (const u32*)(w + n / 2 + n / 8)}; }
 // KR4, KR5: Q4_K and Q5_K with their rows one after the other, as K6 is for the output head. XR4: IQ4_XS the same way (BITS 14).
 
 // MXFP4 block: 16 bytes, byte j = element j (low nibble) and element j + 16 (high nibble).

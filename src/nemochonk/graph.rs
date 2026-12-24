@@ -47,6 +47,13 @@ const AHEAD_TOKENS: usize = usize::MAX; // off by default; --prefill-ahead enabl
 fn packed_tail_limit(readers: usize) -> usize {
     if native_gfx1100() { (2 + readers / 2) * VT } else { 0 }
 }
+const TURNS: bool = false; // the threads calculate one expert after the other
+const FORESEEN: usize = 0;
+const WARM: usize = 0;
+const WARMED: f32 = 1.0;
+fn touch(_: &Model, _: usize, _: usize, _: usize) { unreachable!() }
+const HINT: usize = 0; // where in a mail the guess at the next layer's experts is; 0: there is none
+const SSD_CHUNK: usize = 8192; // the longest chunk of a prompt if some experts stay on the SSD
 const MAX_PARTS: usize = 12; // of the staging ring while a prompt is read
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const SEEN: usize = 2048; // pairs the draft head attends to
@@ -65,10 +72,16 @@ const KV_KV_LAYER: usize = KV_POS * (2 * 256) * 2;
 const KV_KV_BLOCK: usize = KV_LAYERS * KV_KV_LAYER;
 const TOPN: usize = 2048;
 const SHARES: bool = false; // no kernels for it
+const DRAFT_WORTH: f32 = 0.5; // a draft expert in VRAM only makes a guess better, a main one saves the CPU its work
+const DRAFT_LEAVES: bool = false;
 const VT: usize = 8; // most tokens in one decode pass: one real token and the guesses
 const DRAFTS: usize = 3; // guesses in a row from the draft head; text that was seen before may fill the whole pass
+/// Tokens and milliseconds per pass, without and with guesses, until some have been timed; and the longest that one counts.
+const PACE: [(f32, f32); 2] = [(1.0, 8.5), (1.6, 10.5)];
+const SLOW: f32 = 40.0;
 const RING: usize = 9; // recurrent states: one before and one after every token of a pass; kernels know this number too
 const FEW_STATES: usize = RING; // the same on every card
+const ONE_STATE: bool = false;
 const ROOMY: usize = 0;
 const CONV: usize = 16896 * 3 * 4;
 const SSM: usize = 24 * 64 * 128 * 4;
@@ -819,6 +832,8 @@ fn recurrent_steps(t: usize, spare: usize, shared: usize, pos: usize) -> (Vec<us
 const JOIN_LIMIT: usize = (RING - 3) * SUB;
 
 impl Engine {
+    fn swap_draft_kv(&mut self, peer: &mut Peer) { std::mem::swap(&mut self.small.dkv, &mut peer.dkv); }
+
     fn join_tool_read(&self, ids: &[u32], base: usize) -> bool {
         self.opt.tail_checkpoint && !self.m.store.on_ssd && self.pictures.is_empty()
             && self.opt.checkpoints >= self.opt.parallel + 4
@@ -987,7 +1002,9 @@ impl Engine {
     fn soon(&mut self, _: &[u32]) {}
     fn now(&mut self, _: &[u32]) {}
     fn near_over(&mut self) {}
-    fn near_next(&mut self, _: &[u32]) {}
+    fn near_next(&mut self, _: &[u32], _: Option<usize>) {}
+    fn complete(&self) -> bool { true }
+    fn tokens_after(&self, t: usize) -> usize { t }
 }
 impl Engine {
     fn spill_args(&self, a: AttnA) -> AttnAS { AttnAS { x: a.x, kv: a.kv, q: a.q, iw: a.iw, nw: a.nw, nb: a.nb, y: a.y, score: a.score, list: a.list, dots: a.dots, part: a.part, layer: a.layer, pos: a.pos, t: a.t, chunk: a.chunk, stride: a.stride, eps: a.eps, win_base: self.win_base, spill: self.spill_dev, win_mask: self.win_mask, first: self.first as u32, stage: self.stage } }

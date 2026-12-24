@@ -73,7 +73,7 @@ impl Reader for Eyes {
         let int = |k: &str| g.int(&format!("clip.vision.{k}")).unwrap_or(-1) as usize;
         let deep = matches!(g.meta.get("clip.vision.is_deepstack_layers"), Some(gguf::Value::Ints(v)) if v.iter().any(|&x| x != 0));
         if (int("block_count"), int("embedding_length"), int("feed_forward_length"), int("attention.head_count"), int("patch_size"), int("spatial_merge_size"), int("projection_dim")) != (LAYERS, D, F, HEADS, PATCH, 2, H) || crate::picture::Kind::of(&g) != Some(crate::picture::Kind::Qwen) || deep {
-            return Err(format!("{} is not the picture reader of Qwen4 35B-A3B", file.display()));
+            return Err(format!("{} is not the picture reader of this Qwen model", file.display()));
         }
         let size = (LAYERS * LAYER + TAIL).next_multiple_of(4096);
         let w = mem::big_host(size)?;

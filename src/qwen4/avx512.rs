@@ -3,7 +3,7 @@ use super::experts::{place, TILE};
 use super::iq;
 use super::kq::{Matrix, Scales, NL};
 use super::nv::UE;
-use crate::gguf::{IQ4_XS, Q5_K, Q6_K, Q8_0};
+use crate::gguf::{IQ4_XS, Q5_1, Q5_K, Q6_K, Q8_0};
 use std::arch::x86_64::*;
 
 /// x / (1 + e^-x)
@@ -115,7 +115,7 @@ unsafe fn k_block<const TY: u32>(low: *const u8, ext: *const u32, k: usize) -> (
         let q = _mm256_or_si256(q, _mm256_set_m128i(_mm_and_si128(u, f), _mm_and_si128(_mm_slli_epi16::<4>(u), f)));
         return (_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm256_castsi256_si128(q))), _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm256_extracti128_si256::<1>(q))));
     }
-    if TY == Q5_K { q = _mm256_or_si256(q, _mm256_slli_epi16::<4>(upper(ext.add(k)))); }
+    if TY == Q5_K || TY == Q5_1 { q = _mm256_or_si256(q, _mm256_slli_epi16::<4>(upper(ext.add(k)))); }
     if TY == Q6_K { q = _mm256_or_si256(q, _mm256_or_si256(_mm256_slli_epi16::<4>(upper(ext.add(k * 2))), _mm256_slli_epi16::<5>(upper(ext.add(k * 2 + 1))))); }
     (_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_castsi256_si128(q))), _mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm256_extracti128_si256::<1>(q))))
 }

@@ -40,7 +40,7 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 Pyroclast finds the card by itself. **Have one that is not tested?** Please run `pyroclast.exe probe` and open an issue with what it prints.
 It needs no model.
 
-The checks for cards other than the RX 7900 XTX were made with NemoChonk. Qwen4 and Muse Glimmer have been compiled for all of these chips, but run only on the RX 7900 XTX.
+The checks for cards other than the RX 7900 XTX were made with NemoChonk. Qwen4, Muse Glimmer, Qwen3.8-Flash-Next and DeepSeek V4.1 Flash have been compiled for all of these chips, but run only on the RX 7900 XTX.
 
 **Muse Glimmer needs a card with 24 GB for the Unbound Q4_K_M file.** Unlike the other models it lies in graphics memory as a whole and takes 19.1 GiB before the first word.
 The INT4 files of the model's makers take 15.9 GiB with the draft model, so a 20 GB card has room; tested by limiting a 24 GB card with `--card 20`.
@@ -139,6 +139,11 @@ RX 7900 XTX limited with `--card`, with 8 threads and AVX2. Of the 25 GiB that a
 - **Against Avalon** on an imitated 12 GB card: [reads 1.2 to 10 times as fast, writes 30% faster](bench-results/2026-12-22-table-on-ssd/README.md#against-avalon).
 
 [All runs, and how it works](bench-results/2026-12-22-table-on-ssd/README.md).
+
+### Qwen3.8-Flash-Next and DeepSeek V4.1 Flash
+
+Both were made for and tested on one PC only: RX 7900 XTX, Ryzen 9 9950X3D, 96 GB of RAM and a WD_BLACK SN850X. Qwen3.8-Flash-Next keeps 73 GiB of experts in RAM. DeepSeek fills what RAM there is and
+reads the rarest third of its experts from the SSD, so a slower drive or less RAM makes it slower. Neither has been tried with 64 GB.
 
 ### NemoChonk and 8-bit Qwen4 with 32 GB of RAM
 

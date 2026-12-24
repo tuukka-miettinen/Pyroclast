@@ -257,7 +257,7 @@ impl Rows {
     /// Begins to read these rows, one after another to `to` or into the batch itself. The memory at `to` must last until the batch is done.
     pub fn fetch(&self, rows: &[u32], to: Option<*mut u8>) -> Arc<Batch> {
         let n = self.row();
-        if rows.len() <= 16 { self.s.token.store(self.s.born.elapsed().as_millis() as usize + 1, Relaxed); }
+        if rows.len() <= 48 { self.s.token.store(self.s.born.elapsed().as_millis() as usize + 1, Relaxed); }
         let mut own = if to.is_none() { vec![0u8; rows.len() * n] } else { vec![] };
         let base = to.unwrap_or(own.as_mut_ptr()) as usize;
         let mut miss: Vec<(u32, u32)> = rows.iter().enumerate().filter(|&(i, &r)| !self.s.cached(r, (base + i * n) as *mut u8)).map(|(i, &r)| (r, i as u32)).collect();

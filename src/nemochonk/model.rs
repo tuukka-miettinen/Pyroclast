@@ -305,11 +305,15 @@ impl Model {
     pub fn moe_blocks(&self) -> Vec<usize> { self.blocks.iter().enumerate().filter(|b| matches!(b.1.ffn, Ffn::Moe(_))).map(|b| b.0).collect() }
     pub fn code(&self) -> &'static [u8] { crate::hip::gpu().nemochonk() }
     pub fn slot(&self) -> usize { SLOT }
+    pub fn places(&self) -> crate::store::Sizes { crate::store::Sizes::one(SLOT) }
+    pub fn class(&self, _id: usize) -> u8 { 0 }
     pub fn size(&self, _id: usize) -> usize { SLOT }
     /// Microseconds a thread pool needs for one expert from RAM, and for one token of one expert.
     /// See `Lists`: the kernels need no expert's number.
     pub fn mark(&self) -> u32 { 0 }
     pub fn cost(&self) -> (f64, f64) { super::experts::COST }
+    /// How often each expert is used, if that is known before the first word.
+    pub fn usual() -> Option<Vec<f32>> { None }
     pub fn timed(&self) -> Option<(f64, f64)> { Some(super::experts::TIMED) }
     pub fn weights(&self, id: usize) -> *const u8 { self.expert(id) }
     pub fn expert(&self, id: usize) -> *const u8 { self.store.at(id) }

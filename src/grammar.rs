@@ -1,7 +1,7 @@
 // Answers that must be JSON: a JSON schema becomes a grammar over bytes, the grammar a state machine that is built while it is
 // used, and the machine says which tokens may come next. A schema keyword this cannot enforce is an error, never ignored.
 use crate::json::{q, J};
-use crate::tok::Tokenizer;
+use crate::tok::{Family, Tokenizer};
 #[cfg(test)] use crate::tok;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -802,8 +802,14 @@ impl JsonRules {
         self.at = self.m.run(self.at, w.tk.bytes(id));
         if self.m.states.len() > 50_000 { self.at = self.m.forget(self.at); }
     }
+    /// DeepSeek: how a tool call begins, which no JSON does.
+    fn calls(&self, id: u32) -> bool {
+        let tk = &self.words.tk;
+        tk.family == Family::DeepSeek && self.tools && self.at == self.m.start && matches!(self.phase, Phase::Open | Phase::Json) && matches!(tk.bytes(id), b"\n\n" | b"<")
+    }
     fn allows(&mut self, id: u32) -> bool {
         if !self.heads.is_empty() { return self.muse_allows(id); }
+        if self.calls(id) { return true; }
         let c = self.words.tk.c;
         match self.phase {
             Phase::Call => true,
@@ -817,6 +823,7 @@ impl JsonRules {
     /// Takes in a token that is allowed.
     fn take(&mut self, id: u32) {
         if !self.heads.is_empty() { return self.muse_take(id); }
+        if self.calls(id) { self.phase = if self.words.tk.bytes(id) == b"<" { Phase::Call } else { Phase::Json }; return; }
         let c = self.words.tk.c;
         match (self.phase, id) {
             (Phase::Call, _) => {}
@@ -853,6 +860,7 @@ impl JsonRules {
                 }
                 ok[id as usize] = dead == u32::MAX;
             }
+            if w.tk.family == Family::DeepSeek { for x in &w.list { if self.calls(x.0) { ok[x.0 as usize] = true; } } }
         }
         for (l, ok) in logits.iter_mut().zip(ok) { if !ok { *l = f32::NEG_INFINITY; } }
     }

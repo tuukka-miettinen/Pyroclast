@@ -48,12 +48,12 @@ fn main() {
     };
     if let Some(c) = chips.iter().find(|c| !CHIPS.contains(&c.as_str())) { panic!("PYROCLAST_CHIPS: {c} is not one of {}", CHIPS.join(", ")); }
     // the long ones first, so that the short ones fill the gaps
-    let jobs: Vec<(&str, &String)> = ["nemochonk", "qwen4", "qwen4k", "qwen4k3", "qwen4km", "qwen4n", "qwen4i", "muse", "probe"].iter().flat_map(|n| chips.iter().map(move |c| (*n, c))).collect();
+    let jobs: Vec<(&str, &String)> = ["nemochonk", "qwen4", "qwen4k", "qwen4k3", "qwen4km", "qwen4n", "qwen4i", "qwen4f", "deepseek", "muse", "probe"].iter().flat_map(|n| chips.iter().map(move |c| (*n, c))).collect();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len()).min(4);
     std::thread::scope(|s| for _ in 0..threads {
         s.spawn(|| while let Some((name, chip)) = jobs.get(next.fetch_add(1, Relaxed)) {
-            // qwen4k, qwen4k3, qwen4km, qwen4n, qwen4i: the kernels of Qwen4 once more, for 4-bit files, 3-bit files, files with mixed experts, files with NVFP4 experts and files with experts in i-quants
+            // qwen4k, qwen4k3, qwen4km, qwen4n, qwen4i: the kernels of Qwen4 once more, for 4-bit files, 3-bit files, files with mixed experts, files with NVFP4 experts and files with experts in i-quants; qwen4f: for Qwen3.8-Flash-Next
             let src = root.join("kernels").join(format!("{}.cpp", if name.starts_with("qwen4") { "qwen4" } else { name }));
             let st = Command::new(&clang)
                 .args(["-x", "hip", "--offload-device-only", "--no-gpu-bundle-output"])
@@ -62,10 +62,12 @@ fn main() {
                 .args(["-mno-wavefrontsize64", "-Wall", "-Wno-unused-function"])
                 .args(as_rdna4.then_some("-DAS_RDNA4"))
                 .args(as_rdna2.then_some("-DAS_RDNA2"))
-                .args(name.starts_with("qwen4k").then_some("-DK4"))
+                .args((name.starts_with("qwen4k") || *name == "qwen4f").then_some("-DK4"))
+                .args((*name == "qwen4f").then_some("-DNEXT"))
                 .args((*name == "qwen4k3").then_some("-DK3"))
                 .args((*name == "qwen4km").then_some("-DKM"))
                 .args((*name == "qwen4n").then_some("-DNV4"))
+                .args((*name == "deepseek").then(|| format!("-I{}", out.display())))
                 .args((*name == "qwen4i").then(|| ["-DIQ".to_string(), format!("-I{}", out.display())]).into_iter().flatten())
                 .arg(format!("--rocm-path={}", rocm.display()))
                 .arg(format!("--rocm-device-lib-path={}", device_libs.display()))
@@ -75,6 +77,6 @@ fn main() {
             if !st.success() { panic!("kernel compile failed: {} for {chip}", src.display()); }
         });
     });
-    let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\"), include_bytes!(\"qwen4k3-{c}.co\"), include_bytes!(\"qwen4i-{c}.co\"), include_bytes!(\"qwen4km-{c}.co\")),\n")).collect();
+    let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\"), include_bytes!(\"qwen4k3-{c}.co\"), include_bytes!(\"qwen4i-{c}.co\"), include_bytes!(\"qwen4km-{c}.co\"), include_bytes!(\"deepseek-{c}.co\"), include_bytes!(\"qwen4f-{c}.co\")),\n")).collect();
     std::fs::write(out.join("codes.rs"), format!("&[\n{list}]\n")).unwrap();
 }

@@ -2,6 +2,41 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## 0.5.9 - 2026-12-24
+
+**Faster**
+- DeepSeek V4.1 Flash writes 5% faster: 47.5 instead of 45.2 tokens per second in BetterBench, and at least as fast in all eight tasks. The graphics card guesses better which experts the next layer
+  will choose, the processor's threads work on all experts of a layer in turns, and processors with AVX-512 VBMI and VNNI (Zen 4 and later) calculate its 2-bit experts with fewer instructions, as
+  exactly as before.
+
+The other models write the same texts as before, or run the same code. [Measurements](docs/bench-results/v0.5.9/README.md).
+
+## 0.5.8 - 2026-12-24
+
+**Faster**
+- Qwen3.8-Flash-Next writes 12% faster: 90 instead of 80 tokens per second in BetterBench, and faster in all eight tasks. Most of its experts lie in RAM, and the RAM had nothing to do for about half of
+  every step, because it waited until a layer had chosen its experts. Now the graphics card guesses early which ones the next layer will choose, and they come into the processor's caches meanwhile.
+  A wrong guess costs a little time and never changes the text.
+- Its first answers are faster too: the experts that are busy in most chats are on the graphics card from the start.
+- It reads prompts of 2,000 tokens 8% faster, and longer ones 2%.
+
+The older models write the same texts as before. [Measurements](docs/bench-results/v0.5.8/README.md).
+
+## 0.5.7 - 2026-12-24
+
+**New**
+- Two new models, each with pictures, tools, JSON answers and thinking: **Qwen3.8-Flash-Next** in 4 bits (`--model flash-next`) and **DeepSeek V4.1 Flash 1214** in 2 bits (`--model deepseek`).
+  In BetterBench, Flash-Next writes 80 tokens per second and reads up to 3,191, DeepSeek 45 and 1,861. Both need 96 GB of RAM as far as anyone has tried, and DeepSeek 241 GiB on a fast SSD.
+  [Downloads](docs/MODELS.md#qwen38-flash-next) · [measurements](docs/bench-results/v0.5.7/README.md).
+- Longer chats: a chat can now grow to what the model was made for, if the card has room. Until now 524,288 tokens were the most without `--ctx`. On a 24 GB card NemoChonk now offers 1,048,576 tokens
+  and 4-bit Qwen4 671,744. `--ctx` sets any other length, and where RAM is short it now comes first, with more experts on the SSD instead.
+
+**Fixed**
+- JSON answers (`response_format`) could come out empty with models that begin their thoughts on a new line, such as Qwen3.8-Flash-Next.
+- A picture reader that belongs to a model of another size is refused at the start.
+
+The older models write the same texts as before. Version 0.5.6 was skipped, because each new model counts as one version.
+
 ## 0.5.5 - 2026-12-23
 
 **Faster**

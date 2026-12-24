@@ -646,7 +646,7 @@ impl Slots for Engine {
         use std::mem::swap;
         swap(&mut self.state[self.ring], &mut p.state);
         swap(&mut self.small.xa, &mut p.xa);
-        swap(&mut self.small.dkv, &mut p.dkv);
+        self.swap_draft_kv(&mut p);
         self.sc = self.small;
         swap(&mut self.tokens, &mut p.tokens);
         swap(&mut self.marks, &mut p.marks);
@@ -737,7 +737,7 @@ impl Slots for Engine {
             if let Some(fork) = first_fork(i, &common) {
                 let (n, split) = self.next_rows(plan, (fork - i).min(solo));
                 let rows = &ids[i..i+n];
-                self.run_turns(rows, &ids[i+n..plan.end], n, Some(turns));
+                self.run_turns(rows, &ids[i+n..plan.end], n, Some(turns), None);
                 if turns.interrupted {
                     self.yield_prompt();
                     if !self.cancel.load(Relaxed) { plan.held = Some((n, split || i+n == fork)); }
@@ -789,7 +789,7 @@ impl Slots for Engine {
             for (r, &(offset, len, _)) in prompts.iter().zip(&chunks) {
                 self.packed.push(self.span(r.slot, offset, len));
             }
-            self.run_turns(&rows, &[], 0, Some(turns));
+            self.run_turns(&rows, &[], 0, Some(turns), None);
             if turns.interrupted {
                 self.packed.clear();
                 self.yield_prompt();
@@ -830,7 +830,7 @@ impl Slots for Engine {
         } else {
             // Pause only between complete model layers. No partial
             // prompt is published as cached text.
-            self.run_turns(rows, &ids[i+n..plan.end], plan.same.saturating_sub(i).min(n), Some(turns));
+            self.run_turns(rows, &ids[i+n..plan.end], plan.same.saturating_sub(i).min(n), Some(turns), None);
             if turns.interrupted {
                 self.yield_prompt();
                 if !self.cancel.load(Relaxed) { plan.held = Some((n, split)); }

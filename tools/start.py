@@ -5,7 +5,7 @@
   ./pyroclast.sh status
   ./pyroclast.sh restart [MODEL]   also when the model runs already: this is how the live display applies new settings
 
-MODEL is nemochonk (the default), qwen4 (8-bit), qwen4-4bit, qwen4-3bit, qwen4-unbound, muse or muse-int4. settings.json holds the settings chosen in the live display (key S), for each
+MODEL is nemochonk (the default), qwen4 (8-bit), qwen4-4bit, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse or muse-int4. settings.json holds the settings chosen in the live display (key S), for each
 model; they are passed on as options here. Needs nothing but Python; the live display also needs psutil.
 """
 import importlib.util, json, os, re, signal, socket, subprocess, sys, time, urllib.error, urllib.request
@@ -13,7 +13,8 @@ import importlib.util, json, os, re, signal, socket, subprocess, sys, time, urll
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 EXE, LOGS, PORT = os.path.join(ROOT, "target", "release", "pyroclast"), os.path.join(ROOT, "logs"), 8083
 MODELS = {"nemochonk": "NemoChonk Nano 95B MXFP4_MOE", "qwen4": "Qwen4 35B-A3B UD-Q8_K_XL", "qwen4-4bit": "Qwen4 35B-A3B UD-Q4_K_XL", "qwen4-3bit": "Qwen4 35B-A3B UD-Q3_K_XL", "qwen4-unbound": "Qwen4 35B-A3B Unbound v2.0 Q4_K_M-Paired",
-          "muse": "Muse Glimmer 1.5 30B Q4_K_M", "muse-int4": "Muse Glimmer 1.5 30B INT4"}
+          "muse": "Muse Glimmer 1.5 30B Q4_K_M", "muse-int4": "Muse Glimmer 1.5 30B INT4",
+          "flash-next": "Qwen3.8-Flash-Next UD-Q4_K_XL", "deepseek": "DeepSeek V4.1 Flash 1214 GSQ-RCO IQ2_XXS"}
 KNOWN = ("ctx", "kv-spill", "kv-window", "kv", "reserve", "card", "ram", "table", "ssd", "park", "eyes", "guess", "swaps", "belt", "chunk", "prefill-cpu-cost", "threads")
 # A restart from the live display comes from another terminal, which may not have these. So they are kept from the start before.
 KEPT = re.compile(r"(PYROCLAST_(?!MONITOR)|HSA_|HIP_|ROCR_|GPU_|AMD_)\w+|LD_LIBRARY_PATH|PYTHONPATH")

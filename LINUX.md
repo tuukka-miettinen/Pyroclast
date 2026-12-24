@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast 0.5.5 through [`2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
+This fork includes AlienTekOrigin/Pyroclast 0.5.9 through [`1480353`](https://github.com/AlienTekOrigin/Pyroclast/commit/148035396363f819edfb7fe3e6d065cda5c05af5).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -107,6 +107,30 @@ a sibling `../rocm` directory before `/opt/rocm`. At runtime, `PYROCLAST_HIP`
 takes precedence over `PYROCLAST_HIP_LIBRARY` for an explicit library path.
 Use `LD_LIBRARY_PATH` for additional shared library directories.
 
+## DeepSeek V4.1 Flash
+
+The [supported 2-bit release](docs/MODELS.md#deepseek-v41-flash) uses five
+IQ2_XXS shards and a separate IQ4_NL Engram table. Keep the table on a fast
+SSD alongside the shards. The complete download includes DSpark for speculative
+decoding and a BF16 projector for images. Allow 242 GiB plus working space.
+
+From the repository root, use the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli)
+to download just these eight files into the sibling model directory.
+
+```bash
+model=DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF
+hf download "ISTA-DASLab/$model" \
+  --revision 02631ea947c2548e52b520d72a8fe63d43804bf5 \
+  --include '*IQ2_XXS-0*.gguf' '*Engram-IQ4_NL.gguf' 'dspark-*MXFP4.gguf' 'mmproj-*BF16.gguf' \
+  --local-dir "../models/$model"
+```
+
+With the existing engine stopped, run
+`tools/run-linux.sh serve --model deepseek --parallel 1`.
+Leave out NemoChonk's expert profile and multi-slot options. The built-in
+`tools/run-linux.sh deepseek-test` uses synthetic inputs and needs the GPU
+but no model files.
+
 ## Concurrent agents on one Radeon
 
 Use one NemoChonk process. Every agent sends its normal chat requests to
@@ -133,7 +157,7 @@ about 1.4 GiB more. These buffers hold recurrent state. They leave the
 GPU page limit and KV precision unchanged.
 
 Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
-The flag takes precedence. The default is one. Qwen4 and Muse support one.
+The flag takes precedence. The default is one. Only NemoChonk supports multiple slots.
 [packaging/concurrent.conf](packaging/concurrent.conf) is an example user
 service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
 The [Mainframe measurements](docs/bench-results/mainframe-optimization-20261223/README.md)

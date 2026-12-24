@@ -2,7 +2,7 @@
 
 [← Start page](../README.md)
 
-[Which one?](#which-one) · [Folders](#folders) · [NemoChonk](#nemochonk-nano-95b) · [Qwen4](#qwen4-35b-a3b) · [Muse Glimmer](#muse-glimmer-15-30b) · [Pictures](#pictures)
+[Which one?](#which-one) · [Folders](#folders) · [NemoChonk](#nemochonk-nano-95b) · [Qwen4](#qwen4-35b-a3b) · [Muse Glimmer](#muse-glimmer-15-30b) · [Qwen3.8-Flash-Next](#qwen38-flash-next) · [DeepSeek](#deepseek-v41-flash) · [Pictures](#pictures)
 
 One model runs at a time. Every model needs its own GPU code, so models and files that are not listed here do not work.
 
@@ -10,13 +10,15 @@ One model runs at a time. Every model needs its own GPU code, so models and file
 
 | | Longest chat | Tested with | Memory it needs | Option |
 | --- | --- | ---: | --- | --- |
-| **NemoChonk Nano 95B** | 524,288 tokens | 249,554 | 47 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model nemochonk` |
-| **Qwen4 35B-A3B, 3-bit** | 524,288 tokens | 32,000 | 29 GiB of RAM | `--model qwen4-3bit` |
-| **Qwen4 35B-A3B, 4-bit** | 524,288 tokens | 32,000 | 34 GiB of RAM | `--model qwen4-4bit` |
-| **Qwen4 35B-A3B, 8-bit** | 524,288 tokens | 32,000 | 53 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model qwen4` |
-| **Qwen4 35B-A3B Unbound** | 524,288 tokens | 32,000 | 31 GiB of RAM | `--model qwen4-unbound` |
+| **NemoChonk Nano 95B** | 1,048,576 tokens | 622,035 | 47 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model nemochonk` |
+| **Qwen4 35B-A3B, 3-bit** | 675,840 tokens | 32,000 | 29 GiB of RAM | `--model qwen4-3bit` |
+| **Qwen4 35B-A3B, 4-bit** | 671,744 tokens | 603,340 | 34 GiB of RAM | `--model qwen4-4bit` |
+| **Qwen4 35B-A3B, 8-bit** | 602,112 tokens | 32,000 | 53 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model qwen4` |
+| **Qwen4 35B-A3B Unbound** | 577,536 tokens | 32,000 | 31 GiB of RAM | `--model qwen4-unbound` |
 | **Muse Glimmer 1.5 30B** | 80,000 to 100,000 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model muse` |
 | **Muse Glimmer 1.5 30B, INT4** | 378,880 tokens on a 24 GB card, about 56,000 with 20 GB | 32,000 | a 20 GB graphics card (simulated) | `--model muse-int4` |
+| **Qwen3.8-Flash-Next** | 262,144 tokens | 151,045 | 96 GB of RAM, a 24 GB graphics card and an SSD | `--model flash-next` |
+| **DeepSeek V4.1 Flash, 2-bit** | 1,048,576 tokens | 553,455 | 96 GB of RAM, a 24 GB graphics card and a fast SSD with 242 GiB of room | `--model deepseek` |
 
 How fast each one is: [benchmarks](BENCHMARKS.md). Quantization (4-bit, 8-bit) stores a model's numbers in fewer bits so that it fits into memory.
 **Which Qwen4?** The 4-bit file is faster and needs less RAM, the 8-bit file is closer to the original model. The 3-bit file is for cards with 12 or 16 GB:
@@ -36,6 +38,8 @@ AI\
    ├─ NemoChonk-llama\        its picture reader, 3.1 GiB (optional, for pictures)
    ├─ Muse-Glimmer-1.5-30B-Unbound-GGUF\     Muse, 18.8 GiB, with its draft model, 1.5 GiB
    │                          (optional, for speed), and its picture reader, 3.6 GiB (optional, for pictures)
+   ├─ Qwen3.8-Flash-Next-UD-Q4_K_XL-GGUF\     Flash-Next, 107 GiB with its draft head and picture reader
+   ├─ DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF\     DeepSeek, 241 GiB with its word table, draft model and picture reader
    ├─ Qwen4-35B-A3B-Unbound-GGUF\     Qwen4 Unbound, 33.9 GiB with its word table and picture reader
    └─ Qwen4-35B-A3B-GGUF\     its picture reader, 0.8 GiB (optional, for pictures), and one or both of:
       ├─ UD-Q4_K_XL\          Qwen4 in 4 bits, 33.7 GiB (its draft head is inside)
@@ -62,7 +66,7 @@ hf download AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF mmproj-NemoChonk-N
 | **Name** | NemoChonk Nano 95B A7B Preview, Uncensored, MXFP4_MOE |
 | **On disk** | 49.7 GiB (53 GB), GGUF in two files |
 | **Type** | Mixture of experts: 40 layers, 28 of them with 512 experts each, 14,336 in total. Each token uses 10 per layer, about 7 billion parameters. |
-| **Context** | 1,048,576 tokens by design; Pyroclast supports 524,288, or what fits on the card |
+| **Context** | 1,048,576 tokens, all of which fit on a 24 GB card |
 | **License** | Mistral 5 Ecosystem Open-Weight License (comes with the model) |
 
 | Part | Format | Share of the model |
@@ -103,7 +107,7 @@ move models\Qwen4-35B-A3B-GGUF\MTP\mtp-Qwen4-35B-A3B-Q8_0.gguf models\Qwen4-35B-
 | **Name** | Qwen4 35B-A3B, UD-Q3_K_XL, UD-Q4_K_XL or UD-Q8_K_XL |
 | **On disk** | 3-bit: 28.8 GiB (31 GB); 4-bit: 33.7 GiB (36 GB); 8-bit: 58.0 GiB (62 GB); GGUF in two files each |
 | **Type** | Mixture of experts: 40 layers with 256 experts each, 10,240 in total. Each token uses 8 per layer and a shared one, about 3 billion parameters. 30 layers use linear attention; the other 10 look back at the most relevant parts of the chat. |
-| **Context** | 1,048,576 tokens by design; Pyroclast supports 524,288, or what fits on the card |
+| **Context** | 1,048,576 tokens by design, or what fits on the card: with 24 GB 671,744 for the 4-bit file, 675,840 for 3 bits and 602,112 for 8 bits |
 | **License** | Apache 2.0 |
 
 The 8-bit file:
@@ -208,7 +212,7 @@ pyroclast serve --model path/to/model-00001-of-00002.gguf
 
 A picture reader (`mmproj-*.gguf`) beside the file is found by itself.
 
-- **All experts fit into graphics memory,** and with the word table on the SSD the start names 524,288 tokens as the longest chat.
+- **All experts fit into graphics memory,** and with the word table on the SSD the start named 524,288 tokens as the longest chat (with version 0.4.1, which allowed no more).
 - **Nothing is rounded** except the experts of the draft head, which have 4 bits in the file and get about 3.6 here. Its guesses are all checked, so this
   can cost speed and never changes the text: on the text of `bench` 71 to 86% of the guesses were right.
 - **The word table for the layers** has 4 bits in one of the files (10.7 GiB) and 16 bits in the other (38.1 GiB, more than the PC's RAM). It stays on
@@ -282,6 +286,66 @@ Compared with the Unbound file it reads about 5% faster and writes 23% faster on
 With a long prompt it can miss the task: asked to ignore a list of 300 lines and count, it repeats the list, and full precision prefers that too.
 [Numbers and checks](bench-results/2026-12-22-muse-int4/README.md). Support by [noctrex](https://github.com/noctrex).
 
+## Qwen3.8-Flash-Next
+
+Made by [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next); the files are from [Unsloth](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF).
+It is built like Qwen4 35B-A3B, only much larger. All files have to lie in one folder, hence the last two lines:
+
+```powershell
+$to = "models\Qwen3.8-Flash-Next-UD-Q4_K_XL-GGUF"
+hf download unsloth/Qwen3.8-Flash-Next-GGUF --include "UD-Q4_K_XL/*" --local-dir $to
+hf download unsloth/Qwen3.8-Flash-Next-GGUF MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf mmproj-BF16.gguf --local-dir $to
+move $to\UD-Q4_K_XL\*.gguf $to
+move $to\MTP\*.gguf $to
+```
+
+| | |
+| --- | --- |
+| **Name** | Qwen3.8-Flash-Next, UD-Q4_K_XL |
+| **On disk** | 103.7 GiB (111 GB), GGUF in four files; draft head 2.6 GiB, picture reader 0.8 GiB |
+| **Type** | Mixture of experts: 48 layers with 512 experts each, 24,576 in total. Each token uses 10 per layer and a shared one. 36 layers use linear attention; the other 12 look back at the most relevant parts of the chat. |
+| **Context** | 262,144 tokens, all of which fit on a 24 GB card |
+| **License** | Qwen Community License 1.0 (comes with the model) |
+
+- **Memory:** its experts take 73 GiB of RAM; it was made and tested with 96 GB. The word table for the layers (26.8 GiB) stays on the SSD there. Nobody has tried it on a PC with less. With `--ram 40` on this PC, the rarest 9,766 experts stay on the SSD as well
+  and it writes [41 to 51 tokens per second](bench-results/v0.5.8/README.md#what-changed).
+- **With 24 GB** of graphics memory, 4,336 of its experts are on the card.
+- **Exactness:** in a text of 4,000 tokens the distance from a full-precision calculation (mean KL divergence, last 500 positions) is 0.003. For Qwen4 35B-A3B it is
+  [0.005 to 0.007](QUALITY.md), on other texts.
+- Other sizes from that page do not work.
+
+Numbers and checks: [0.5.8](bench-results/v0.5.8/README.md) · [0.5.7](bench-results/v0.5.7/README.md)
+
+## DeepSeek V4.1 Flash
+
+Made by [DeepSeek](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214); the 2-bit files are from
+[ISTA-DASLab](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF). It is the largest model here by far: 241 GiB.
+
+```powershell
+hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --include "*IQ2_XXS-0*.gguf" "*Engram-IQ4_NL.gguf" "dspark-*MXFP4.gguf" "mmproj-*BF16.gguf" --local-dir models\DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF
+```
+
+| Part | Size | Where it lives |
+| --- | ---: | --- |
+| Model, IQ2_XXS (about 2 bits per number), five files | 129.3 GiB | graphics memory and RAM, the rarest third of the experts on the SSD |
+| Word table for the layers, IQ4_NL | 103.0 GiB | SSD; only the rows that are needed get read |
+| Draft model (guesses ahead), MXFP4 | 7.9 GiB | graphics memory and RAM |
+| Picture reader, BF16 | 0.9 GiB | RAM |
+
+| | |
+| --- | --- |
+| **Type** | Mixture of experts: 40 layers with 384 experts each, 15,360 in total. Each token uses 6 per layer. |
+| **Context** | 1,048,576 tokens. Its context is so small that a million tokens fit on a 24 GB card and take the place of only about 80 experts |
+| **License** | MIT |
+
+- **Only tried on one PC:** RX 7900 XTX, 96 GB of RAM and a WD_BLACK SN850X. About 10,200 of the 15,360 experts are in memory there. With less RAM or a slower drive it is slower, or does not start.
+- **Exactness:** over 300 tokens the distance from a double-precision calculation of the same file (mean KL divergence) is 0.0073 when writing and 0.0087 when reading.
+- **It is slower than the other models,** because the processor calculates many of its experts and some have to come from the SSD first.
+- Nothing is ever written to the drive.
+- Two bits per number is little. GSQ-RCO spreads them so that it hurts least, but the original model is better.
+
+Numbers and checks: [0.5.9](bench-results/v0.5.9/README.md) · [0.5.7](bench-results/v0.5.7/README.md)
+
 ## Pictures
 
 | | One token for every | Largest picture | Reading 640 x 480 | Reading 1400 x 1000 | Reading the largest |
@@ -289,6 +353,9 @@ With a long prompt it can miss the task: asked to ignore a list of 300 lines and
 | **NemoChonk** | 28 x 28 pixels | the longer side 1,540 pixels, about 3,100 tokens | 0.35 s | 2.8 s | |
 | **Qwen4** | 32 x 32 pixels | 4,096 tokens, about 4 megapixels | | | about 9 s |
 | **Muse Glimmer** | 28 x 28 pixels | 4,096 tokens, about 3 megapixels | 0.4 s | 2.3 s | about 8 s |
+| **Qwen3.8-Flash-Next** | 32 x 32 pixels | 4,096 tokens, about 4 megapixels | | | |
+| **DeepSeek V4.1 Flash** | 42 x 42 pixels | 1,024 tokens, about 1.7 megapixels | | | |
 
-Larger pictures are reduced first. NemoChonk was measured with an early version. Qwen4 took 0.1 s for 500 x 380 pixels and 1.1 s for 1500 x 900. The first picture
+Larger pictures are reduced first. NemoChonk was measured with an early version. Qwen4 took 0.1 s for 500 x 380 pixels and 1.1 s for 1500 x 900.
+For these two, the picture reader alone needs 0.06 and 0.7 s with Qwen3.8-Flash-Next, and 0.11 and 1.1 s with DeepSeek. The first picture
 after a start takes a second or two longer.

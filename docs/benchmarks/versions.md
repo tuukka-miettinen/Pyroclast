@@ -11,7 +11,10 @@
 
 | Version | In short | Speed on this PC |
 | --- | --- | --- |
-| **0.5.5** | [the processor sees new words at once](../bench-results/v0.5.5/README.md) | writes 2 to 6% faster (NemoChonk and Qwen4) |
+| **0.5.9** | [better guesses and fewer instructions for DeepSeek](../bench-results/v0.5.9/README.md) | writes DeepSeek V4.1 Flash 5% faster |
+| 0.5.8 | [the next layer's experts are read early](../bench-results/v0.5.8/README.md) | writes Qwen3.8-Flash-Next 12% faster, reads it 2 to 8% faster |
+| 0.5.7 | [Qwen3.8-Flash-Next](../MODELS.md#qwen38-flash-next) and [DeepSeek V4.1 Flash](../MODELS.md#deepseek-v41-flash); longer chats | the same for the older models |
+| 0.5.5 | [the processor sees new words at once](../bench-results/v0.5.5/README.md) | writes 2 to 6% faster (NemoChonk and Qwen4) |
 | 0.5.4 | [repeated code is written faster](../bench-results/2026-12-23-copies/README.md) | coding answers 8 to 20% faster, the rest the same |
 | 0.5.3 | [NemoChonk and 8-bit Qwen4 with 32 GB of RAM](../bench-results/2026-12-23-experts-on-ssd/README.md) | the same |
 | 0.5.2 | [Qwen4 35B-A3B Unbound](../MODELS.md#qwen4-35b-a3b-unbound) | the same |
@@ -36,7 +39,8 @@ for the models that were there before, so they were not measured. 0.5.3 runs the
 [as fast as 0.5.3](../bench-results/v0.5.4/README.md#as-fast-as-before) in both, and the code that reads prompts on the graphics card has stayed the same, instruction for instruction.
 What 0.5.4 does faster, repeating code, is no part of BetterBench: see [Copying code](../bench-results/2026-12-23-copies/README.md).
 
-0.5.5 was not run with Muse Glimmer, because nothing changes for it.
+0.5.5 was not run with Muse Glimmer, because nothing changes for it. 0.5.7 was run with its two new models only, 0.5.8 with
+Qwen3.8-Flash-Next only, and 0.5.9 with DeepSeek only: the older ones run the same code on the graphics card as in 0.5.5 and write the same texts.
 
 <!-- versions: filled in by tools/readme_art.py -->
 
@@ -100,10 +104,24 @@ BetterBench was not run with 0.5.3: writing, reading and first token are those o
 
 | Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.5.4 | 170.7 (0%) | 1,452 (−2%) | 1,500 (0%) | 1,468 (0%) | 1,392 (0%) | 162 ms |
+| **0.5.4** | 170.7 (0%) | 1,452 (−2%) | 1,500 (0%) | 1,468 (0%) | 1,392 (0%) | 162 ms |
 | 0.5.2 | 171.0 (+2%) | 1,479 (−1%) | 1,499 (−2%) | 1,475 (−2%) | 1,398 (−2%) | 159 ms |
 | 0.3.0 | 167.2 (+2%) | 1,496 (+1%) | 1,536 (+3%) | 1,504 (+1%) | 1,423 (+3%) | 161 ms |
 | 0.2.2 | 163.9 | 1,479 | 1,493 | 1,493 | 1,383 | 163 ms |
+
+**Qwen3.8-Flash-Next**
+
+| Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0.5.8** | 89.7 (+12%) | 1,467 (+8%) | 2,886 (+2%) | 3,250 (+2%) | 3,260 (+2%) | 496 ms |
+| 0.5.7 | 80.1 | 1,364 | 2,837 | 3,190 | 3,191 | 495 ms |
+
+**DeepSeek V4.1 Flash**
+
+| Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0.5.9** | 47.5 | 639 | 1,342 | 1,715 | 1,878 | 863 ms |
+| 0.5.7 | 45.2 | 620 | 1,318 | 1,690 | 1,861 | 868 ms |
 
 **Qwen4 35B-A3B Unbound**
 
@@ -117,7 +135,7 @@ BetterBench was not run with 0.5.3: writing, reading and first token are those o
 
 | Version | Writes | Reads 2K | Reads 8K | Reads 16K | Reads 32K | First token |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0.5.4 | 206.7 (−2%) | 1,463 (−1%) | 1,501 (−1%) | 1,466 (−1%) | 1,388 (−1%) | 160 ms |
+| **0.5.4** | 206.7 (−2%) | 1,463 (−1%) | 1,501 (−1%) | 1,466 (−1%) | 1,388 (−1%) | 160 ms |
 | 0.5.2 | 211.0 | 1,473 | 1,509 | 1,478 | 1,402 | 156 ms |
 
 <!-- end of versions -->

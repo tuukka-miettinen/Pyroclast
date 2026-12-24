@@ -114,7 +114,7 @@ pub fn role(m: &J) -> &str {
 }
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
-    match tk.family { tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), _ => {} }
+    match tk.family { tok::Family::Qwen if tk.next => return crate::flash::chat::build(body, tk, memory, look), tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), tok::Family::DeepSeek => return crate::deepseek::chat::build(body, tk, memory, look), tok::Family::Tekken => {} }
     // Tool definitions and string results have a control token at both ends.
     // Encode the whole block exactly as flush() would. All other content,
     // including multimodal results, takes the ordinary path.
@@ -273,14 +273,15 @@ enum Mode { Text, Think, Name, Id, Args, /// a tool call of Qwen4, from tag to t
 /// Takes the model's tokens one by one and cuts them into pieces.
 pub struct Answer { mode: Mode, bytes: Vec<u8>, held: String, name: String, args: String, stops: Vec<String>, one_call: bool, tools: Vec<String>, pub calls: usize, /// for Qwen4's and Muse's answers: what the tools take
     qwen: Option<Vec<(String, J)>>, /// Muse: whether thoughts and text have been handed out
-    muse: Option<(bool, bool)>, /// nothing but white space since the thoughts or the last call
+    muse: Option<(bool, bool)>, /// an answer of DeepSeek
+    deep: bool, /// nothing but white space since the thoughts or the last call
     fresh: bool, /// the model ended the answer itself
     pub ended: bool }
 
 impl Answer {
     pub fn new(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>) -> Answer {
         let (mode, name) = match start { Start::Text => (Mode::Text, String::new()), Start::ToolName => (Mode::Name, String::new()), Start::ToolArgs(n) => (Mode::Args, n.clone()) };
-        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, qwen: None, muse: None, fresh: false, ended: false }
+        Answer { mode, bytes: vec![], held: String::new(), name, args: String::new(), stops, one_call, tools, calls: 0, qwen: None, muse: None, deep: false, fresh: false, ended: false }
     }
     /// An answer of Qwen4. `think`: it begins in the middle of a thought.
     pub fn qwen(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, think: bool) -> Answer {
@@ -291,6 +292,33 @@ impl Answer {
     pub fn muse(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, within: bool) -> Answer {
         let (mode, name, args) = match start { Start::ToolArgs(n) => (Mode::Tags, n.clone(), crate::muse::chat::begin(n)), _ if within => (Mode::Text, String::new(), String::new()), _ => (Mode::Name, "assistant".into(), String::new()) };
         Answer { mode, name, args, qwen: Some(schemas), muse: Some((false, false)), ..Answer::new(&Start::Text, stops, one_call, tools) }
+    }
+    /// An answer of DeepSeek. `think`: it begins in the middle of a thought.
+    pub fn deepseek(start: &Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, schemas: Vec<(String, J)>, think: bool) -> Answer {
+        Answer { args: crate::deepseek::chat::begin(start), deep: true, ..Answer::qwen(start, stops, one_call, tools, schemas, think) }
+    }
+    /// A control token of DeepSeek. The tags of its calls are text with a token of their own in it: "<", the token, " calls>".
+    fn deep_token(&mut self, id: u32, out: &mut Vec<Piece>) -> bool {
+        use tok::deepseek::*;
+        if id == DSML {
+            if self.mode == Mode::Text && self.held.ends_with('<') {
+                self.held.pop();
+                self.held.truncate(self.held.trim_end().len());
+                self.let_go(out);
+                if self.one_call && self.calls > 0 { return false; }
+                self.mode = Mode::Tags;
+                self.args.push('<');
+            }
+            return self.add(crate::deepseek::chat::MARK, out);
+        }
+        if !self.rest(out) { return false; }
+        match id {
+            THINK => self.mode = Mode::Think,
+            THINK_END => { self.end_call(out, true); (self.mode, self.fresh) = (Mode::Text, true) }
+            BEGIN | END | SYSTEM | USER | ASSISTANT => { self.end_call(out, true); self.ended = id == END; return false; }
+            _ => {}
+        }
+        true
     }
     /// A control token of Muse.
     fn turn(&mut self, id: u32, out: &mut Vec<Piece>) -> bool {
@@ -324,6 +352,7 @@ impl Answer {
             self.bytes.drain(..keep);
             return self.add(&s, out);
         }
+        if self.deep { return self.deep_token(id, out); }
         if !self.rest(out) { return false; }
         if self.muse.is_some() { return self.turn(id, out); }
         if self.qwen.is_some() {
@@ -363,7 +392,10 @@ impl Answer {
         match self.mode {
             Mode::Think => out.push(Piece::Think(s.into())),
             Mode::Name => self.name.push_str(s),
-            Mode::Args | Mode::Tags => self.args.push_str(s),
+            Mode::Args | Mode::Tags => {
+                self.args.push_str(s);
+                if self.deep && s.contains('>') && crate::deepseek::chat::over(&self.args, self.one_call) { self.end_call(out, true); self.fresh = true; return !self.one_call; }
+            }
             Mode::Id => {}
             Mode::Text => {
                 let s = if self.fresh { s.trim_start() } else { s };
@@ -377,6 +409,8 @@ impl Answer {
                 }
                 // what could still become a stop string waits
                 let n = (0..self.held.len()).find(|&i| self.held.is_char_boundary(i) && self.stops.iter().any(|x| x.starts_with(&self.held[i..]))).unwrap_or(self.held.len());
+                // and what could still turn out to stand before a call
+                let n = if self.deep { n.min(self.held.strip_suffix('<').unwrap_or(&self.held).trim_end().len()) } else { n };
                 if n > 0 { out.push(Piece::Text(self.held.drain(..n).collect())); }
             }
         }
@@ -397,6 +431,11 @@ impl Answer {
             if self.muse.is_some() {
                 let to = std::mem::take(&mut self.name);
                 for (name, args) in crate::muse::chat::calls(&raw, &to, self.qwen.as_deref().unwrap_or(&[]), whole) { self.calls += 1; out.push(Piece::Call { name, args }); }
+                return;
+            }
+            if self.deep {
+                let one = if self.one_call { 1 } else { usize::MAX };
+                for (name, args) in crate::deepseek::chat::calls(&raw, self.qwen.as_deref().unwrap_or(&[]), whole).into_iter().take(one) { self.calls += 1; out.push(Piece::Call { name, args }); }
                 return;
             }
             if let Some((name, args)) = crate::qwen4::chat::call(&raw, self.qwen.as_deref().unwrap_or(&[]), whole) { self.calls += 1; out.push(Piece::Call { name, args }); }
@@ -535,6 +574,26 @@ mod tests {
         let mut p = vec![];
         a.token(T, b"\n<function=ls>\n</function>\n", false, &mut p); a.token(CALL_END, b"", true, &mut p);
         assert_eq!(p, vec![Piece::Call { name: "ls".into(), args: "{}".into() }]);
+    }
+    #[test] fn deepseek_answers() {
+        use tok::deepseek::*;
+        let schemas = vec![("ls".to_string(), J::parse(r#"{"properties": {"n": {"type": "integer"}}}"#).unwrap())];
+        let say = |a: &mut Answer, t: &[(u32, &str)]| { let mut p = vec![]; let mut go = true; for &(id, b) in t { go = a.token(id, b.as_bytes(), !(3..USUAL_END).contains(&id), &mut p); if !go { break; } } (p, go) };
+        const M: (u32, &str) = (DSML, "");
+        let call = [(T, "<"), M, (T, " invoke name=\"ls"), (T, "\">\n<"), M, (T, " parameter name=\"n\" string=\"false\">3</"), M, (T, " parameter"), (T, ">\n</"), M, (T, " invoke"), (T, ">\n")];
+        let mut all = vec![(T, "hm"), (THINK_END, ""), (T, "a <"), (T, " b"), (T, ".\n\n"), (T, "<"), M, (T, " calls>\n")];
+        all.extend(call); all.extend(call); all.extend([(T, "</"), M, (T, " calls"), (T, ">"), (END, "")]);
+        let ls = Piece::Call { name: "ls".into(), args: "{\"n\": 3}".into() };
+        let mut a = Answer::deepseek(&Start::Text, vec![], false, vec!["ls".into()], schemas.clone(), true);
+        assert_eq!(say(&mut a, &all), (vec![Piece::Think("hm".into()), Piece::Text("a".into()), Piece::Text(" < b".into()), Piece::Text(".".into()), ls.clone(), ls.clone()], false));
+        assert!(a.ended && a.calls == 2);
+        // one call is enough; a forced one has begun already
+        let mut a = Answer::deepseek(&Start::Text, vec![], true, vec!["ls".into()], schemas.clone(), true);
+        assert_eq!(say(&mut a, &all).0.len(), 5);
+        let mut a = Answer::deepseek(&Start::ToolName, vec![], true, vec!["ls".into()], schemas.clone(), false);
+        assert_eq!(say(&mut a, &call), (vec![ls], false));
+        let mut a = Answer::deepseek(&Start::Text, vec![], false, vec![], vec![], false);
+        assert_eq!(say(&mut a, &[(T, "1 <"), (END, "")]), (vec![Piece::Text("1".into()), Piece::Text(" <".into())], false));
     }
     #[test] fn muse_answers() {
         use tok::muse::*;
