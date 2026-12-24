@@ -1,12 +1,12 @@
 """Summarize synthetic benchmark runs without including individual responses.
 
-Run bench_load.py and bench_agents.py in sequence on the same configuration.
-Optionally pass results.json from bench.py, or its parent run directory.
+Run bench_agents.py on an idle server. Optionally add bench_load.py,
+bench_coder.py and results.json from bench.py on the same configuration.
 All times in the report are seconds. The wall rate for a group includes
 time spent waiting for admission, reading the input and finishing streams.
 """
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -78,7 +78,59 @@ def cases(data):
     return summary
 
 
-def summarize(agents, workload, standard):
+def coding(data):
+    """Count each concurrent group once, even though all its streams record its wall time."""
+    if not data.get('complete') or data['extra_generated_tokens'] != 0:
+        raise ValueError("Incomplete coding benchmark or unrelated traffic")
+    rounds = data['rounds']
+    if rounds < 1:
+        raise ValueError("Missing coding rounds")
+    cases, groups = defaultdict(list), defaultdict(list)
+    widths = {'pair': 2, 'quad': 4}
+    elapsed, tokens = [0.0] * rounds, [0] * rounds
+    counts = [Counter() for _ in range(rounds)]
+    for r in data['requests']:
+        i, name = r['round'] - 1, r['case']
+        if not 0 <= i < rounds or (r['output_tokens'] or 0) <= 0:
+            raise ValueError("Invalid round or missing completion tokens")
+        if (name in widths) != ('batch_s' in r):
+            raise ValueError(f"Unexpected or missing batch timing for {name}")
+        seconds = r.get('batch_s', r['wall_s'])
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"Invalid elapsed time for {name}")
+        counts[i][name] += 1
+        cases[name].append(r)
+        tokens[i] += r['output_tokens']
+        if 'batch_s' in r:
+            groups[i, name].append(r)
+        else:
+            elapsed[i] += r['wall_s']
+    if not cases or any(counter != counts[0] for counter in counts):
+        raise ValueError("Missing coding requests")
+    for (i, name), rows in groups.items():
+        if len(rows) != widths[name] or len({r['batch_s'] for r in rows}) != 1:
+            raise ValueError(f"Incomplete or inconsistent {name} timing")
+        elapsed[i] += rows[0]['batch_s']
+    summary = {}
+    for name, rows in cases.items():
+        entry = dict(requests=len(rows), passed=sum(r['valid'] for r in rows),
+                     cached_tokens=sum(r['cached_tokens'] for r in rows),
+                     drafts=sum(r['draft'] or 0 for r in rows), accepted=sum(r['accepted'] or 0 for r in rows))
+        for key in ('prompt_s', 'ttft_s', 'decode_tps', 'wall_s'):
+            samples = [r[key] for r in rows if r[key] is not None]
+            if samples:
+                entry[key] = distribution(samples)
+        batches = [g for (_, case), g in groups.items() if case == name]
+        if batches:
+            entry['batch_s'] = distribution(g[0]['batch_s'] for g in batches)
+            entry['batch_tps'] = distribution(sum(r['output_tokens'] for r in g) / g[0]['batch_s'] for g in batches)
+        summary[name] = entry
+    return dict(rounds=rounds, requests=len(data['requests']), passed=sum(r['valid'] for r in data['requests']),
+                completion_tokens=tokens, wall_s=[round(t, 5) for t in elapsed],
+                median_wall_s=round(median(elapsed), 5), cases=summary)
+
+
+def summarize(agents, workload, standard, coder=None):
     data = load(agents)
     result = dict(settings=data['settings'], model=data['health']['model'],
                   context=data['health']['max_ctx'], slots=data['props']['total_slots'],
@@ -88,6 +140,12 @@ def summarize(agents, workload, standard):
         if other['settings'] != data['settings'] or other['props'] != data['props']:
             raise ValueError("The two benchmarks used different configurations")
         result['load'] = closed_loop(other)
+    if coder:
+        other = load(coder)
+        if (other['settings'] != data['settings'] or other['context'] != result['context']
+                or other['version'] != data['health']['version']):
+            raise ValueError("The coding benchmark used a different configuration")
+        result['coding'] = coding(other)
     if standard:
         run = load(standard / 'results.json' if standard.is_dir() else standard)
         if run['run']['status'] != 'complete' or any(r['status'] == 'failed' for r in run['requests']):
@@ -103,10 +161,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--agents', type=Path, required=True)
     parser.add_argument('--load', type=Path)
+    parser.add_argument('--coder', type=Path)
     parser.add_argument('--standard', type=Path)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    summary = summarize(args.agents, args.load, args.standard)
+    summary = summarize(args.agents, args.load, args.standard, args.coder)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('x', encoding='utf-8') as f:
         json.dump(summary, f, indent=2, allow_nan=False)

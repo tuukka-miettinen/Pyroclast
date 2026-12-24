@@ -1,6 +1,7 @@
 """Measure one to eight active workers against an idle eight-slot server.
 
 Run from the Pyroclast tree. Pass a new marker and output file each time.
+Use --workload code for direct code completion in eight languages.
 Only counts, timings and test settings are saved. The benchmark stops on
 unrelated traffic, short responses, prompt cache hits or serialized streams.
 """
@@ -22,6 +23,17 @@ from bench_agents import TASKS, stream
 # each ordered transition between distinct widths occurs once within a round.
 ORDER = (1, 2, 8, 3, 7, 4, 6, 5)
 TASK_ORDER = (0, 5, 2, 7, 4, 3, 6, 1)
+LANGUAGES = ("python", "rust", "typescript", "go", "java", "c", "swift", "cpp")
+CODE_TASKS = (
+    "Implement an incremental CSV reader in Python with escaped quotes, embedded line breaks, and a pytest suite.",
+    "Write a Rust library for a bounded event queue, including iteration, graceful shutdown, and unit tests.",
+    "Implement a streaming log viewer in TypeScript with filtering, pagination, cancellation, and tests.",
+    "Write a Go package for a scheduled job queue with bounded concurrency, context cancellation, and race tests.",
+    "Implement a Java cache with per-key expiration, a controllable clock, eviction statistics, and JUnit tests.",
+    "Write a C library for growing a byte buffer safely, with checked size arithmetic and a standalone test harness.",
+    "Implement a Swift actor for a batch HTTP client with retry limits, cancellation support, and XCTest cases.",
+    "Write a C++17 library to merge sorted streams with duplicate keys and custom comparators. Include unit tests.",
+)
 
 
 def design():
@@ -39,7 +51,16 @@ def check_idle(client):
     return info
 
 
-def trial(client, pool, marker, limit, r, n, ids, last):
+def messages(question, language=None):
+    if language is None:
+        return [dict(role="user", content=question)]
+    # Seed only the opening fence. Otherwise the model may choose an
+    # editor tool and stop before generating the fixed output budget.
+    return [dict(role="user", content=question + " Answer directly with the full code and tests. No tools."),
+            dict(role="assistant", content="```" + language + "\n", prefix=True)]
+
+
+def trial(client, pool, marker, limit, r, n, ids, last, tasks=TASKS):
     before = check_idle(client)
     if last is not None and before['tokens_total'] != last:
         raise RuntimeError('Unrelated traffic between batches')
@@ -47,13 +68,15 @@ def trial(client, pool, marker, limit, r, n, ids, last):
     first = threading.Event()
 
     def task(i):
-        question = f'[{marker} {r} {n} {i}]\n' + TASKS[i]
-        body = dict(messages=[dict(role='user', content=question)], seed=i+1,
+        question = f'[{marker} {r} {n} {i}]\n' + tasks[i]
+        language = LANGUAGES[i] if tasks is CODE_TASKS else None
+        body = dict(messages=messages(question, language), seed=i+1,
                     reasoning_effort='none', temperature=0, max_tokens=limit)
         gate.wait(8)
         row = stream(client.base, body, first)
         if row['predicted_n'] != limit or row['cache_n'] != 0 or row['finish'] != 'length':
-            raise RuntimeError('Uneven completion or a cached input')
+            raise RuntimeError(f"Round {r+1}, width {n}, task {i}: {row['predicted_n']}/{limit} tokens, "
+                               f"{row['cache_n']} cached, finish {row['finish']}")
         row.pop('sha', None)
         return dict(task=i, **row)
 
@@ -104,19 +127,21 @@ def main():
     parser.add_argument('--marker', required=True)
     parser.add_argument('--settings', required=True)
     parser.add_argument('--limit', type=int, default=192)
+    parser.add_argument('--workload', choices=('mixed', 'code'), default='mixed')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     client = Client(args.base)
     health, props = client.get('/health'), client.get('/props')
     if health['status'] != 'ok' or props['total_slots'] != 8 or args.limit < 1:
         raise SystemExit('Needs an available server with eight slots and a positive output cap')
-    data = dict(settings=args.settings, health=health, props=props, marker=args.marker,
+    tasks = CODE_TASKS if args.workload == 'code' else TASKS
+    data = dict(settings=args.settings, workload=args.workload, health=health, props=props, marker=args.marker,
                 limit=args.limit, platform=platform.platform(), start=time.time(), runs=[])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('x', encoding='utf-8') as out, ThreadPoolExecutor(8) as pool:
         last = None
         for r, n, ids in design():
-            stats, last = trial(client, pool, args.marker, args.limit, r, n, ids, last)
+            stats, last = trial(client, pool, args.marker, args.limit, r, n, ids, last, tasks)
             data['runs'].append(stats)
             out.seek(0)
             json.dump(data, out, allow_nan=False)

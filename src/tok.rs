@@ -158,15 +158,35 @@ impl Tokenizer {
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
     pub fn encode(&self, text: &str) -> Vec<u32> {
-        let ch: Vec<(usize, char)> = text.char_indices().collect();
-        let cs: Vec<(char, u8)> = ch.iter().map(|&(_, c)| (c, self.cls(c))).collect();
+        let mut cs = Vec::with_capacity(text.len());
+        cs.extend(text.chars().map(|c| (c, self.cls(c))));
+        let ascii = cs.len() == text.len();
         let mut out = Vec::with_capacity(text.len() / 3);
-        let mut i = 0;
+        // Code and test logs repeat identifiers many times. Memoize complete
+        // pre-tokenized pieces within this call only. Output indices survive
+        // reallocations, and a collision always falls back to the full BPE.
+        let slots = if text.len() < 512 { 0 } else { (text.len() / 8).next_power_of_two().clamp(256, 4096) };
+        let mut memo = vec![(&[][..], 0usize, 0usize); slots];
+        let (mut i, mut at) = (0, 0);
         while i < cs.len() {
             let j = match self.family { Family::Qwen => split_qwen(&cs, i), f => split(&cs, i, f == Family::Muse) };
-            let end = if j < ch.len() { ch[j].0 } else { text.len() };
-            self.bpe(&text.as_bytes()[ch[i].0..end], &mut out);
+            let end = if ascii { j } else { at + cs[i..j].iter().map(|(c, _)| c.len_utf8()).sum::<usize>() };
+            let piece = &text.as_bytes()[at..end];
+            if slots == 0 || piece.len() > 64 {
+                self.bpe(piece, &mut out);
+            } else {
+                let key = piece.iter().fold(0usize, |h, &b| h.wrapping_mul(31).wrapping_add(b as usize));
+                let entry = &mut memo[key & (slots - 1)];
+                if entry.0 == piece {
+                    out.extend_from_within(entry.1..entry.2);
+                } else {
+                    let start = out.len();
+                    self.bpe(piece, &mut out);
+                    *entry = (piece, start, out.len());
+                }
+            }
             i = j;
+            at = end;
         }
         out
     }
@@ -204,6 +224,35 @@ impl Tokenizer {
         }
         let mut i = 0;
         while i < n { out.push(self.rank.get(&p[i..next[i]]).map_or(0, |r| r + self.base)); i = next[i]; }
+    }
+}
+
+#[test]
+fn repeated_pieces_match_uncached_bpe() {
+    let mut rank: HashMap<Vec<u8>, u32> = (0..256).map(|i| (vec![i as u8], i)).collect();
+    for pair in ["Aa", "BB", "ab", "cd", "abcd", "é", "  ", "\r\n", "⏱"] {
+        rank.insert(pair.as_bytes().to_vec(), rank.len() as u32);
+    }
+    let mut tk = Tokenizer { family: Family::Tekken, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS },
+        ascii: std::array::from_fn(|i| class(i as u8 as char)), bytes: vec![], rank, usual: 100..400, base: 100, tools: Default::default() };
+    // Aa and BB hash to the same entry. Include multi-byte characters,
+    // long pieces and enough unmerged bytes to grow the output repeatedly.
+    let sample = "Aa BB Aa BB abcd.abcd() ⏱ café  粗体  \tSää\r\n\"test_01\":true\n";
+    for family in [Family::Tekken, Family::Qwen, Family::Muse] {
+        tk.family = family;
+        for text in [String::new(), "a".repeat(511), "b".repeat(512), "abcdefgh\n".repeat(512), sample.repeat(480)] {
+            let chars: Vec<_> = text.char_indices().collect();
+            let cs: Vec<_> = chars.iter().map(|&(_, c)| (c, tk.cls(c))).collect();
+            let mut reference = vec![];
+            let mut i = 0;
+            while i < cs.len() {
+                let j = if family == Family::Qwen { split_qwen(&cs, i) } else { split(&cs, i, family == Family::Muse) };
+                let end = chars.get(j).map_or(text.len(), |c| c.0);
+                tk.bpe(&text.as_bytes()[chars[i].0..end], &mut reference);
+                i = j;
+            }
+            assert_eq!(tk.encode(&text), reference);
+        }
     }
 }
 

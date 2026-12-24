@@ -10,8 +10,12 @@ const XM: usize = I;
 const XO: usize = L;
 const XG: (u32, u32) = (16, 3);
 const XT: (usize, u32) = (64, 128); // tokens of one expert per GPU group, and its threads
-const XT_WIDE: (usize, u32) = (128, 256); // the same for long prompts, where most experts have that many
 const WIDE_FROM: usize = 4096; // tokens of a chunk; with 2,000 it was no faster
+fn wide_expert_tokens() -> usize {
+    // Match WIDE_TW * 64 in nemochonk.cpp, including emulated chips.
+    let gpu = hip::gpu();
+    if gpu.chip == "gfx1100" && !gpu.rdna4() && !gpu.rdna2() { 64 } else { 128 }
+}
 const MAIL: usize = 4096; // bytes per mail
 const LOGITS: usize = VOCAB; // floats per row of logits
 const IMG: u32 = crate::tok::IMG;
@@ -378,6 +382,47 @@ pub fn tiles_test() -> Result<(), String> {
         if !same { bad.push("best 2048"); }
         for p in [dv, hist, meta, cnt, out] { hip::free(p); }
     }
+    // Cross both group boundaries and leave a one-token tail. Feed the
+    // same packed weights to both pairs of routed expert kernels.
+    {
+        use super::experts::{SLOT, W_NIB, W_SCL};
+        const N: usize = 129;
+        let mut weights = vec![0u8; SLOT];
+        for mat in weights.chunks_mut(W_NIB + W_SCL) {
+            for byte in &mut mat[..W_NIB] { *byte = ((rnd() + 1.0) * 128.0) as u8; }
+            for scale in &mut mat[W_NIB..] { *scale = (121.0 + rnd() * 3.0) as u8; }
+        }
+        let expert = up(weights.as_ptr(), SLOT);
+        let x: Vec<_> = (0..N.div_ceil(KX) * L).map(|_| f32_to_f16(rnd())).collect();
+        let lat = up(x.as_ptr() as _, x.len() * 2);
+        let order: Vec<_> = (0..N).map(|i| (i * 7 % N) as u32).collect();
+        let tasks = up(order.as_ptr() as _, N * 4);
+        let inter = hip::malloc(N * I * 2);
+        let part = hip::malloc(N * L * 4);
+        let run = |width: usize, threads, w1, w2| {
+            let list: Vec<_> = (0..N).step_by(width).map(|i| Group {
+                expert, off: i as u32, cnt: width.min(N - i) as u32,
+            }).collect();
+            let groups = up(list.as_ptr() as _, std::mem::size_of_val(list.as_slice()));
+            let a = ExpertA { groups, tasks, lat, inter, part };
+            s.zero(inter, N * I * 2);
+            s.zero(part, N * L * 4);
+            s.launch(k(w1), (XG.0, list.len() as u32), threads, &a);
+            s.launch(k(w2), (XG.1, list.len() as u32), threads, &a);
+            let mut hidden = vec![0u16; N * I];
+            let mut result = vec![0u32; N * L];
+            s.copy_d2h(hidden.as_mut_ptr() as _, inter, N * I * 2);
+            s.copy_d2h(result.as_mut_ptr() as _, part, N * L * 4);
+            s.sync();
+            hip::free(groups);
+            (hidden, result)
+        };
+        let narrow = run(XT.0, XT.1, "p_expert1", "p_expert2");
+        let wide = run(wide_expert_tokens(), 256, "p_expert1_wide", "p_expert2_wide");
+        if narrow != wide || narrow.1.chunks_exact(L).any(|row| row.iter().all(|&x| x == 0))
+            || narrow.1.iter().any(|&x| !f32::from_bits(x).is_finite()) { bad.push("routed experts"); }
+        for p in [expert, lat, tasks, inter, part] { hip::free(p); }
+    }
     if !bad.is_empty() { return Err(format!("tiles-test: FAIL ({})", bad.join(", "))); }
     println!("tiles-test: PASS");
     Ok(())
@@ -678,6 +723,45 @@ fn recurrent_steps(t: usize, spare: usize, shared: usize, pos: usize) -> (Vec<us
     (ends, 2)
 }
 
+/// A small tool list is common to many independent agent jobs. Put a
+/// checkpoint just inside it without splitting the expert or attention work.
+/// Longer system prompts already get an exact checkpoint at their boundary.
+fn tool_checkpoint(ids: &[u32], ends: &mut Vec<usize>) -> Option<usize> {
+    let base = ids.iter().take(1024).position(|&id| id == crate::tok::INST)?;
+    if base < 256 || !ids[..base].contains(&crate::tok::TOOLS_END) { return None; }
+    // The GDP scan carries its state between 16-token blocks. Split on
+    // a whole block, leaving at most 15 shared tokens to read next time.
+    let keep = base / 16 * 16;
+    // Keep room for the original tail passes and their saved states.
+    if ends.len() >= RING || keep >= ends[0] { return None; }
+    ends.insert(0, keep);
+    Some(keep)
+}
+
+#[test]
+fn tool_prefix_boundaries() {
+    let mut ids = vec![1111; 1536];
+    ids[619] = crate::tok::INST;
+    let mut ends = vec![1536];
+    assert_eq!(tool_checkpoint(&ids, &mut ends), None);
+    ids[618] = crate::tok::TOOLS_END;
+    assert_eq!(tool_checkpoint(&ids, &mut ends), Some(608));
+    assert_eq!(ends, [608, 1536]);
+    assert_eq!(tool_checkpoint(&ids, &mut ends), None);
+    ids[619] = 1111;
+    ids[1024] = crate::tok::INST;
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), None);
+    ids[255] = crate::tok::INST;
+    ids[254] = crate::tok::TOOLS_END;
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), None);
+    ids[255] = 1111;
+    ids[256] = crate::tok::INST;
+    let mut full = (1..=RING).map(|i| i * 1024).collect::<Vec<_>>();
+    assert_eq!(tool_checkpoint(&ids, &mut full), None);
+    assert_eq!(full.len(), RING);
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), Some(256));
+}
+
 #[test]
 fn tail_boundaries() {
     assert_eq!(recurrent_steps(SUB - 1, 3, 0, 0).1, 0);
@@ -730,7 +814,8 @@ impl Engine {
     fn expert_args(&self, _layer: usize, b: &Batch) -> ExpertA { let sc = &self.sc; ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part } }
     /// How the experts of a prompt chunk of `t` tokens run: tokens per group, threads per group, the two kernels.
     fn expert_shape(&self, t: usize) -> (usize, u32, Kernel, Kernel) {
-        if t >= WIDE_FROM { (XT_WIDE.0, XT_WIDE.1, self.k.p_expert1_wide, self.k.p_expert2_wide) } else { (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2) }
+        if t < WIDE_FROM { return (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2); }
+        (wide_expert_tokens(), 256, self.k.p_expert1_wide, self.k.p_expert2_wide)
     }
     fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) {
         let (k, per, th) = match m.k { 768 => (self.kt.d_gemv_768, 16, 96), 1536 => (self.kt.d_gemv_1536, 8, 96), 3072 => (self.kt.d_gemv_3072, 4, 96), 4096 => (self.kt.d_gemv_4096, 4, 128), 6144 => (self.kt.d_gemv_6144, 4, 192), 12288 => (self.kt.d_gemv_12288, 4, 384), _ => unreachable!() };
@@ -1239,7 +1324,7 @@ impl Engine {
         t("dense up", 8, mac(&du), &|| self.gemm(&du, sc.xr, sc.inter, n, true));
         t("dense down", 8, mac(&dd), &|| self.gemm(&dd, sc.inter, sc.us, n, false));
         // 160 experts with 128 tokens each = 20480 pairs = one chunk of 2048
-        for (name, wide, each) in [("routed experts, 128 each", false, 128), ("  128 tokens per group", true, 128), ("routed experts, 40 each", false, 40), ("  128 tokens per group", true, 40)] {
+        for (name, wide, each) in [("routed experts, 128 each", false, 128), ("  256 threads per group", true, 128), ("routed experts, 40 each", false, 40), ("  256 threads per group", true, 40)] {
             let shape = self.expert_shape(if wide { usize::MAX } else { 0 });
             let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: self.opt.chunk * KX, per: shape.0, mark: 0, batches: vec![] };
             let mut i = 0u32;
@@ -1514,6 +1599,12 @@ impl Engine {
         let left = self.packed.first().map_or(t, |r| r.len);
         let (mut ends, save) = if let Some(ends) = prior { (ends, 0) }
             else { recurrent_steps(left, if !self.packed.is_empty() { 0 } else { spare }, shared, pos) };
+        // Only a fresh, uninterrupted reader owns the intermediate states.
+        // A paused read retains its partition but cannot publish those states.
+        let tool = if pos == 0 && flexible && !mixed && !resume && !fork && self.opt.tail_checkpoint
+            && self.pictures.is_empty() && self.opt.checkpoints >= self.opt.parallel + save + 2 {
+            tool_checkpoint(ids, &mut ends)
+        } else { None };
         let first_steps = ends.len();
         let mut partitions = Vec::new();
         for r in self.packed.iter().skip(1) {
@@ -1691,6 +1782,7 @@ impl Engine {
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();
         // KV is already in place. Save in increasing order before decode reuses these slots.
+        if let Some(keep) = tool { self.mark_at(keep, (ring0 + 1) % RING, true); }
         for j in recurrent - 1 - save..recurrent - 1 {
             self.mark_at(pos + ends[j], (ring0 + j + 1) % RING, false);
         }

@@ -1351,7 +1351,15 @@ impl Engine {
         v
     }
     /// Feeds tokens through the decode path, `n` per pass, without sampling. With `logits`, returns them for every token.
-    pub fn feed(&mut self, ids: &[u32], n: usize, mut logits: Option<&mut dyn FnMut(&[f32])>) {
+    pub fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>) {
+        self.feed_rows(ids, n, logits, false);
+    }
+
+    /// Short, unbatched prompt suffixes can use a few target passes. In
+    /// this case all IDs fit in the host buffer at once. Hand each row to
+    /// MTP with its successor before the next pass reuses the hidden states.
+    fn feed_rows(&mut self, ids: &[u32], n: usize, mut logits: Option<&mut dyn FnMut(&[f32])>, prompt: bool) {
+        debug_assert!(!prompt || ids.len() <= 16 * n);
         self.finish_swap();
         self.service(true);
         for c in ids.chunks(16 * n) {
@@ -1360,7 +1368,14 @@ impl Engine {
                 self.fit_kv(self.tokens.len() + g.len());
                 let step = self.step;
                 self.now(g);
-                self.pass(p(self.h_ids) + (i * n * 4) as Ptr, self.tokens.len(), g.len(), None, logits.is_some());
+                let at = p(self.h_ids) + (i * n * 4) as Ptr;
+                self.pass(at, self.tokens.len(), g.len(), None, logits.is_some());
+                if prompt && (i + 1) * n < c.len() {
+                    if let Some(d) = &self.m.draft {
+                        self.draft_in(d, at + 4, self.last_h, g.len(), self.pairs);
+                        self.pairs += g.len();
+                    }
+                }
                 self.tokens.extend_from_slice(g);
                 if let Some(f) = &mut logits { for t in 0..g.len() { let l = self.read_logits(self.logits_at(step, g.len(), t)); f(&l); } }
             }
@@ -1916,7 +1931,7 @@ impl Engine {
             self.scratch_end() - size as Ptr
         };
         self.sc = self.small.sized(&mut |n| { let p = at; at += n.next_multiple_of(4096) as Ptr; p }, c, 0);
-        let ahead = if self.opt.prefill_ahead { crate::run::nemo_prefetch(t) } else { t / AHEAD_TOKENS };
+        let ahead = if self.opt.prefill_ahead { crate::run::nemo_prefetch(t, self.opt.parallel) } else { t / AHEAD_TOKENS };
         self.set_ahead(ahead.min(self.missing() * 4 / 3).min(self.loose() / 8));
     }
     /// How many experts of a layer are not in VRAM, on average.
@@ -2436,18 +2451,39 @@ pub(crate) fn pick(lg: &[f32], sp: &Sampling, u: f32) -> u32 {
 #[derive(Default)]
 struct Runs { text: Vec<u32>, head: std::collections::HashMap<[u32; 3], u32>, prev: Vec<u32> }
 impl Runs {
+    const MATCH: usize = 40;
     fn push(&mut self, t: u32) {
         self.text.push(t);
         let n = self.text.len();
         let link = if n >= 3 { self.head.insert([self.text[n - 3], self.text[n - 2], t], n as u32).unwrap_or(0) } else { 0 };
         self.prev.push(link); // end of the previous occurrence of the last three tokens
     }
+    /// Restore the previous occurrence of each trigram when a tool turn
+    /// rewrites the tail of a long history. A new conversation starts fresh.
+    fn update(&mut self, tokens: &[u32]) {
+        if !tokens.starts_with(&self.text) {
+            let common = self.text.iter().zip(tokens).take_while(|(a, b)| a == b).count();
+            if common <= self.text.len() / 2 {
+                *self = Self::default();
+            } else {
+                for i in (common.max(2)..self.text.len()).rev() {
+                    let key = &self.text[i - 2..=i];
+                    let prev = self.prev[i];
+                    if prev == 0 { self.head.remove(key); }
+                    else { *self.head.get_mut(key).unwrap() = prev; }
+                }
+                self.text.truncate(common);
+                self.prev.truncate(common);
+            }
+        }
+        for &t in &tokens[self.text.len()..] { self.push(t); }
+    }
     /// (end of the place that matches the end of `h` best, its length), beginning at `at`; the longest, then the latest.
     fn best(&self, mut at: usize, h: &[u32]) -> Option<(usize, usize)> {
         let mut best = None;
         for _ in 0..24 {
             if at == 0 { break; }
-            let len = (0..at.min(40).min(h.len())).take_while(|&i| self.text[at - 1 - i] == h[h.len() - 1 - i]).count();
+            let len = (0..at.min(Self::MATCH).min(h.len())).take_while(|&i| self.text[at - 1 - i] == h[h.len() - 1 - i]).count();
             if best.is_none_or(|b: (usize, usize)| len > b.1) { best = Some((at, len)); }
             at = self.prev[at - 1] as usize;
         }
@@ -2458,28 +2494,46 @@ impl Runs {
 /// edits and tables. Keeps track of how often guesses come true, by length of the match, and only proposes those that pay.
 /// `said` is the chat, `ready` its files the way the model would write them (source.rs); each has four rates of its own.
 #[derive(Default)]
-pub(crate) struct Lookup { said: Runs, ready: Runs, pub(crate) rate: [f32; 8], pub(crate) class: usize }
+pub(crate) struct Lookup {
+    said: Runs, ready: Runs, pub(crate) rate: [f32; 8], pub(crate) class: usize,
+    // Position in a prepared file and number of consecutive matching tokens.
+    following: Option<(usize, usize)>,
+}
 impl Lookup {
     pub(crate) fn start(&mut self, tokens: &[u32], next: u32) {
-        let same = self.said.text.iter().zip(tokens).take_while(|(a, b)| a == b).count();
-        if same < self.said.text.len() { self.said = Runs::default(); }
+        self.following = None;
         if self.rate[3] == 0.0 { self.rate = [0.35, 0.5, 0.7, 0.85, 0.35, 0.5, 0.7, 0.85]; }
-        for i in self.said.text.len()..tokens.len() { self.said.push(tokens[i]); }
+        self.said.update(tokens);
         self.said.push(next);
     }
     /// The texts to copy from in the next answer besides the chat itself. No guess goes past the end of one: u32::MAX is no word.
     pub(crate) fn sources(&mut self, all: Vec<Vec<u32>>) {
+        self.following = None;
         let all: Vec<u32> = all.into_iter().flat_map(|s| s.into_iter().chain([u32::MAX])).collect();
-        if !all.starts_with(&self.ready.text) { self.ready = Runs::default(); }
-        for i in self.ready.text.len()..all.len() { self.ready.push(all[i]); }
+        self.ready.update(&all);
     }
-    pub(crate) fn push(&mut self, t: u32) { self.said.push(t); }
+    pub(crate) fn push(&mut self, t: u32) {
+        self.said.push(t);
+        // Advance only on actual target tokens, including tokens that came
+        // from the draft head. A change to the file breaks the match.
+        if let Some((at, len)) = self.following {
+            self.following = (self.ready.text.get(at) == Some(&t) && t != u32::MAX).then_some((at + 1, len + 1));
+        }
+    }
     /// (whether in the prepared text, end of the best earlier match, its length).
     fn find(&self) -> Option<(bool, usize, usize)> {
+        // Repeated boilerplate can put the correct source outside the
+        // bounded search. Prefer the verified run once the scan would tie.
+        let run = self.following.filter(|&(at, _)| self.ready.text.get(at).is_some_and(|&t| t != u32::MAX));
+        if let Some((at, len)) = run {
+            if len >= Runs::MATCH { return Some((true, at, len)); }
+        }
         let h = &self.said.text;
         let a = self.said.best(*self.said.prev.last()? as usize, h);
         let n = h.len();
         let b = if n >= 3 { self.ready.head.get(&h[n - 3..]).and_then(|&at| self.ready.best(at as usize, h)) } else { None };
+        // Even a short match can have more occurrences than we scan.
+        let b = run.into_iter().chain(b).max_by_key(|&(_, len)| len);
         match (a, b) { (Some(a), Some(b)) if a.1 >= b.1 => Some((false, a.0, a.1)), (_, Some(b)) => Some((true, b.0, b.1)), (a, None) => a.map(|a| (false, a.0, a.1)) }
     }
     fn class_of(ready: bool, len: usize) -> usize { ready as usize * 4 + match len { 0..=4 => 0, 5..=8 => 1, 9..=20 => 2, _ => 3 } }
@@ -2487,6 +2541,7 @@ impl Lookup {
     /// Up to `most` tokens that followed the best earlier match. `class` says which rate applies.
     pub(crate) fn guess(&mut self, most: usize) -> Vec<u32> {
         let Some((ready, at, len)) = self.find() else { return vec![] };
+        self.following = ready.then_some((at, len));
         self.class = Self::class_of(ready, len);
         // each further token only as long as the chance that all before it are right pays for its work
         let (mut n, mut all) = (0, self.rate[self.class]);
@@ -2524,6 +2579,50 @@ mod tests {
         l.start(&[5, 6, 7, 40, 41, 42, 5, 6], 7);
         l.sources(vec![vec![5, 6, 7, 8]]);
         assert_eq!(l.guess(1), [40]);
+    }
+    #[test] fn editing_the_tail_restores_previous_trigrams() {
+        let mut r = Runs::default();
+        let mut check = |text: &[u32]| {
+            r.update(text);
+            let mut reference = Runs::default();
+            for &t in text { reference.push(t); }
+            assert_eq!(r.text, reference.text);
+            assert_eq!(r.head, reference.head);
+            assert_eq!(r.prev, reference.prev);
+        };
+        let file = [1, 2, 1, 2, 1, 2, 1, 2, 1, u32::MAX, 1, 2, 1, 2, 1];
+        check(&file);
+        check(&file[..9]);
+        check(&file);
+        check(&[1, 2, 1, 2, 1, 2, 1, 2, 5, 2, 1]);
+        for n in (0..=file.len()).rev() { check(&file[..n]); }
+        check(&[1, 1, 1, 1]);
+        check(&[2, 2]);
+    }
+    #[test] fn follows_the_file_through_repeated_code() {
+        let mut l = Lookup::default();
+        let shared = (100..150).collect::<Vec<_>>();
+        let mut text = vec![40, 41, 42];
+        text.extend(&shared);
+        text.push(900);
+        for n in 0..32 { text.extend(&shared); text.push(1000 + n); }
+        l.sources(vec![text]);
+        l.start(&[40, 41], 42);
+        assert_eq!(l.guess(2), [100, 101]);
+        for chunk in shared.chunks(3) {
+            assert_eq!(l.guess(chunk.len()), chunk);
+            for &t in chunk { l.push(t); }
+        }
+        assert_eq!(l.guess(1), [900]);
+        l.push(999);
+        assert_eq!(l.following, None);
+        l.sources(vec![vec![40, 41, 42, 900]]);
+        l.start(&[40, 41], 42);
+        assert_eq!(l.guess(3), [900]);
+        l.push(900);
+        assert!(l.guess(3).is_empty());
+        l.start(&[1, 2], 3);
+        assert_eq!(l.following, None);
     }
     #[test] fn draft_experts_give_way_last() {
         let main = MOE * EXPERTS;

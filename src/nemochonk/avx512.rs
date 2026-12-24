@@ -64,12 +64,16 @@ pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let w = e.add(W_NIB + W_SCL + q * I * 64);
     let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
     let mut list = [0i32; I + 16];
+    // As on AVX2, record the end of each scale block during compaction.
+    const { assert!(I <= u16::MAX as usize && I % 32 == 0) };
+    let mut ends = [0u16; I / 32];
     let mut n = 0;
     let mut c = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for i in (0..I).step_by(16) {
         let k = _mm512_cmp_ps_mask::<_CMP_NEQ_UQ>(_mm512_loadu_ps(inter.add(i)), _mm512_setzero_ps());
         _mm512_storeu_si512(list.as_mut_ptr().add(n) as _, _mm512_maskz_compress_epi32(k, c));
         n += k.count_ones() as usize;
+        if i % 32 == 16 { ends[i / 32] = n as u16; }
         c = _mm512_add_epi32(c, _mm512_set1_epi32(16));
     }
     const AHEAD: usize = 40; // columns
@@ -77,10 +81,10 @@ pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let lut = _mm512_loadu_ps(LUT.as_ptr());
     let mut acc = [[_mm512_setzero_ps(); 8]; 4];
     let mut i = 0;
-    while i < n {
-        let b = list[i] as usize / 32;
+    for (b, &end) in ends.iter().enumerate() {
+        if i == end as usize { continue; }
         let mut a = [_mm512_setzero_ps(); 8];
-        while i < n && list[i] as usize / 32 == b {
+        while i < end as usize {
             let c = list[i] as usize;
             if i + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[i + AHEAD] as usize * 64) as _); }
             let (p, x) = (w.add(c * 64), _mm512_set1_ps(*inter.add(c)));

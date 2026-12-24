@@ -748,9 +748,13 @@ impl Slots for Engine {
         }
         let (n, split) = plan.held.unwrap_or_else(|| self.next_rows(plan, solo));
         let rows = &ids[i..i+n];
-        if !resume && n <= 4 && rows.iter().all(|&t| word(t) == t) {
+        // For short turns, avoid staging prompt experts. Bound the number
+        // of passes to keep other agents responsive and avoid repeated
+        // attention scans over a long history.
+        let direct = direct_rows(self.widest(), i, busy || self.m.store.on_ssd);
+        if !resume && n <= direct && rows.iter().all(|&t| word(t) == t) {
             self.fit_kv(i + n + 1);
-            if n > 0 { self.feed(rows, n, None); }
+            if n > 0 { self.feed_rows(rows, n.min(self.widest()), None, true); }
         } else {
             // Pause only between complete model layers. No partial
             // prompt is published as cached text.
@@ -769,6 +773,27 @@ impl Slots for Engine {
         }
         self.after_chunk(plan, split);
     }
+}
+
+fn direct_rows(width: usize, pos: usize, busy: bool) -> usize {
+    // At 64K the single-sequence index search switches kernels. Repeated
+    // passes over a longer history can cost more than one staged prefill.
+    if busy { 4.min(width) }
+    else if pos < 65536 { 6 * width }
+    else if pos < 524288 { 4 * width }
+    else { width }
+}
+
+#[test]
+fn short_prompt_pass_limits() {
+    assert_eq!(direct_rows(8, 0, false), 48);
+    assert_eq!(direct_rows(8, 65535, false), 48);
+    assert_eq!(direct_rows(8, 65536, false), 32);
+    assert_eq!(direct_rows(8, 524287, false), 32);
+    assert_eq!(direct_rows(8, 524288, false), 8);
+    assert_eq!(direct_rows(8, 0, true), 4);
+    assert_eq!(direct_rows(8, 65536, true), 4);
+    assert_eq!(direct_rows(4, 1024, true), 4);
 }
 
 fn first_fork(pos: usize, ends: &[usize]) -> Option<usize> {

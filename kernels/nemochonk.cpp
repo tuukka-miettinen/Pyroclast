@@ -314,7 +314,13 @@ template <int T> DEV void ffn2(const FfnArgs& a) {
     }
     const i32 slot = a.route[t].slots[k];
     if (slot < 0) return;
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+    // Keep the 16-column fetch even for one token. A 32-column fetch
+    // spills scalar registers with the Mainframe compiler.
+    constexpr int tile = T >= 6 ? 256 : 512;
+#else
     constexpr int tile = T >= 6 ? 256 : T >= 2 ? 512 : 1024;
+#endif
     columns<tile>(a.arena + (u64)slot * SLOT_BYTES + W_NIB + W_SCL, a.ex + e * I, g % 6, a.ey + e * L);
 }
 #define FFN(T)                                                  \
@@ -503,23 +509,30 @@ KERNEL WG(128) void p_expert2(ExpertArgs a) {
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
 }
 
-// The same for up to 128 tokens: twice as many share each read and unpacking of the weights. The numbers come out the same.
+// Eight waves per group for long prompts. On gfx1100 use the extra waves
+// for output rows instead of tokens. This halves the accumulators per lane.
+// The host limits each group to WIDE_TW * 64 tokens in expert_shape.
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+constexpr int WIDE_TW = 1, WIDE_NW = 8, WIDE_Q = 2, WIDE_KS = 32;
+#else
+constexpr int WIDE_TW = 2, WIDE_NW = 4, WIDE_Q = 4, WIDE_KS = 64;
+#endif
 KERNEL WG(256) void p_expert1_wide(ExpertArgs a) {
-    LDS Tile<128, 256, 32> m;
+    LDS Tile<WIDE_TW * 64, 256, 32> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
-    Acc<4, 4> c;
-    gemm<MX4, 2, 4, 4, 4, 32>(m, g.expert, g.expert + W_NIB, L, r0, I, g.cnt, [&](int t) { return a.lat + (i64)(a.tasks[g.off + t] / KX) * L; }, c);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
+    Acc<4, WIDE_Q> c;
+    gemm<MX4, WIDE_TW, WIDE_NW, 4, WIDE_Q, 32>(m, g.expert, g.expert + W_NIB, L, r0, I, g.cnt, [&](int t) { return a.lat + (i64)(a.tasks[g.off + t] / KX) * L; }, c);
+    gemm_out<WIDE_TW>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
 }
 KERNEL WG(256) void p_expert2_wide(ExpertArgs a) {
-    LDS Tile<128, 256, 64> m;
+    LDS Tile<WIDE_TW * 64, 256, WIDE_KS> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
     const u8* w = g.expert + W_NIB + W_SCL;
-    Acc<4, 4> c;
-    gemm<MX4C, 2, 4, 4, 4, 64>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
+    Acc<4, WIDE_Q> c;
+    gemm<MX4C, WIDE_TW, WIDE_NW, 4, WIDE_Q, WIDE_KS>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
+    gemm_out<WIDE_TW>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
 }
 
 // on_gpu[task] = 1 where `part` holds a GPU result; the CPU's experts are already summed per token in `cpu`.

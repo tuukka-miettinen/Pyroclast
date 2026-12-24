@@ -19,6 +19,11 @@ prefixes, per-request limits, the KV memory budget and optional DFlash2.
 The [Mainframe benchmarks](docs/bench-results/mainframe-optimization-20261223/README.md)
 compare slot counts, latency under load and MTP against DFlash2.
 
+For coding agents, see the [Hermes setup and tests](LINUX.md#reusing-tool-encodings-for-hermes)
+and [Mainframe coding results](docs/bench-results/mainframe-coder-20261224/README.md).
+The replay measures new code, file edits, repeated tool definitions and
+concurrent requests. It also checks which file and arguments the model returns.
+
 The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/README.md)
 measures how the number of active clients affects total throughput and the
 speed of each stream on the December 23 Mainframe build.

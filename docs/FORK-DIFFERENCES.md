@@ -10,9 +10,9 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 | Prompt processing | Independent prompts can share a prefill batch. A long prompt can yield between layers while other slots decode. An interrupted read can resume from GPU scratch or spill to RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
 | Agent priority | Requests accept integer `priority` from −100 to 100. Higher values enter first. A foreground job can displace an eligible background job when the RAM parking budget allows. | [Scheduling rules](../LINUX.md#scheduling) |
 | Context memory | Slots draw from a shared pool of 4,096-token pages. The scheduler reserves room as each answer grows. `--kv-budget` can cap the pool. Identical full pages can be shared until a branch writes to them. | [Pages](../src/kv_pages.rs), [admission](../src/kv_budget.rs) and [checkpoints](../src/checkpoints.rs) |
-| Prefix reuse | Slots can reuse another slot’s matching prefix. `--tail-checkpoint on` saves intermediate recurrent states so a revised question can reuse most of a long document. | [Graph](../src/nemochonk/graph.rs) and [branch tests](../tools/branch_test.py) |
+| Prefix reuse | Slots can reuse another slot’s matching prefix. `--tail-checkpoint on` saves intermediate recurrent states so a revised question can reuse most of a long document. Short tool lists also get an aligned checkpoint when a state is available. | [Graph](../src/nemochonk/graph.rs) and [branch tests](../tools/branch_test.py) |
 | Speculative decoding | The target verifies proposals for several agents together. Unused rows go to draft tokens, with priority and rotating ties. The fork adds optional NemoChonk DFlash2 support and separate copy candidates per slot. | [Drafts](../src/nemochonk/dflash.rs) and [GPU verification](../kernels/nemo_dflash.h) |
-| Hermes and code | Agents can enable `pyroclast_cache_tools` to reuse the exact tokenizations of matching tool catalogs and tool results. The engine keeps separate source candidates for each concurrent request. | [Prompt layout](../src/prompt.rs), [tokenizer](../src/tok.rs) and [concurrent copies](../tools/source_batch_test.py) |
+| Hermes and code | The fork recognizes escaped multiline `content` and `output` tool results. It preserves source indentation when preparing guesses from compact numbered lines. `pyroclast_cache_tools` can reuse exact tokenizations of whole tool blocks. | [Source preparation](../src/source.rs), [prompt](../src/prompt.rs) and [tokenizer](../src/tok.rs) |
 | Monitoring | `/props` reports the number of slots. `/stats` exposes simultaneous decoders, shared KV bytes, reservations, yields, interruptions and preemptions. | [Counters and memory limits](../LINUX.md#memory-and-diagnostics) |
 
 ## What changes under the hood
@@ -20,10 +20,14 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 | Area | Changes maintained here |
 | --- | --- |
 | Expert placement | [Offline calibration](../LINUX.md#expert-placement-and-repeatability) counts expert use on a separate prompt set. The optional profile guides initial placement. Multiple slots share an adaptive expert cache. A long prompt has limited influence on that cache. |
+| Short tool turns | An idle slot can process a small prompt suffix through the target model's decode passes. The draft head receives the hidden states for intermediate passes. With another agent decoding, the shorter limit still applies. |
+| Text processing | The [tokenizer](../src/tok.rs) reuses the exact token IDs of repeated pieces within a call. The [copy index](../src/engine.rs) can rewind a changed tail and follow a verified run through repeated code blocks. |
+| CPU expert work | The [AVX2](../src/nemochonk/avx2.rs) and [AVX-512](../src/nemochonk/avx512.rs) paths record the ends of weight scale blocks while finding nonzero inputs to NemoChonk's second expert matrix. |
+| RX 7900 XTX | On gfx1100 the long-prompt expert kernels use eight waves to compute output rows for up to 64 tokens per group. Single-token decode loads 16 columns at a time. Other architectures retain their previous launch shapes. |
 | Prefill and decode | The fork adds configurable CPU cost, staging depth, event flushing and prefetching for missing experts. The [AVX2 implementation](../src/nemochonk/avx2.rs) shares work across tokens routed to the same expert. [Radeon kernels](../kernels/nemochonk.cpp) handle packed requests, per-lane state and batched sampling. |
 | Linux runtime | [Linux setup](../LINUX.md) covers the toolchain pin, local ROCm and compiler overrides, CPU affinity, explicit SIMD selection, memory mapping and optional huge pages. The fork adjusts HIP event handling, checks split GGUF selection and supports buffered weight reads with cache eviction. |
 | Images and deployment | The fork includes native GdkPixbuf image decoding, optional upstream Pillow decoding, launch scripts and [systemd examples](../packaging). Proxy settings include an explicit allowed hostname and Tailscale host discovery. [Hotspot pacing](../src/thermal.rs) is optional. |
-| Validation | The fork adds packed-versus-solo comparisons, concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py) and [Mainframe measurements](bench-results/mainframe-upstream-055-20261223/README.md). |
+| Validation | The fork adds packed-versus-solo comparisons, concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py), [coding replays](../tools/bench_coder.py), [uncached prefill tests](../tools/bench_prefill.py), a [context limit test](../tools/context_test.py) and [Mainframe measurements](bench-results/mainframe-coder-20261224/README.md). |
 
 ## What comes from upstream
 
@@ -64,17 +68,17 @@ Compared with [AlienTekOrigin at `2d70b11`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 253 benchmark and report files |
+| `docs/bench-results` | new | 257 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
 | `kernels` | changed | `gemm.h`, `nemochonk.cpp`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
 | `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
-| `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `hip.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `rows.rs`, `run.rs`, `server.rs`, `tok.rs`, `win.rs` |
+| `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `hip.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `tok.rs`, `win.rs` |
 | `src/cpu` | new | `tests.rs` |
 | `src/nemochonk` | new | `dflash.rs` |
-| `src/nemochonk` | changed | `avx2.rs`, `experts.rs`, `graph.rs`, `model.rs` |
+| `src/nemochonk` | changed | `avx2.rs`, `avx512.rs`, `experts.rs`, `graph.rs`, `model.rs` |
 | `src/nemochonk/experts` | new | `tests.rs` |
 | `src/qwen4` | changed | `graph.rs`, `maths.rs` |
-| `tools` | new | `batch_interrupt_test.py`, `bench_agents.py`, `bench_linux_power.py`, `bench_load.py`, `bench_summary.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `interrupt_test.py`, `pages_test.py`, `pressure_test.py`, `reader_test.py`, `run-linux.sh`, `source_batch_test.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
+| `tools` | new | `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `hermes_test.py`, `interrupt_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `run-linux.sh`, `source_batch_test.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
 | `tools` | changed | `bench.py`, `server_test.py` |
 <!-- /fork-inventory -->

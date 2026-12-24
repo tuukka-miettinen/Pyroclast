@@ -67,6 +67,23 @@ and Origin, independent of the port. Tailscale Serve does not require
 While the model loads, `/health` returns HTTP 503 with the engine, version
 and model name. Wait for HTTP 200 and `"status":"ok"` before sending work.
 
+The service reports the version compiled into its running executable.
+Merging a branch or changing the context limit leaves that version alone.
+For the example systemd layout, run these checks from the service checkout
+to compare the running binary with the release file on disk.
+
+```bash
+curl -fsS http://127.0.0.1:8083/health
+pid=$(systemctl --user show pyroclast.service -p MainPID --value)
+readlink "/proc/$pid/exe"
+sha256sum "/proc/$pid/exe" target/release/pyroclast
+git rev-parse --short HEAD
+```
+
+The hashes should match after deployment. The
+[coding report](docs/bench-results/mainframe-coder-20261224/metrics.json)
+also records the hashes of the builds tested on Mainframe.
+
 The upstream `./pyroclast.sh` launcher manages its own instance. For a
 systemd installation, keep using `systemctl --user` and the existing unit.
 Only one process can load the model on this machine.
@@ -119,6 +136,13 @@ slots for requests as they arrive. Six background clients leave two slots
 for foreground chats without changing the configured limit.
 The [0.5.5 merge results](docs/bench-results/mainframe-upstream-055-20261223/README.md)
 cover the standard benchmark, mixed requests and correctness checks.
+The [coding comparison](docs/bench-results/mainframe-coder-20261224/README.md)
+includes a balanced one-to-eight worker sweep for code and mixed workloads.
+The [prefill sweep](docs/bench-results/mainframe-coder-20261224/README.md#concurrent-prefill-without-reuse)
+uses independent prompts with zero prefix reuse. All slots share the
+machine's prefill capacity. Adding the per-request rates can count the
+same time more than once. For a batch, divide the sum of new input tokens
+by the wall time until all requests receive their first output token.
 
 For a quick check, run this from a second shell with the server idle.
 Both requests use the same OpenAI-compatible endpoint.
@@ -133,6 +157,23 @@ curl -fsS "$url" -H 'Content-Type: application/json' \
 wait "$worker"
 curl -fsS http://127.0.0.1:8083/stats
 ```
+
+### Verify concurrent Pi sessions
+
+On the machine running Pi, use the configured `pyroclast` provider. Its
+`baseUrl` must end in `/v1` and expose `/health`, `/props`, `/status` and
+`/stats` on the same host. Start with an idle NemoChonk service.
+
+```bash
+python3 tools/pi_concurrency_test.py --provider pyroclast
+```
+
+Add `--model <id>` if the provider has multiple NemoChonk entries. The
+test starts two independent Pi processes in temporary directories, with
+tools, project context, extensions and session saving disabled. Both
+streams must overlap, the server must report two simultaneous decoders
+and `decode_batches` must increase. It reports the formatting of the
+two lists separately. This test uses the Pi 1.10.0 command-line flags.
 
 ### Scheduling
 
@@ -218,6 +259,49 @@ For example, a value of 2 gives the CPU a cost of 1.1 for a 256-token
 batch, 1.5 for 768 tokens and 4 for 2048 tokens. The fixed cost remains
 the upper limit. Without the scaling option the fixed cost applies.
 
+### Occasional 1M context jobs
+
+The normal Mainframe limit is 524,288 tokens. For a larger job, reload
+the same model with `--ctx 1048576`. The chat API requires at least
+64 tokens of space after the formatted input. Reserve more for a long
+answer, tool definitions and later turns. Check the context window in
+the client too. A client set to 524,288 can compact its history before
+the larger server sees it.
+
+On a systemd user installation, first check that `/stats` and `/status`
+show no other work. Run the following in a terminal on the server from
+the service checkout, with `agents.eprof` from the calibration below.
+Adjust the profile path to match the service. This uses the usual ports
+and temporarily takes the regular service offline. If the existing
+proxy uses Tailscale Serve, keep its `--tailscale on` flag as well.
+
+```bash
+(
+  set -e
+  test -s agents.eprof
+  systemctl --user stop pyroclast.service
+  trap 'systemctl --user start pyroclast.service' EXIT
+  if pgrep -x pyroclast >/dev/null; then
+    trap - EXIT
+    echo "Another engine is running. Check it before restarting the service."
+    exit 1
+  fi
+  PYROCLAST_HOTSPOT_C=81 PYROCLAST_HUGEPAGES=1 tools/run-linux.sh serve \
+    --port 8083,8082 --bind 127.0.0.1 --ctx 1048576 --parallel 8 \
+    --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 \
+    --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 \
+    --prefill-ahead on --tail-checkpoint on --swaps 32 --memory 320 \
+    --belt 3 --expert-profile agents.eprof
+)
+```
+
+Wait for `/health` to report `max_ctx` of 1,048,576. Run the large job
+by itself. After it finishes, stop the foreground process with Ctrl+C.
+The shell restarts the regular unit. Verify the normal limit on
+`/health` again. The [context probe](tools/context_test.py) and
+[measured limits](docs/bench-results/mainframe-coder-20261224/README.md#context-limits)
+describe what was tested on Mainframe.
+
 ### Expert placement and repeatability
 
 An optional profile ranks experts for initial placement. Build one offline
@@ -265,7 +349,7 @@ All concurrent clients can use 8083.
 
 ```bash
 python3 tools/server_test.py
-for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity vision_batch source_batch
+for suite in concurrency interrupt reader batch_interrupt pages branch tool_batch capacity vision_batch source_batch hermes
 do
     python3 "tools/${suite}_test.py" 8083 || exit 1
 done
@@ -277,6 +361,8 @@ for `tools/pressure_test.py`. Stop one engine before starting another.
 Run `python3 tools/bench.py` for the standard single-client protocol.
 [tools/bench_workers.py](tools/bench_workers.py) rotates a balanced set
 of tasks through one to eight clients on the same eight-slot instance.
+Select `--workload code` for fresh programming tasks in eight languages
+or `--workload mixed` for the default set of agent prompts.
 [tools/bench_agents.py](tools/bench_agents.py) measures synchronized
 batches, mixed reads and late arrivals. [tools/bench_load.py](tools/bench_load.py)
 keeps workers busy while a foreground chat joins. Set `--settings` to the
@@ -294,7 +380,9 @@ fresh start. Change the marker between runs on the same process.
   groups their SMT siblings. Higher-capacity cores come first when the kernel
   reports CPU capacity. The default pool uses up to 16 physical cores.
   `--threads N` overrides that count.
-- NemoChonk and Qwen4 use the upstream CPU kernels in each model directory.
+- NemoChonk and Qwen4 have separate CPU kernels in each model directory.
+  The fork groups CPU work for NemoChonk agents and tracks the scale
+  block boundaries while finding the nonzero columns of the second matrix.
   The Linux tests also compare NemoChonk outputs against a scalar reference
   and check the batched and single-token AVX2 paths against each other.
 - HIP is loaded with `dlopen` on Linux. The default build compiles all 13 Radeon targets. Set `PYROCLAST_CHIPS=gfx1100` to build for the RX 7900 XTX alone. Only gfx1100 has been tested on hardware in the Linux fork.
@@ -408,6 +496,48 @@ targets remain untested on hardware in the Linux merge.
 
 ## Reusing tool encodings for Hermes
 
+NemoChonk recognizes a numbered file in a JSON `content` field or
+multiline output in an `output` field. [Hermes read_file](https://github.com/NousResearch/hermes-agent/blob/7cc97ea7350a834371e3744e0aa15c27bcc770bc/tools/builtin/files/operations.py#L757-L784)
+uses a pipe directly before the source. When preparing a draft, the
+engine removes that prefix and keeps the indentation, including spaces
+inside [the JSON result](https://github.com/NousResearch/hermes-agent/blob/7cc97ea7350a834371e3744e0aa15c27bcc770bc/tools/builtin/files/tool.py#L836-L840).
+The prompt stays unchanged. The target model verifies every proposal.
+Repeated identifiers and log entries can reuse their exact token IDs
+within one encoding call. That temporary table ends with the call.
+
+With multiple slots and `--tail-checkpoint on`, a fresh text request
+can save a checkpoint inside a shared system and tool prefix of 256 to
+1,023 tokens. The engine saves the last full 16-token recurrent block
+before the first user message when the state is available. A later
+request can resume there only if every preceding token matches.
+Interruptions and mixed batches may skip this extra checkpoint.
+
+On an idle NemoChonk service with `--parallel 8 --tail-checkpoint on`,
+verify the checkpoint and concurrent file copies with
+`python3 tools/hermes_test.py 8083`. To measure a mix of fresh code,
+edits, planning, tool calls and concurrent agents, run the replay below.
+Supply a description of the machine, build and server flags in
+`BENCH_SETTINGS`. Use a new output filename for each run. For comparisons,
+start from a freshly loaded model and use the same marker on both builds.
+
+```bash
+python3 tools/bench_coder.py --rounds 3 --marker APRIL --strict \
+  --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
+  --out docs/bench-results/coder.json
+python3 tools/bench_prefill.py --rounds 3 --marker SPRUCE \
+  --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
+  --out docs/bench-results/prefill.json
+```
+
+The replay sends synthetic messages directly to the chat API. It never
+runs a returned command. It checks file contents and tool arguments,
+ignoring trailing newlines, and checks the length and format of open-ended
+answers. Those checks do not establish that generated code works.
+Run `python3 tools/bench_coder_test.py` for offline checks of the inputs
+and timing calculations. With `tools/bench_summary.py`, use `--coder`
+to include the replay alongside a matching `--agents` run. The summary
+counts a simultaneous batch once when totaling wall time.
+
 NemoChonk can reuse the tokenization of the tool catalog and unchanged
 string results on each tool round. To opt in for a Hermes custom provider,
 merge the following into the existing provider entry in `config.yaml`.
@@ -442,8 +572,9 @@ and [original single-checkpoint results](docs/bench-results/nemochonk-tail-20261
 ## NemoChonk prefetch and expert placement (December 22)
 
 On the Ryzen 7 5700X and RX 7900 XTX, add `--prefill-ahead on` to the
-tuned command below to prefetch experts from RAM during chunks of
-1,024 to 6,144 new tokens. It is off by default. Qwen4 uses its own
+tuned command below to prefetch experts from RAM. With multiple slots,
+chunks of 320 to 6,144 new tokens qualify. With one slot the range is
+1,024 to 6,144 new tokens. Prefetching is off by default. Qwen4 uses its own
 prefetch policy.
 
 The engine can also read a `nemochonk.eprof` file next to the model

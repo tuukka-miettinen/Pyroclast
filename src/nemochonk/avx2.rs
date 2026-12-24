@@ -131,12 +131,17 @@ pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     // Avoid zeroing 16 KiB for each piece of the same sparse vector.
     let mut tmp = std::mem::MaybeUninit::<[i32; I + 8]>::uninit();
     let list = tmp.as_mut_ptr().cast::<i32>();
+    // Record the end of each scale block while compacting. This avoids
+    // rediscovering the block of every nonzero column in the hot loop.
+    const { assert!(I <= u16::MAX as usize && I % 32 == 0) };
+    let mut ends = [0u16; I / 32];
     let mut n = 0;
     for i in (0..I).step_by(8) {
         let k = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NEQ_UQ>(_mm256_loadu_ps(inter.add(i)), _mm256_setzero_ps())) as usize;
         let at = _mm256_cvtepu8_epi32(_mm_loadl_epi64(PICK[k].as_ptr() as _));
         _mm256_storeu_si256(list.add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
         n += k.count_ones() as usize;
+        if i % 32 == 24 { ends[i / 32] = n as u16; }
     }
     let list = std::slice::from_raw_parts(list, n);
     const AHEAD: usize = 24; // columns
@@ -145,12 +150,12 @@ pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let sort = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));
     let mut acc = [[[_mm256_setzero_ps(); 2]; 8]; 4];
     let mut i = 0;
-    while i < n {
-        let b = list[i] as usize / 32;
+    for (b, &end) in ends.iter().enumerate() {
         let first = i;
-        while i < n && list[i] as usize / 32 == b {
-            if i + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[i + AHEAD] as usize * 64) as _); }
-            i += 1;
+        i = end as usize;
+        if first == i { continue; }
+        for k in first..i {
+            if k + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[k + AHEAD] as usize * 64) as _); }
         }
         let to = &mut acc[b & 3];
         // 32 of the 128 rows at a time: their sums stay in registers

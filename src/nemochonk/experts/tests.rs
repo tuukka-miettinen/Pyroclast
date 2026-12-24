@@ -51,6 +51,33 @@ fn avx2_expert_matches_scalar_reference() {
     close(&got, &matrix(&e[W_NIB + W_SCL..], L, I, &mid), 2e-4);
 }
 #[test]
+fn sparse_column_boundaries() {
+    let e = weights();
+    // AVX-512 reads a complete, aligned cache line of scales at a time.
+    let mut storage = vec![0u8; SLOT + 63];
+    let start = storage.as_ptr().align_offset(64);
+    let packed = &mut storage[start..start + SLOT];
+    packed.copy_from_slice(&packed_weights(&e));
+    for mode in 0..4 {
+        let x: Vec<_> = (0..I).map(|i| match mode {
+            0 => -0.0,
+            1 if [0, 7, 8, 31, 32, 63, 64, I - 1].contains(&i) => 0.5,
+            2 if (i / 32) % 3 == 0 => 1.0,
+            3 => 0.25,
+            _ => 0.0,
+        }).collect();
+        let mut got = vec![f32::NAN; L];
+        unsafe { for q in 0..PIECES { avx2::layer2(packed.as_ptr(), x.as_ptr(), q, got.as_mut_ptr()); } }
+        // Binary fractions in this fixture are exact even after summation.
+        assert_eq!(got, matrix(&e[W_NIB + W_SCL..], L, I, &x));
+        if wide() {
+            let mut other = vec![f32::NAN; L];
+            unsafe { for q in 0..PIECES { avx512::layer2(packed.as_ptr(), x.as_ptr(), q, other.as_mut_ptr()); } }
+            assert_eq!(other, got);
+        }
+    }
+}
+#[test]
 fn avx2_batched_expert_matches_single_token_paths() {
     let e = weights();
     let packed = packed_weights(&e);
