@@ -675,7 +675,7 @@ impl Engine {
     // ------------------------------------------------------------ reading
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize) {
         let want = (ids.len() - 1).min(self.ctx - WIDEST);
-        let same = self.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count().min(want);
+        let same = crate::source::common(&self.tokens, ids).min(want);
         if self.tokens.len() > same { self.back_to(same); }
         let reused = self.tokens.len();
         for (at, p) in self.pictures.clone() { if at < want && at + p.tokens() > reused && p.seen().is_none() && !self.cancel.load(Relaxed) { self.read_picture(&p); } }
@@ -732,7 +732,7 @@ impl Engine {
     /// the present one, sets that one aside first. Returns whether one was brought back.
     fn switch_to(&mut self, ids: &[u32]) -> bool {
         if self.opt.park == 0 || ids.is_empty() { return false; }
-        let common = |t: &[u32]| t.iter().zip(ids).take_while(|(a, b)| a == b).count();
+        let common = |t: &[u32]| crate::source::common(t, ids);
         let newest = |marks: &[Checkpoint], same: usize| marks.iter().map(|m| m.pos).filter(|&p| p <= same).max().unwrap_or(0);
         let same = common(&self.tokens).min(ids.len() - 1);
         let here = if same.saturating_sub(WINDOW) >= self.held.0 { same } else { newest(&self.marks, same) };
@@ -911,7 +911,7 @@ impl crate::run::Engine for Engine {
     fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; }
     fn set_usual(&mut self, usual: std::ops::Range<u32>) { self.usual = usual; }
     fn set_memory(&mut self, _tokens: f32) {}
-    fn sources(&mut self, all: Vec<Vec<u32>>) { self.look.sources(all) }
+    fn sources(&mut self, all: &[u32]) { self.look.sources(all) }
     fn tokens(&self) -> &[u32] { &self.tokens }
     fn opt(&mut self) -> &mut Options { &mut self.opt }
     fn times(&mut self) -> &mut [f64; 6] { &mut self.times }

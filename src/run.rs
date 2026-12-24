@@ -137,7 +137,7 @@ pub trait Slots {
                  recent_images: &[u8; MAX_SLOTS]) -> usize;
     fn begin(&mut self, ids: &[u32]) -> Reading;
     /// Install speculative copy candidates only in the requesting slot.
-    fn sources_for(&mut self, slot: usize, texts: Vec<Vec<u32>>);
+    fn sources_for(&mut self, slot: usize, texts: &[u32]);
     /// Advance a set of prompts, sharing prefix or expert work where possible.
     fn read(&mut self, prompts: &mut [Prefill], turns: &mut Turns);
     /// Advance one stream until its limit or another request arrives.
@@ -167,7 +167,7 @@ pub trait Engine: Send {
     fn set_usual(&mut self, usual: std::ops::Range<u32>);
     fn set_memory(&mut self, tokens: f32);
     /// Text the next answer may copy, besides the chat itself (source.rs): only for guesses.
-    fn sources(&mut self, all: Vec<Vec<u32>>);
+    fn sources(&mut self, all: &[u32]);
     fn tokens(&self) -> &[u32];
     fn opt(&mut self) -> &mut Options;
     /// Seconds of reading: waiting for routing, planning, CPU, -, the end, in all.

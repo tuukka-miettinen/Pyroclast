@@ -1,13 +1,15 @@
-"""Sample a local Pyroclast server during a long prompt and generation on Linux.
+"""Read AMD GPU sensors on Linux or measure a local Pyroclast workload.
 
-Run with the server idle. This tool only reads Linux settings. It prints JSON
-so runs on different power profiles can be compared without changing the engine.
+Use --observe for a snapshot without sending requests. Otherwise start
+with an idle server for the prompt and generation benchmark. Both modes
+print JSON and leave power settings unchanged.
 """
 import argparse
 import json
 import secrets
 import statistics
 import threading
+import time
 from pathlib import Path
 
 import bench
@@ -36,13 +38,43 @@ def gpu_path(card):
     return devices[0]
 
 
-def summarize(rows):
+def sample(gpu, hw):
+    row = {"gpu_busy_pct": number(gpu / "gpu_busy_percent"),
+           "mem_busy_pct": number(gpu / "mem_busy_percent"),
+           "gpu_W": number(hw / "power1_average", 1e6),
+           "core_MHz": number(hw / "freq1_input", 1e6),
+           "memory_MHz": number(hw / "freq2_input", 1e6),
+           "fan_rpm": number(hw / "fan1_input")}
+    for path in hw.glob("temp*_label"):
+        label = read(path)
+        if label:
+            row[label + "_C"] = number(hw / path.name.replace("_label", "_input"), 1000)
+    return row
+
+
+def summarize(rows, detailed=False):
     fields = {}
-    for key in rows[0] if rows else ():
-        vals = [row[key] for row in rows if row[key] is not None]
+    for key in dict.fromkeys(k for row in rows for k in row):
+        vals = [row[key] for row in rows if row.get(key) is not None]
         if vals:
             fields[key] = {"median": statistics.median(vals), "max": max(vals)}
+            if detailed:
+                # Nearest rank, including a one-sample window.
+                fields[key].update(n=len(vals), p95=sorted(vals)[(95 * len(vals) - 1) // 100])
     return {"samples": len(rows), **fields}
+
+
+def observe(gpu, hw, seconds):
+    start = time.monotonic()
+    rows = [sample(gpu, hw)]
+    while (elapsed := time.monotonic() - start) < seconds:
+        # Skip missed ticks if reading the sensors took longer than usual.
+        time.sleep((int(elapsed * 4) + 1) / 4 - elapsed)
+        rows.append(sample(gpu, hw))
+    result = {"card": gpu.parent.name, "latest": rows[-1]}
+    if seconds:
+        result.update(seconds=round(time.monotonic() - start, 3), window=summarize(rows, detailed=True))
+    return result
 
 
 def run(client, gpu, hw):
@@ -71,16 +103,7 @@ def run(client, gpu, hw):
             raise SystemExit("Concurrent request detected, discard this run")
         if not stats["active"]:
             continue
-        row = {"gpu_busy_pct": number(gpu / "gpu_busy_percent"),
-               "mem_busy_pct": number(gpu / "mem_busy_percent"),
-               "gpu_W": number(hw / "power1_average", 1e6),
-               "core_MHz": number(hw / "freq1_input", 1e6),
-               "memory_MHz": number(hw / "freq2_input", 1e6)}
-        for path in hw.glob("temp*_label"):
-            label = read(path)
-            if label:
-                row[label + "_C"] = number(hw / path.name.replace("_label", "_input"), 1000)
-        phases["decode" if stats["decoding"] else "prefill"].append(row)
+        phases["decode" if stats["decoding"] else "prefill"].append(sample(gpu, hw))
     thread.join()
     if not result.get("timings") or result.get("error"):
         raise SystemExit(result.get("error") or "No timings in server response")
@@ -90,14 +113,22 @@ def run(client, gpu, hw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--card", help="DRM card name, e.g. card1")
-    parser.add_argument("--rounds", type=int, default=3)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rounds", type=int, default=3)
+    mode.add_argument("--observe", type=int, nargs="?", const=0, metavar="SECONDS",
+                      help="Read sensors only, once or over the given number of seconds")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.observe is not None and args.observe < 0:
+        parser.error("--observe needs a nonnegative duration")
     gpu = gpu_path(args.card)
     hw = next((p for p in (gpu / "hwmon").glob("hwmon*") if read(p / "name") == "amdgpu"), None)
     if hw is None:
         parser.error("No amdgpu hardware monitor")
+    if args.observe is not None:
+        print(json.dumps(observe(gpu, hw, args.observe), indent=2))
+        return
     client = bench.Client("http://127.0.0.1:8083")
     health = client.get("/health")
     if health.get("status") != "ok":

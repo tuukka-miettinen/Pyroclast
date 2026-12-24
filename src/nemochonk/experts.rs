@@ -17,6 +17,12 @@ pub const SLOT: usize = 2 * (W_NIB + W_SCL);
 
 pub(super) static LUT: [f32; 16] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0];
 
+/// With eight AVX2 workers, assigning 32 rows at a time lets the last
+/// few workers share the tail of a cold expert. Every dot stays intact.
+pub fn layer1_parts(threads: usize) -> usize {
+    if threads == 8 && !wide() { I / 32 } else { 16 }
+}
+
 /// Rows r0..r1 of the first layer of one expert, activation included.
 pub unsafe fn layer1(e: *const u8, lat: *const f32, r0: usize, r1: usize, inter: *mut f32) {
     let s = e.add(W_NIB);
@@ -109,14 +115,16 @@ mod tests {
                 avx2::act(dst.as_mut_ptr().add(256), 512);
             }
         }
-        for n in 2..=8 {
-            let mut have = vec![vec![-1.0; I]; n];
-            let out: Vec<_> = have.iter_mut().map(|v| v.as_mut_ptr()).collect();
-            for at in [256, 512] {
-                unsafe { layer1_batch(w, &xs[..n], at, at+256, &out); }
-            }
-            for (a,b) in want.iter().zip(&have) {
-                assert!(a.iter().zip(b).all(|(x,y)| x.to_bits() == y.to_bits()), "group of {n}");
+        for rows in [32, 256] {
+            for n in 1..=8 {
+                let mut have = vec![vec![-1.0; I]; n];
+                let out: Vec<_> = have.iter_mut().map(|v| v.as_mut_ptr()).collect();
+                for at in (256..768).step_by(rows) {
+                    unsafe { layer1_batch(w, &xs[..n], at, at+rows, &out); }
+                }
+                for (a,b) in want.iter().zip(&have) {
+                    assert!(a.iter().zip(b).all(|(x,y)| x.to_bits() == y.to_bits()), "{rows} rows, group of {n}");
+                }
             }
         }
     }

@@ -141,7 +141,15 @@ DEV u32 before(u32& sum) {                                 // the sum over the l
 template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     LDS u32 hb[2048];
     LDS u32 sel[2];
+#ifdef NEMO_TOP_CACHE
+    // At most 4096 consecutive positions per lane at 1M context.
+    // A lane that fills up can still scan its original run below.
+    LDS u32 saved[NEMO_TOP_CACHE][256];
+    LDS u32 c[8][2];
+    u32 count = 0, base = 0;
+#else
     LDS u32 c[256][2];
+#endif
     const int l = tid();
     if (n <= N) { for (int i = l; i < n; i += 256) out[i] = i; return; }
     const int run = ((n + 255) / 256 + 15) & ~15, i0 = l * run, i1 = i0 + run < n ? i0 + run : n;   // this thread's values, a contiguous run
@@ -153,6 +161,28 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
         barrier();
         const int sh = lshift(level);
         const u32 mask = level == 0 ? 0u : ~0u << lshift(level - 1), dm = level == 2 ? 1023 : 2047;
+#ifdef NEMO_TOP_CACHE
+        if (level == 2) {
+            // Only the low ten bits remain. Bucket 1024 denotes any
+            // key above this entire bin, so the exact rank within it
+            // cannot matter. Preserve every candidate's original index.
+            base = pre;
+#pragma unroll 1
+            for (int i = i0; i < i1; i += 16) {
+                u32 k[16];
+#pragma unroll
+                for (int j = 0; j < 16; ++j) k[j] = okey(v[i + j < n ? i + j : n - 1]);
+#pragma unroll
+                for (int j = 0; j < 16; ++j) if (i + j < n && k[j] >= base) {
+                    const u32 digit = k[j] - base;
+                    if (digit < 1024) __atomic_fetch_add(&hb[digit], 1u, __ATOMIC_RELAXED);
+                    if (count < NEMO_TOP_CACHE)
+                        saved[count][l] = ((digit < 1024 ? digit : 1024u) << 12) | (u32)(i + j - i0);
+                    ++count;
+                }
+            }
+        } else
+#endif
 #pragma unroll 1
         for (int i = i0; i < i1; i += 16) {
             u32 k[16];
@@ -186,6 +216,17 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     }
     // pre = the Nth largest value, rem = how many equal to it are kept
     u32 gt = 0, eq = 0;
+#ifdef NEMO_TOP_CACHE
+    const bool cached = count <= NEMO_TOP_CACHE && run <= 4096;
+    const u32 cutoff = pre - base;
+    if (cached) {
+#pragma unroll 1
+        for (u32 j = 0; j < count; ++j) {
+            const u32 digit = saved[j][l] >> 12;
+            gt += digit > cutoff; eq += digit == cutoff;
+        }
+    } else
+#endif
 #pragma unroll 1
     for (int i = i0; i < i1; i += 16) {
         u32 k[16];
@@ -201,6 +242,17 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     u32 g = gp, e = ep;
 #pragma unroll
     for (int w = 0; w < 8; ++w) if (w < l >> 5) { g += c[w][0]; e += c[w][1]; }
+#ifdef NEMO_TOP_CACHE
+    if (cached) {
+#pragma unroll 1
+        for (u32 j = 0; j < count; ++j) {
+            const u32 value = saved[j][l], digit = value >> 12, idx = i0 + (value & 4095u);
+            if (digit > cutoff) { out[g + (e < rem ? e : rem)] = idx; ++g; }
+            else if (digit == cutoff) { if (e < rem) out[g + e] = idx; ++e; }
+        }
+        return;
+    }
+#endif
     if (gt | eq)
 #pragma unroll 1
         for (int i = i0; i < i1; i += 16) {

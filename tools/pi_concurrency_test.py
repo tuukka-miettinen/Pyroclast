@@ -1,4 +1,4 @@
-"""Verify that two Pi clients reach one Pyroclast queue and decode together.
+"""Verify that two to eight Pi clients reach one Pyroclast queue and decode together.
 
 Uses the selected Pi provider from models.json and requires a direct /v1 URL
 with /health, /props and /stats on the same host. Start with an idle server.
@@ -16,6 +16,9 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
+
+
+LABELS = ("AMBER", "COBALT", "IVORY", "JADE", "CORAL", "SLATE", "RUBY", "LIME")
 
 
 def settings(provider, model):
@@ -93,31 +96,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", default="pyroclast")
     parser.add_argument("--model")
+    parser.add_argument("--clients", type=int, default=2, choices=range(2, len(LABELS) + 1),
+                        help="Number of Pi processes to start together (default 2)")
     args = parser.parse_args()
+    n = args.clients
     pi = shutil.which("pi")
     if not pi:
         parser.error("Pi must be on PATH")
     url, model = settings(args.provider, args.model)
-    if read(url, "/health").get("arch") != "nemochonk" or read(url, "/props")["total_slots"] < 2:
-        parser.error("Expected NemoChonk with at least two slots")
+    if read(url, "/health").get("arch") != "nemochonk" or read(url, "/props")["total_slots"] < n:
+        parser.error(f"Expected NemoChonk with at least {n} slots")
     initial = read(url, "/stats")
     if any(initial[k] for k in ("active", "running", "decoding", "paused")) or read(url, "/status")["queued"]:
         parser.error("Server busy, retry when idle")
-    barrier = threading.Barrier(2)
+    barrier = threading.Barrier(n)
     origin = time.monotonic()
     peak = 0
-    with ThreadPoolExecutor(2) as pool:
-        jobs = [pool.submit(run, pi, args.provider, model, name, barrier, origin) for name in ("AMBER", "COBALT")]
+    with ThreadPoolExecutor(n) as pool:
+        jobs = [pool.submit(run, pi, args.provider, model, name, barrier, origin) for name in LABELS[:n]]
         while not all(job.done() for job in jobs):
             peak = max(peak, read(url, "/stats")["decoding"])
             time.sleep(.10)
         rows = [job.result() for job in jobs]
     batches = read(url, "/stats")["decode_batches"] - initial["decode_batches"]
-    overlap = min(r["last"] for r in rows) - max(r["first"] for r in rows)
+    all_started = max(r["first"] for r in rows)
+    overlap = min(r["last"] for r in rows) - all_started
     print(f"Peak decoding {peak}, joint decode batches {batches}, stream overlap {overlap:.2f} s")
-    print(f"Exact 120-line lists {sum(r['exact'] for r in rows)}/2")
-    if peak != 2 or batches <= 0 or overlap <= 0:
-        raise SystemExit("Could not verify two concurrent streams. Retry on an idle server.")
+    print(f"All {n} Pi clients received text by {all_started:.2f} s including startup")
+    print(f"Exact 120-line lists {sum(r['exact'] for r in rows)}/{n}")
+    if peak != n or batches <= 0 or overlap <= 0:
+        raise SystemExit(f"Could not verify {n} concurrent streams. Retry on an idle server.")
     print("PASS")
 
 

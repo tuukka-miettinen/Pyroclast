@@ -3,18 +3,20 @@
 use crate::gguf::{Gguf, Value};
 use crate::unicode::RUNS;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Exact encodings of complete tool blocks, scoped to this tokenizer. Only the
-/// most recent opted-in prompt is kept. Never cache a partial BPE segment.
+/// most recent completed opt-in prompt is retained between requests.
+/// Concurrent readers can share its blocks. Never cache a partial BPE segment.
 #[derive(Default)]
 pub(crate) struct ToolBlocks {
-    entries: HashMap<Box<str>, Box<[u32]>>,
+    entries: HashMap<Arc<str>, Arc<[u32]>>,
     bytes: usize,
 }
 
 impl ToolBlocks {
     const LIMIT: usize = 4 << 20;
-    pub(crate) fn append(&mut self, previous: &mut Self, text: &str, ids: &mut Vec<u32>, encode: impl FnOnce() -> Vec<u32>) {
+    pub(crate) fn append(&mut self, previous: &Self, text: &str, ids: &mut Vec<u32>, encode: impl FnOnce() -> Vec<u32>) {
         if !(512..=Self::LIMIT).contains(&text.len()) {
             ids.extend(encode());
             return;
@@ -23,9 +25,9 @@ impl ToolBlocks {
             ids.extend_from_slice(tokens);
             return;
         }
-        let (key, tokens) = match previous.entries.remove_entry(text) {
-            Some((key, tokens)) => (Some(key), tokens),
-            None => (None, encode().into_boxed_slice()),
+        let (key, tokens): (_, Arc<[u32]>) = match previous.entries.get_key_value(text) {
+            Some((key, tokens)) => (Some(key.clone()), tokens.clone()),
+            None => (None, encode().into()),
         };
         ids.extend_from_slice(&tokens);
         let size = text.len() + tokens.len() * 4;
@@ -40,17 +42,29 @@ impl ToolBlocks {
 fn exact_tool_blocks() {
     let (mut old, mut new, mut ids) = (ToolBlocks::default(), ToolBlocks::default(), vec![1]);
     let text = "é".repeat(256);
-    old.append(&mut ToolBlocks::default(), &text, &mut vec![], || vec![2, 3]);
-    new.append(&mut old, &text, &mut ids, || panic!("previous message missed"));
-    new.append(&mut old, &text, &mut ids, || panic!("duplicate missed"));
-    new.append(&mut old, &(text.clone() + " "), &mut ids, || vec![2, 3, 4]);
-    new.append(&mut old, "short", &mut ids, || vec![5]);
+    old.append(&ToolBlocks::default(), &text, &mut vec![], || vec![2, 3]);
+    new.append(&old, &text, &mut ids, || panic!("previous message missed"));
+    new.append(&old, &text, &mut ids, || panic!("duplicate missed"));
+    new.append(&old, &(text.clone() + " "), &mut ids, || vec![2, 3, 4]);
+    new.append(&old, "short", &mut ids, || vec![5]);
     assert_eq!(ids, [1, 2, 3, 2, 3, 2, 3, 4, 5]);
     assert_eq!(new.entries.len(), 2);
-    new.append(&mut old, &"x".repeat(ToolBlocks::LIMIT), &mut ids, || vec![6]);
+    new.append(&old, &"x".repeat(ToolBlocks::LIMIT), &mut ids, || vec![6]);
     assert_eq!(ids.last(), Some(&6));
     assert_eq!(new.entries.len(), 2);
-    assert!(old.entries.is_empty());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let mut other = ToolBlocks::default();
+                let mut ids = vec![];
+                other.append(&old, &text, &mut ids, || panic!("concurrent reader missed"));
+                assert_eq!(ids, [2, 3]);
+                let entry = |blocks: &ToolBlocks| blocks.entries[text.as_str()].clone();
+                assert!(Arc::ptr_eq(&entry(&new), &entry(&other)));
+                assert_eq!(other.bytes, text.len() + 8);
+            });
+        }
+    });
 }
 
 pub const BOS: u32 = 1;
@@ -104,7 +118,24 @@ pub mod muse {
     pub const IMG: u32 = 200092;
 }
 
-pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128], pub(crate) tools: std::sync::Mutex<ToolBlocks> }
+pub struct Tokenizer { pub family: Family, pub c: Control, bytes: Vec<Vec<u8>>, rank: HashMap<Vec<u8>, u32>, short: Vec<u32>, base: u32, usual: std::ops::Range<u32>, ascii: [u8; 128], pub(crate) tools: std::sync::Mutex<Arc<ToolBlocks>> }
+
+const NO_RANK: u32 = u32::MAX;
+const SMALL: usize = 16;
+
+// The first round of BPE only needs the ranks of single bytes and pairs.
+// Index the vocabulary once. No part of a user's text lives in this table.
+fn byte_ranks(rank: &HashMap<Vec<u8>, u32>) -> Vec<u32> {
+    let mut table = vec![NO_RANK; 256 + 65536];
+    for (bytes, &value) in rank {
+        match bytes[..] {
+            [a] => table[a as usize] = value,
+            [a, b] => table[256 + a as usize * 256 + b as usize] = value,
+            _ => {}
+        }
+    }
+    table
+}
 
 fn class(c: char) -> u8 { RUNS[RUNS.partition_point(|r| r.0 <= c as u32) - 1].1 }
 
@@ -146,7 +177,8 @@ impl Tokenizer {
         }
         let mut ascii = [0; 128];
         for (i, a) in ascii.iter_mut().enumerate() { *a = class(i as u8 as char); }
-        Ok(Tokenizer { family, c, bytes, rank, base, usual, ascii, tools: Default::default() })
+        let short = byte_ranks(&rank);
+        Ok(Tokenizer { family, c, bytes, rank, short, base, usual, ascii, tools: Default::default() })
     }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
     pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }
@@ -157,20 +189,35 @@ impl Tokenizer {
     pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START, Family::Muse => muse::BEGIN } }
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
+    // ASCII code can be indexed directly. Only allocate a per-character
+    // table for texts where character and byte offsets may differ.
     pub fn encode(&self, text: &str) -> Vec<u32> {
-        let mut cs = Vec::with_capacity(text.len());
-        cs.extend(text.chars().map(|c| (c, self.cls(c))));
-        let ascii = cs.len() == text.len();
+        if text.is_ascii() {
+            let bytes = text.as_bytes();
+            self.encode_chars::<true>(text, bytes.len(), |i| {
+                let b = bytes[i];
+                (b as char, self.ascii[b as usize])
+            })
+        } else {
+            let cs: Vec<_> = text.chars().map(|c| (c, self.cls(c))).collect();
+            self.encode_chars::<false>(text, cs.len(), |i| cs[i])
+        }
+    }
+
+    fn encode_chars<const ASCII: bool>(&self, text: &str, len: usize, at_char: impl Fn(usize) -> (char, u8) + Copy) -> Vec<u32> {
         let mut out = Vec::with_capacity(text.len() / 3);
         // Code and test logs repeat identifiers many times. Memoize complete
         // pre-tokenized pieces within this call only. Output indices survive
         // reallocations, and a collision always falls back to the full BPE.
-        let slots = if text.len() < 512 { 0 } else { (text.len() / 8).next_power_of_two().clamp(256, 4096) };
+        let slots = if text.len() < 512 { 0 } else { (text.len() / 8).next_power_of_two().clamp(256, 16384) };
         let mut memo = vec![(&[][..], 0usize, 0usize); slots];
-        let (mut i, mut at) = (0, 0);
-        while i < cs.len() {
-            let j = match self.family { Family::Qwen => split_qwen(&cs, i), f => split(&cs, i, f == Family::Muse) };
-            let end = if ascii { j } else { at + cs[i..j].iter().map(|(c, _)| c.len_utf8()).sum::<usize>() };
+        let (mut i, mut at, mut number_end) = (0, 0, 0);
+        while i < len {
+            let j = match self.family {
+                Family::Qwen => split_qwen(at_char, len, i),
+                f => split(at_char, len, i, f == Family::Muse, ASCII, &mut number_end),
+            };
+            let end = if ASCII { j } else { at + (i..j).map(|k| at_char(k).0.len_utf8()).sum::<usize>() };
             let piece = &text.as_bytes()[at..end];
             if slots == 0 || piece.len() > 64 {
                 self.bpe(piece, &mut out);
@@ -192,6 +239,57 @@ impl Tokenizer {
     }
 
     fn bpe(&self, p: &[u8], out: &mut Vec<u32>) {
+        let n = p.len();
+        if n == 0 || n > SMALL { return self.bpe_heap(p, out); }
+        let rank = |piece: &[u8]| match *piece {
+            [a] => self.short[a as usize],
+            [a, b] => self.short[256 + a as usize * 256 + b as usize],
+            _ => self.rank.get(piece).copied().unwrap_or(NO_RANK),
+        };
+        let direct = rank(p);
+        if direct != NO_RANK { out.push(direct + self.base); return; }
+
+        // For short identifiers the whole merge queue fits on the stack.
+        // A part is indexed by its first byte. Only the two neighbouring
+        // pairs change after a merge. Break ties at the lowest byte index,
+        // as the heap does for longer pieces.
+        let (mut next, mut prev) = ([0u8; SMALL], [0u8; SMALL]);
+        let (mut pair, mut part) = ([NO_RANK; SMALL], [NO_RANK; SMALL]);
+        for i in 0..n-1 {
+            next[i] = (i + 1) as u8;
+            prev[i+1] = i as u8;
+            pair[i] = rank(&p[i..i+2]);
+        }
+        next[n-1] = n as u8;
+        loop {
+            let (mut best, mut i) = (NO_RANK, 0);
+            for (j, &r) in pair[..n-1].iter().enumerate() {
+                if r < best { best = r; i = j; }
+            }
+            if best == NO_RANK { break; }
+            let m = next[i] as usize;
+            let end = next[m] as usize;
+            part[i] = best;
+            next[i] = end as u8;
+            pair[m] = NO_RANK;
+            pair[i] = if end < n {
+                prev[end] = i as u8;
+                rank(&p[i..next[end] as usize])
+            } else { NO_RANK };
+            if i > 0 {
+                let left = prev[i] as usize;
+                pair[left] = rank(&p[left..end]);
+            }
+        }
+        let mut i = 0;
+        while i < n {
+            let r = if part[i] == NO_RANK { self.short[p[i] as usize] } else { part[i] };
+            out.push(if r == NO_RANK { 0 } else { r + self.base });
+            i = next[i] as usize;
+        }
+    }
+
+    fn bpe_heap(&self, p: &[u8], out: &mut Vec<u32>) {
         if let Some(&r) = self.rank.get(p) { out.push(r + self.base); return; }
         const NONE: u32 = u32::MAX;
         // parts as a linked list over byte positions, best pair from a heap: n log n even for very long runs
@@ -227,28 +325,60 @@ impl Tokenizer {
     }
 }
 
-#[test]
-fn repeated_pieces_match_uncached_bpe() {
+#[cfg(test)]
+pub(crate) fn tiny_tokenizer() -> Tokenizer {
     let mut rank: HashMap<Vec<u8>, u32> = (0..256).map(|i| (vec![i as u8], i)).collect();
-    for pair in ["Aa", "BB", "ab", "cd", "abcd", "é", "  ", "\r\n", "⏱"] {
+    for pair in ["Aa", "BB", "ab", "cd", "abcd", "é", "  ", "\r\n", "⏱", "aa", "aaa", "bc", "bcd", "ba", "abc", "aaab"] {
         rank.insert(pair.as_bytes().to_vec(), rank.len() as u32);
     }
-    let mut tk = Tokenizer { family: Family::Tekken, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS },
-        ascii: std::array::from_fn(|i| class(i as u8 as char)), bytes: vec![], rank, usual: 100..400, base: 100, tools: Default::default() };
+    let mut bytes = vec![vec![]; 100+rank.len()];
+    for (piece, &r) in &rank { bytes[100+r as usize] = piece.clone(); }
+    Tokenizer { family: Family::Tekken, c: Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS },
+        ascii: std::array::from_fn(|i| class(i as u8 as char)), usual: 100..bytes.len() as u32,
+        bytes, short: byte_ranks(&rank), rank, base: 100, tools: Default::default() }
+}
+
+#[test]
+fn short_merges_match_the_heap() {
+    let mut tk = tiny_tokenizer();
+    tk.rank.remove(&[255u8][..]);
+    tk.short = byte_ranks(&tk.rank);
+    let mut seed = 1031u32;
+    for len in 0..=SMALL+1 {
+        for alphabet in [b"aaaa".as_slice(), b"aaaabbcd", b"AaBBabcd\r\n \0\xff"] {
+            for _ in 0..120 {
+                let bytes: Vec<_> = (0..len).map(|_| {
+                    seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                    alphabet[seed as usize % alphabet.len()]
+                }).collect();
+                let (mut reference, mut got) = (vec![42], vec![42]);
+                tk.bpe_heap(&bytes, &mut reference);
+                tk.bpe(&bytes, &mut got);
+                assert_eq!(got, reference, "input {bytes:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_pieces_match_uncached_bpe() {
+    let mut tk = tiny_tokenizer();
     // Aa and BB hash to the same entry. Include multi-byte characters,
     // long pieces and enough unmerged bytes to grow the output repeatedly.
     let sample = "Aa BB Aa BB abcd.abcd() ⏱ café  粗体  \tSää\r\n\"test_01\":true\n";
     for family in [Family::Tekken, Family::Qwen, Family::Muse] {
         tk.family = family;
-        for text in [String::new(), "a".repeat(511), "b".repeat(512), "abcdefgh\n".repeat(512), sample.repeat(480)] {
+        for text in [String::new(), "a".repeat(511), "b".repeat(512), "abcdefgh\n".repeat(512), sample.repeat(480),
+                     "1234567 abcABCd A's ISO_00900\r\n\t   \x0b//BB".repeat(90), (0..=127u8).map(char::from).collect()] {
             let chars: Vec<_> = text.char_indices().collect();
             let cs: Vec<_> = chars.iter().map(|&(_, c)| (c, tk.cls(c))).collect();
             let mut reference = vec![];
             let mut i = 0;
             while i < cs.len() {
-                let j = if family == Family::Qwen { split_qwen(&cs, i) } else { split(&cs, i, family == Family::Muse) };
+                let j = if family == Family::Qwen { split_qwen(|j| cs[j], cs.len(), i) }
+                        else { split(|j| cs[j], cs.len(), i, family == Family::Muse, false, &mut 0) };
                 let end = chars.get(j).map_or(text.len(), |c| c.0);
-                tk.bpe(&text.as_bytes()[chars[i].0..end], &mut reference);
+                tk.bpe_heap(&text.as_bytes()[chars[i].0..end], &mut reference);
                 i = j;
             }
             assert_eq!(tk.encode(&text), reference);
@@ -256,62 +386,90 @@ fn repeated_pieces_match_uncached_bpe() {
     }
 }
 
+#[test]
+fn decimal_runs_keep_their_grouping() {
+    // All characters here are in Unicode number class 5. Only Tekken
+    // starts with a short group when the run length is not divisible by 3.
+    for digit in ['7', '٧'] {
+        for muse in [false, true] {
+            for n in [1, 2, 3, 4, 5, 6, 32_768] {
+                let (mut i, mut end) = (0, 0);
+                while i < n {
+                    let j = split(|_| (digit, class(digit)), n, i, muse, digit.is_ascii(), &mut end);
+                    let width = if muse { 3.min(n-i) } else { (n-i-1)%3+1 };
+                    assert_eq!((j, end), (i+width, n));
+                    i = j;
+                }
+            }
+        }
+    }
+}
+
 /// End of the piece starting at `i`: the Tekken v15 pattern, alternative by alternative; `muse`: with GPT-4o's differences, which are
 /// that 's 't 're 've 'm 'll 'd belong to the word before them and that long numbers are cut from the left.
-fn split(s: &[(char, u8)], i: usize, muse: bool) -> usize {
-    let n = s.len();
-    let upper = |k: usize| matches!(s[k].1, 1 | 3 | 4); // Lu Lt Lm Lo M
-    let lower = |k: usize| matches!(s[k].1, 2 | 3 | 4); // Ll Lm Lo M
-    let letter = |k: usize| matches!(s[k].1, 1 | 2 | 3);
-    let nl = |k: usize| matches!(s[k].0, '\r' | '\n');
-    let ws = |k: usize| s[k].0.is_whitespace();
+fn split(s: impl Fn(usize) -> (char, u8) + Copy, n: usize, i: usize, muse: bool, ascii: bool, number_end: &mut usize) -> usize {
+    let upper = |k: usize| matches!(s(k).1, 1 | 3 | 4); // Lu Lt Lm Lo M
+    let lower = |k: usize| matches!(s(k).1, 2 | 3 | 4); // Ll Lm Lo M
+    let letter = |k: usize| matches!(s(k).1, 1 | 2 | 3);
+    let nl = |k: usize| matches!(s(k).0, '\r' | '\n');
+    let ws = |k: usize| s(k).0.is_whitespace();
     let run = |mut k: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
-    let prefix = !nl(i) && !letter(i) && s[i].1 != 5;
-    let word = |k: usize| if muse { k + short(s, k) } else { k };
-    for start in [if prefix { i + 1 } else { i }, i] {
-        let u = run(start, &upper);
-        let l = run(u, &lower);
-        if l > u || (u > start && lower(u - 1)) { return word(l); }
-        // [upper]*[lower]+ can also give back: "ªB" stops after the last char that is in both classes
-        if let Some(k) = (start..u).rev().find(|&k| lower(k)) { return word(k + 1); }
-    }
-    for start in [if prefix { i + 1 } else { i }, i] {
-        let u = run(start, &upper);
-        if u > start { return word(run(u, &lower)); }
-    }
-    if s[i].1 == 5 {
-        let all = run(i, &|k| s[k].1 == 5) - i;
+    if s(i).1 == 5 {
+        // Tekken groups digits from the right. Find the end of each run
+        // once, including when a tool sends a very long decimal string.
+        if i >= *number_end { *number_end = run(i, &|k| s(k).1 == 5); }
+        let all = *number_end - i;
         if muse { return i + all.min(3); }
         let r = all % 3;
         return i + if r == 0 { 3 } else { r };
     }
-    let start = if s[i].0 == ' ' { i + 1 } else { i };
-    let j = run(start, &|k| !ws(k) && !letter(k) && s[k].1 != 5);
-    if j > start { return run(j, &|k| nl(k) || s[k].0 == '/'); }
+    let prefix = !nl(i) && !letter(i);
+    let word = |k: usize| if muse { k + short(s, n, k) } else { k };
+    if ascii {
+        // On ASCII the upper and lower classes never overlap. A single
+        // pass handles both word alternatives without backtracking.
+        let start = i + prefix as usize;
+        let end = run(run(start, &upper), &lower);
+        if end > start { return word(end); }
+    } else {
+        for start in [if prefix { i + 1 } else { i }, i] {
+            let u = run(start, &upper);
+            let l = run(u, &lower);
+            if l > u || (u > start && lower(u - 1)) { return word(l); }
+            // [upper]*[lower]+ can also give back: "ªB" stops after the last char that is in both classes
+            if let Some(k) = (start..u).rev().find(|&k| lower(k)) { return word(k + 1); }
+        }
+        for start in [if prefix { i + 1 } else { i }, i] {
+            let u = run(start, &upper);
+            if u > start { return word(run(u, &lower)); }
+        }
+    }
+    let start = if s(i).0 == ' ' { i + 1 } else { i };
+    let j = run(start, &|k| !ws(k) && !letter(k) && s(k).1 != 5);
+    if j > start { return run(j, &|k| nl(k) || s(k).0 == '/'); }
     let e = run(i, &ws);
     if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }
     if e == n || e - i < 2 { e.max(i + 1) } else { e - 1 }
 }
 /// Length of 's|'t|'re|'ve|'m|'ll|'d (any case) at `i`, 0 if there is none. (?i) also matches the long s (U+017F) for s.
-fn short(s: &[(char, u8)], i: usize) -> usize {
-    let low = |k: usize| s.get(k).map_or('\0', |x| match x.0 { '\u{17F}' => 's', c => c.to_ascii_lowercase() });
+fn short(s: impl Fn(usize) -> (char, u8) + Copy, n: usize, i: usize) -> usize {
+    let low = |k: usize| if k >= n { '\0' } else { match s(k).0 { '\u{17F}' => 's', c => c.to_ascii_lowercase() } };
     match (low(i), low(i + 1), low(i + 2)) { ('\'', 's' | 't' | 'm' | 'd', _) => 2, ('\'', 'r' | 'v', 'e') | ('\'', 'l', 'l') => 3, _ => 0 }
 }
 /// End of the piece starting at `i`, the Qwen3.5 pattern:
 /// 's|'t|'re|'ve|'m|'ll|'d (any case) | [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N} | ?[^\s\p{L}\p{M}\p{N}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+
-fn split_qwen(s: &[(char, u8)], i: usize) -> usize {
-    let n = s.len();
-    let letter = |k: usize| matches!(s[k].1, 1..=4); // L and M
-    let nl = |k: usize| matches!(s[k].0, '\r' | '\n');
-    let ws = |k: usize| s[k].0.is_whitespace();
+fn split_qwen(s: impl Fn(usize) -> (char, u8) + Copy, n: usize, i: usize) -> usize {
+    let letter = |k: usize| matches!(s(k).1, 1..=4); // L and M
+    let nl = |k: usize| matches!(s(k).0, '\r' | '\n');
+    let ws = |k: usize| s(k).0.is_whitespace();
     let run = |mut k: usize, f: &dyn Fn(usize) -> bool| { while k < n && f(k) { k += 1; } k };
-    if short(s, i) > 0 { return i + short(s, i); }
+    if s(i).0 == '\'' { let suffix = short(s, n, i); if suffix > 0 { return i + suffix; } }
     // a mark is no letter: it may stand before the letters, which then may be more marks
-    if !nl(i) && !matches!(s[i].1, 1..=3 | 5) { let e = run(i + 1, &letter); if e > i + 1 { return e; } }
+    if !nl(i) && !matches!(s(i).1, 1..=3 | 5) { let e = run(i + 1, &letter); if e > i + 1 { return e; } }
     if letter(i) { return run(i, &letter); }
-    if s[i].1 == 5 { return i + 1; }
-    let start = if s[i].0 == ' ' { i + 1 } else { i };
-    let j = run(start, &|k| !ws(k) && !letter(k) && s[k].1 != 5);
+    if s(i).1 == 5 { return i + 1; }
+    let start = if s(i).0 == ' ' { i + 1 } else { i };
+    let j = run(start, &|k| !ws(k) && !letter(k) && s(k).1 != 5);
     if j > start { return run(j, &nl); }
     let e = run(i, &ws);
     if let Some(k) = (i..e).rev().find(|&k| nl(k)) { return k + 1; }

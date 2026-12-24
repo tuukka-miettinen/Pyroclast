@@ -67,25 +67,92 @@ fn prepared(tk: &Tokenizer, part: &[u32]) -> Vec<Vec<u32>> {
     out
 }
 
-/// The parts of the last prompt with their texts: a chat that goes on only adds to them.
+/// Number of identical leading token IDs. Equality on whole slices uses
+/// the platform's vectorized comparison. Resolve only the first differing
+/// block one token at a time.
+pub(crate) fn common(a: &[u32], b: &[u32]) -> usize {
+    let n = a.len().min(b.len());
+    let mut at = 0;
+    const BLOCK: usize = 16;
+    while n - at >= BLOCK && a[at..at+BLOCK] == b[at..at+BLOCK] { at += BLOCK; }
+    at + a[at..n].iter().zip(&b[at..n]).take_while(|(x, y)| x == y).count()
+}
+
+/// Cached input and speculative copy candidates for a single slot.
 #[derive(Default)]
-pub struct Sources { parts: Vec<(Vec<u32>, Vec<Vec<u32>>)> }
+pub struct Sources {
+    ids: Vec<u32>,
+    // Ends of complete input spans (including the delimiter) and the
+    // corresponding end of the prepared output. Empty spans need no entry.
+    ends: Vec<(usize, usize)>,
+    ready: Vec<u32>,
+}
 impl Sources {
-    /// What the model may copy out of the prompt `ids`, in tokens, in the order of the prompt.
-    pub fn of(&mut self, tk: &Tokenizer, ids: &[u32]) -> Vec<Vec<u32>> {
-        let mut n = 0;
-        for part in ids.split(|&t| tk.is_special(t)).filter(|p| p.len() >= 16) {
-            if self.parts.get(n).is_none_or(|p| p.0 != part) { self.parts.truncate(n); self.parts.push((part.to_vec(), prepared(tk, part))); }
-            n += 1;
+    /// Return the files in prompt order. Only rebuild the changed suffix.
+    /// No guess may cross a file boundary, marked by a non-token (u32::MAX).
+    pub fn of(&mut self, tk: &Tokenizer, ids: &[u32]) -> &[u32] {
+        let same = common(&self.ids, ids);
+        if same == self.ids.len() && same == ids.len() { return &self.ready; }
+        let keep = self.ends.partition_point(|&(i, _)| i <= same);
+        self.ends.truncate(keep);
+        let (mut at, out) = self.ends.last().copied().unwrap_or_default();
+        self.ready.truncate(out);
+        for part in ids[at..].split(|&t| tk.is_special(t)) {
+            at += part.len() + 1;
+            if part.len() < 16 { continue; }
+            for file in prepared(tk, part) {
+                self.ready.extend(file);
+                self.ready.push(u32::MAX);
+            }
+            if at <= ids.len() { self.ends.push((at, self.ready.len())); }
         }
-        self.parts.truncate(n);
-        self.parts.iter().flat_map(|p| p.1.iter().cloned()).collect()
+        self.ids.truncate(same);
+        self.ids.extend_from_slice(&ids[same..]);
+        &self.ready
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn common_handles_shorter_branches_and_partial_blocks() {
+        let a = (0..259).collect::<Vec<_>>();
+        let mut b = a.clone();
+        for n in 0..=a.len() {
+            assert_eq!(common(&a, &b[..n]), n);
+            assert_eq!(common(&b[..n], &a), n);
+            if n == a.len() { break; }
+            b[n] += 1;
+            assert_eq!(common(&a, &b), n);
+            b[n] -= 1;
+        }
+    }
+
+    #[test] fn incremental_files_match_a_fresh_scan() {
+        let mut tk = crate::tok::tiny_tokenizer();
+        for family in [Family::Tekken, Family::Qwen, Family::Muse] {
+            tk.family = family;
+            let file = tk.encode("1: first line\n2: second line\n3: third line\n");
+            let json = tk.encode(r#"{"content":"7|def f(a):\n8|    return a\n9|end"}"#);
+            let mut ids = [file.as_slice(), &[1, 2], &json, &[3], &file].concat();
+            let mut cache = Sources::default();
+            let mut check = |ids: &[u32]| {
+                let expected: Vec<u32> = ids.split(|&t| tk.is_special(t)).filter(|p| p.len() >= 16)
+                    .flat_map(|p| prepared(&tk, p)).flat_map(|v| v.into_iter().chain([u32::MAX])).collect();
+                assert_eq!(cache.of(&tk, ids), expected);
+                assert_eq!(cache.of(&tk, ids), expected);
+            };
+            for i in 0..=ids.len() { check(&ids[..i]); }
+            // Replace a separator, change a previous file, then shorten the chat.
+            ids[file.len()+1] = 100;
+            ids[file.len()] = 100;
+            check(&ids);
+            ids[7] += 1;
+            check(&ids);
+            for i in (0..=ids.len()).rev() { check(&ids[..i]); }
+        }
+    }
+
     #[test] fn hermes_files_preserve_source_whitespace() {
         let body = r#"{"content":"17|def cost(amount):\n18|    unit = \"€\"\n19|\n20|    return amount, unit","total_lines":20}"#;
         let file = "def cost(amount):\n    unit = \"€\"\n\n    return amount, unit\n";

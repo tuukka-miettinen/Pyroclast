@@ -11,15 +11,42 @@ const XO: usize = L;
 const XG: (u32, u32) = (16, 3);
 const XT: (usize, u32) = (64, 128); // tokens of one expert per GPU group, and its threads
 const WIDE_FROM: usize = 4096; // tokens of a chunk; with 2,000 it was no faster
-fn wide_expert_tokens() -> usize {
-    // Match WIDE_TW * 64 in nemochonk.cpp, including emulated chips.
+fn native_gfx1100() -> bool {
     let gpu = hip::gpu();
-    if gpu.chip == "gfx1100" && !gpu.rdna4() && !gpu.rdna2() { 64 } else { 128 }
+    gpu.chip == "gfx1100" && !gpu.rdna4() && !gpu.rdna2()
+}
+fn wide_expert_tokens() -> usize {
+    // Match the native expert tile and the portable WIDE_TW * 64.
+    if native_gfx1100() { 64 } else { 128 }
+}
+// a_val_row splits independent heads across two waves on the XTX.
+// In decode we can use that grid for the keys as well. Split keys
+// only for dot products. The value sums keep their original grouping.
+fn value_grid((x, y): (u32, u32)) -> (u32, u32) {
+    (if native_gfx1100() { 2 * x } else { x }, y)
+}
+fn decode_keys(mut a: AttnA) -> AttnA {
+    if native_gfx1100() { a.chunk /= 2; }
+    a
+}
+fn single_group_limit() -> usize {
+    if native_gfx1100() { 65536 } else { 32768 }
+}
+// Consecutive rows share a read of the index keys. Match IDX(T) in
+// nemochonk.cpp. Packed and host-spill kernels have their own tile sizes.
+fn index_grid(n: usize, rows: usize) -> (u32, u32) {
+    let tile = if !native_gfx1100() { 128 } else if rows == 1 { 4 } else { 16 };
+    (groups(n, tile), 1)
 }
 const MAIL: usize = 4096; // bytes per mail
 const LOGITS: usize = VOCAB; // floats per row of logits
 const IMG: u32 = crate::tok::IMG;
 const AHEAD_TOKENS: usize = usize::MAX; // off by default; --prefill-ahead enables it for medium chunks
+// At 2, 4 and 8 readers, staging overtakes packed decode around
+// 24, 32 and 48 total rows respectively on the Mainframe card.
+fn packed_tail_limit(readers: usize) -> usize {
+    if native_gfx1100() { (2 + readers / 2) * VT } else { 0 }
+}
 const MAX_PARTS: usize = 12; // of the staging ring while a prompt is read
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const SEEN: usize = 2048; // pairs the draft head attends to
@@ -58,6 +85,14 @@ const STATE: usize = 32 * (CONV + SSM);
 #[repr(C)] #[derive(Clone, Copy)] struct GdpBeside { g: GdpA, f: FfnA }
 #[repr(C)] #[derive(Clone, Copy)] struct PrepBeside { a: AttnA, f: FfnA }
 #[repr(C)] #[derive(Clone, Copy)] struct Gemm { w: Ptr, s: Ptr, x: Ptr, y: Ptr, t: i32, k: i32, n: i32, rows: i32 }
+
+// Keep the kernel arguments, grid orientation and thread count identical in the engine and probe.
+pub(crate) fn project(stream: &Stream, kernel: Kernel, m: &Mat, x: Ptr, y: Ptr, t: usize) {
+    let (grid, rows) = hip::tiles(t, m.n);
+    let threads = if native_gfx1100() { 256 } else { 128 };
+    assert!(m.k > 0 && m.k % 64 == 0);
+    stream.launch(kernel, grid, threads, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
+}
 #[repr(C)] #[derive(Clone, Copy)] struct Gate { gate: Ptr, x: Ptr, y: Ptr, t: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct PRoute { logits: Ptr, bias: Ptr, ids: Ptr, wts: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct ExpertA { groups: Ptr, tasks: Ptr, lat: Ptr, inter: Ptr, part: Ptr }
@@ -337,7 +372,7 @@ pub fn tiles_test() -> Result<(), String> {
             if last < TOPN as i32 { continue; }
             let a = AttnA { pos: last, kv: pack.kv[i], x: x + (i*512*4) as Ptr,
                 iw: diw + (i*16) as Ptr, score: score + (i*stride*4) as Ptr, t: 1, ..pack.a };
-            s.launch(reference, (groups(last as usize + 1, 128), 1), 32, &a);
+            s.launch(reference, index_grid(last as usize + 1, 1), 32, &a);
         }
         let want = fetch(score, stride*VT);
         s.zero(score, stride*VT*4);
@@ -360,14 +395,36 @@ pub fn tiles_test() -> Result<(), String> {
                 }
             }
         }
+        // All widths must match the independent packed kernel even
+        // when only the last row reaches a new KV page.
+        for rows in 1..=VT {
+            let a = AttnA { kv: pack.kv[0], pos: (stride-rows) as i32, t: rows as i32, ..pack.a };
+            let same = AttnPack { a, kv: [a.kv; VT], pos: std::array::from_fn(|i| a.pos + i as i32) };
+            let len = stride * rows;
+            s.zero(score, len*4);
+            s.launch(ks.d_pack_score, (groups(stride,32), rows as u32), 32, &same);
+            let want = fetch(score, len);
+            s.zero(score, len*4);
+            s.launch(k(&format!("d_idx_score_t{rows}")), index_grid(stride, rows), 32, &a);
+            if fetch(score, len).iter().zip(want).any(|(x,y)| x.to_bits() != y.to_bits()) {
+                bad.push("shared index keys");
+            }
+        }
         for p in [x, table, list].into_iter().chain(scratch) { hip::free(p); }
     }
     for p in [kv, diq, diw, dq, dq16, dl, score, dots] { hip::free(p); }
     // the best 2048, with many equal values
     let old = ["t_hist", "t_pick", "t_count", "t_emit"].map(k);
     let new = k("t_row");
-    for (n, t) in [(2049usize, 128usize), (4096, 128), (32768, 128), (32768, 1), (131072, 64), (131072, 1), (262144, 32)] {
-        let v: Vec<f32> = (0..n * t).map(|i| { let r = rnd(); if i / n % 2 == 1 { (r * 40.0).round() * 0.25 } else { r * r * r * 7.0 } }).collect();
+    for (n, t) in [(2049usize, 128usize), (4096, 128), (32768, 128), (32768, 1), (131072, 64), (131072, 1), (262144, 32), (524287, 4), (1048576, 8)] {
+        let mut v: Vec<f32> = (0..n * t).map(|i| { let r = rnd(); if i / n % 2 == 1 { (r * 40.0).round() * 0.25 } else { r * r * r * 7.0 } }).collect();
+        if n == 1048576 {
+            // All ties, then just one lane with too many hits, then a
+            // winner at the largest possible local offset of the last lane.
+            v[..n].fill(1.0);
+            v[n..n+65].fill(100.0);
+            v[n*t-1] = 100.0;
+        }
         let dv = up(v.as_ptr() as _, v.len() * 4);
         let (hist, meta, cnt, out) = (up(vec![0u8; t * 8192].as_ptr(), t * 8192), hip::malloc(t * 16), hip::malloc(t * 1024), hip::malloc(t * TOPN * 4));
         let a = Top { v: dv, hist, meta, cnt, out, stride: n as i32, n0: (n + 1 - t) as i32, inc: 1, level: 0 };
@@ -419,9 +476,44 @@ pub fn tiles_test() -> Result<(), String> {
         };
         let narrow = run(XT.0, XT.1, "p_expert1", "p_expert2");
         let wide = run(wide_expert_tokens(), 256, "p_expert1_wide", "p_expert2_wide");
+        if native_gfx1100() && run(29, 256, "p_expert1_wide", "p_expert2_wide") != narrow {
+            bad.push("partial expert groups");
+        }
         if narrow != wide || narrow.1.chunks_exact(L).any(|row| row.iter().all(|&x| x == 0))
             || narrow.1.iter().any(|&x| !f32::from_bits(x).is_finite()) { bad.push("routed experts"); }
         for p in [expert, lat, tasks, inter, part] { hip::free(p); }
+    }
+    // Q8 projections, including short strips, partial output tiles and both grid orders.
+    if native_gfx1100() {
+        for (t, cols, n) in [(17usize, 768usize, 512usize), (129, 3072, 4740), (257, 4096, 132)] {
+            let w: Vec<u8> = (0..n * cols).map(|_| ((rnd() + 1.0) * 128.0) as u8).collect();
+            let sc: Vec<_> = (0..n * cols / 32).map(|_| f32_to_f16(rnd() * 0.002)).collect();
+            let x: Vec<_> = (0..t * cols).map(|_| f32_to_f16(rnd())).collect();
+            let m = Mat { w: up(w.as_ptr(), w.len()), s: up(sc.as_ptr() as _, sc.len() * 2), k: cols, n };
+            let xd = up(x.as_ptr() as _, x.len() * 2);
+            let len = t * n;
+            let run = |name, rows: bool, threads| {
+                let mut out = vec![0x7e99u16; len + 128 * (n + 1)];
+                let bytes = out.len() * 2;
+                let y = up(out.as_ptr() as _, bytes);
+                let (nt, nr) = (t.div_ceil(128) as u32, n.div_ceil(128) as u32);
+                let grid = if rows { (nr, nt) } else { (nt, nr) };
+                s.launch(k(name), grid, threads, &Gemm { w: m.w, s: m.s, x: xd, y, t: t as i32, k: cols as i32, n: n as i32, rows: rows as i32 });
+                s.copy_d2h(out.as_mut_ptr() as _, y, bytes);
+                s.sync();
+                hip::free(y);
+                out
+            };
+            for (name, old) in [("p_gemm", "p_gemm_ref"), ("p_gemm_act", "p_gemm_act_ref")] {
+                let reference = run(old, false, 128);
+                if reference[..len].iter().any(|&v| !f16_to_f32(v).is_finite())
+                    || reference[len..].iter().any(|&v| v != 0x7e99)
+                    || run(name, false, 256) != reference || run(name, true, 256) != reference {
+                    bad.push(name);
+                }
+            }
+            for p in [m.w, m.s, xd] { hip::free(p); }
+        }
     }
     if !bad.is_empty() { return Err(format!("tiles-test: FAIL ({})", bad.join(", "))); }
     println!("tiles-test: PASS");
@@ -595,7 +687,7 @@ pub fn spill_test() -> Result<(), String> {
         let bs = AttnAS { x: dx, kv: norm_end, q: 0, iw: dw, nw: 0, nb: 0, y: 0, score: sc1, list: 0, dots: 0, part: 0, layer: 2, pos: p as i32, t: batch as i32, chunk: 32, stride: stride as i32, eps: 1e-6, win_base, spill, win_mask: mask, first: first as u32, stage: 0 };
         s.zero(sc0, batch * stride * 4);
         s.zero(sc1, batch * stride * 4);
-        s.launch(k(&format!("d_idx_score_t{batch}")), (groups(n, 128), 1), 32, &bn);
+        s.launch(k(&format!("d_idx_score_t{batch}")), index_grid(n, batch), 32, &bn);
         s.launch(k(&format!("d_idx_score_s_t{batch}")), (groups(n, 128), 1), 32, &bs);
         s.sync();
         check(&format!("d_idx_score_t{batch}"), sc0, sc1, batch * stride * 4)?;
@@ -625,7 +717,7 @@ pub fn spill_test() -> Result<(), String> {
     let g = (groups(TOPN, chunk), at as u32);
     s.zero(dots_n, at * AH * TOPN * 4);
     s.zero(dots_s, at * AH * TOPN * 4);
-    s.launch(k("a_dot"), g, 32, &a_n);
+    s.launch(k("a_dot"), value_grid(g), 32, &decode_keys(a_n));
     s.launch(k("a_dot_s"), g, 32, &a_s);
     s.sync();
     check("a_dot", dots_n, dots_s, at * AH * TOPN * 4)?;
@@ -633,7 +725,7 @@ pub fn spill_test() -> Result<(), String> {
     let a_sw = AttnAS { dots: dw_a, ..a_s };
     s.zero(part_n, at * chunks * AH * AD * 4);
     s.zero(part_s, at * chunks * AH * AD * 4);
-    s.launch(k("a_val"), g, 32, &a_nw);
+    s.launch(k("a_val"), value_grid(g), 32, &a_nw);
     s.launch(k("a_val_s"), g, 32, &a_sw);
     s.sync();
     check("a_val", part_n, part_s, at * chunks * AH * AD * 4)?;
@@ -723,19 +815,80 @@ fn recurrent_steps(t: usize, spare: usize, shared: usize, pos: usize) -> (Vec<us
     (ends, 2)
 }
 
-/// A small tool list is common to many independent agent jobs. Put a
-/// checkpoint just inside it without splitting the expert or attention work.
-/// Longer system prompts already get an exact checkpoint at their boundary.
+// Leave space for the last two recurrent boundaries and the tool split.
+const JOIN_LIMIT: usize = (RING - 3) * SUB;
+
+impl Engine {
+    fn join_tool_read(&self, ids: &[u32], base: usize) -> bool {
+        self.opt.tail_checkpoint && !self.m.store.on_ssd && self.pictures.is_empty()
+            && self.opt.checkpoints >= self.opt.parallel + 4
+            && join_tool_boundary(ids, base)
+    }
+}
+
+fn join_tool_boundary(ids: &[u32], base: usize) -> bool {
+    // Keep short continuations on the existing full-precision decode path.
+    base >= 1024 && ids.len() <= JOIN_LIMIT && ids.len().saturating_sub(base) > direct_rows(VT, base, false)
+        && ids.get(base) == Some(&crate::tok::INST)
+        && !ids[..base].contains(&crate::tok::INST)
+        && ids[..base].contains(&crate::tok::TOOLS_END)
+}
+
+/// Save the common tools without a second expert or attention pass. Long
+/// prefixes used to end a whole chunk. Keep their exact recurrent boundary.
 fn tool_checkpoint(ids: &[u32], ends: &mut Vec<usize>) -> Option<usize> {
-    let base = ids.iter().take(1024).position(|&id| id == crate::tok::INST)?;
+    let base = ids.iter().take(JOIN_LIMIT).position(|&id| id == crate::tok::INST)?;
     if base < 256 || !ids[..base].contains(&crate::tok::TOOLS_END) { return None; }
-    // The GDP scan carries its state between 16-token blocks. Split on
-    // a whole block, leaving at most 15 shared tokens to read next time.
-    let keep = base / 16 * 16;
-    // Keep room for the original tail passes and their saved states.
-    if ends.len() >= RING || keep >= ends[0] { return None; }
-    ends.insert(0, keep);
+    let keep = if base < 1024 {
+        // The small prefix was already inside one chunk. Preserve its
+        // 16-token GDP blocks and leave at most 15 tokens to reread.
+        base / 16 * 16
+    } else {
+        if !join_tool_boundary(ids, base) { return None; }
+        base
+    };
+    if let Err(i) = ends.binary_search(&keep) {
+        if ends.len() >= RING { return None; }
+        ends.insert(i, keep);
+    }
     Some(keep)
+}
+
+// Two agents can branch from the same file history at the last user
+// instruction. The prompt-end state is already past that instruction.
+// Keep the last complete GDP block before it. Alignment is relative to
+// the previous step, which can itself be an unaligned tool boundary.
+fn turn_checkpoint(ids: &[u32], pos: usize, ends: &mut Vec<usize>) -> Option<usize> {
+    let user = ids.iter().rposition(|&id| id == crate::tok::INST)?;
+    if user < 64 || pos + user < KV_POS || ids.len() - user > 1024
+        || !ids[..user].contains(&crate::tok::RESULTS_END) { return None; }
+    let i = ends.partition_point(|&end| end <= user);
+    let start = if i == 0 { 0 } else { ends[i-1] };
+    let keep = start + (user-start) / 16 * 16;
+    if keep != start {
+        if ends.len() >= RING { return None; }
+        ends.insert(i, keep);
+    }
+    Some(keep)
+}
+
+#[test]
+fn last_instruction_after_tool_results() {
+    use crate::tok::{INST, RESULTS_END};
+    let mut ids = vec![1111; 1972];
+    ids[1840] = INST;
+    let mut ends = vec![991, 1972];
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), None);
+    ids[1755] = RESULTS_END;
+    assert_eq!(turn_checkpoint(&ids, 0, &mut ends), None);
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), Some(1839));
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), Some(1839));
+    assert_eq!(ends, [991, 1839, 1972]);
+    let mut full: Vec<_> = (1..RING).map(|i| i*192).chain([1972]).collect();
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut full), None);
+    assert_eq!(full.len(), RING);
+    ids.resize(3000, 1111);
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut vec![2048, 3000]), None);
 }
 
 #[test]
@@ -747,10 +900,11 @@ fn tool_prefix_boundaries() {
     ids[618] = crate::tok::TOOLS_END;
     assert_eq!(tool_checkpoint(&ids, &mut ends), Some(608));
     assert_eq!(ends, [608, 1536]);
-    assert_eq!(tool_checkpoint(&ids, &mut ends), None);
+    assert_eq!(tool_checkpoint(&ids, &mut ends), Some(608));
+    assert_eq!(ends, [608, 1536]);
     ids[619] = 1111;
     ids[1024] = crate::tok::INST;
-    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), None);
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), Some(1024));
     ids[255] = crate::tok::INST;
     ids[254] = crate::tok::TOOLS_END;
     assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), None);
@@ -760,6 +914,37 @@ fn tool_prefix_boundaries() {
     assert_eq!(tool_checkpoint(&ids, &mut full), None);
     assert_eq!(full.len(), RING);
     assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), Some(256));
+}
+
+#[test]
+fn joined_tool_pass_keeps_the_exact_boundary_and_tail() {
+    let mut ids = vec![1111; JOIN_LIMIT + 1];
+    ids[1022] = crate::tok::TOOLS_END;
+    for base in [1024, 1157, SUB, SUB + 7, 3 * SUB + 257, JOIN_LIMIT - 49] {
+        ids[base] = crate::tok::INST;
+        assert!(!join_tool_boundary(&ids, base));
+        assert!(!join_tool_boundary(&ids[..base+48], base));
+        for t in (base + 49..=JOIN_LIMIT).step_by(113).chain([JOIN_LIMIT]) {
+            assert!(join_tool_boundary(&ids[..t], base));
+            for shared in [0, base + 1, t - 256] {
+                let (mut ends, save) = recurrent_steps(t, 3, shared, 0);
+                let prior = ends.clone();
+                let tail = ends[ends.len() - 1 - save];
+                assert_eq!(tool_checkpoint(&ids[..t], &mut ends), Some(base));
+                assert!(ends.len() <= RING);
+                assert!(ends[0] <= SUB && ends.windows(2).all(|p| p[0] < p[1] && p[1]-p[0] <= SUB));
+                assert!(ends.contains(&base) && prior.iter().all(|n| ends.contains(n)));
+                assert_eq!(ends.iter().filter(|&&p| p >= tail && p != base && p < t).count(),
+                           save - usize::from(prior.contains(&base) && base >= tail));
+            }
+        }
+        ids[base] = 1111;
+    }
+    ids[1024] = crate::tok::INST;
+    ids[2048] = crate::tok::INST;
+    assert!(!join_tool_boundary(&ids[..3000], 2048));
+    ids[1022] = 1111;
+    assert!(!join_tool_boundary(&ids[..3000], 1024));
 }
 
 #[test]
@@ -814,7 +999,10 @@ impl Engine {
     fn expert_args(&self, _layer: usize, b: &Batch) -> ExpertA { let sc = &self.sc; ExpertA { groups: sc.groups + (b.g0 * 16) as Ptr, tasks: sc.tasks + (b.t0 * 4) as Ptr, lat: sc.lat, inter: sc.inter, part: sc.part } }
     /// How the experts of a prompt chunk of `t` tokens run: tokens per group, threads per group, the two kernels.
     fn expert_shape(&self, t: usize) -> (usize, u32, Kernel, Kernel) {
-        if t < WIDE_FROM { return (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2); }
+        self.expert_pair(t >= WIDE_FROM || native_gfx1100())
+    }
+    fn expert_pair(&self, wide: bool) -> (usize, u32, Kernel, Kernel) {
+        if !wide { return (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2); }
         (wide_expert_tokens(), 256, self.k.p_expert1_wide, self.k.p_expert2_wide)
     }
     fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) {
@@ -822,8 +1010,7 @@ impl Engine {
         self.main.launch(k[t - 1], (groups(m.n, per), 1), th, &Gemv { w: m.w, s: m.s, x, y, rows: m.n as i32 });
     }
     fn gemm(&self, m: &Mat, x: Ptr, y: Ptr, t: usize, act: bool) {
-        let (g, rows) = hip::tiles(t, m.n);
-        self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, g, 128, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
+        project(&self.main, if act { self.k.p_gemm_act } else { self.k.p_gemm }, m, x, y, t);
     }
     /// Update the streams (if u1), then up to two normalized reads.
     fn wide(&self, k: Kernel, t: usize, up: Option<(Ptr, Ptr, &WriteOp)>, o1: Option<(Ptr, &ReadOp)>, o2: Option<(Ptr, &ReadOp)>) {
@@ -855,7 +1042,7 @@ impl Engine {
 
     /// The best positions of the `t` tokens of a pass. Up to so many positions, one group per token is quicker than eight launches.
     fn best(&self, v: Ptr, out: Ptr, stride: usize, n0: usize, t: usize) {
-        if n0 + t > 32768 { return self.top(v, out, stride, n0, 1, t); }
+        if n0 + t > single_group_limit() { return self.top(v, out, stride, n0, 1, t); }
         self.main.launch(self.k.t_row, (t as u32, 1), 256, &Top { v, hist: 0, meta: 0, cnt: 0, out, stride: stride as i32, n0: n0 as i32, inc: 1, level: 0 });
     }
     /// Where a pass leaves what the draft head wants to see of the model.
@@ -872,7 +1059,8 @@ impl Engine {
     }
     fn packed_attention(&self, pack: &AttnPack, grid: (u32,u32)) {
         let (s,k) = (self.main,self.k);
-        s.launch(k.d_pack_dot, grid, 32, pack);
+        let grid = value_grid(grid);
+        s.launch(k.d_pack_dot, grid, 32, &AttnPack { a: decode_keys(pack.a), ..*pack });
         s.launch(k.d_pack_soft, (16, grid.1), 256, pack);
         s.launch(k.d_pack_val, grid, 32, pack);
         s.launch(k.d_pack_sum, (16, grid.1), 256, pack);
@@ -948,10 +1136,10 @@ impl Engine {
                             let args = AttnA { x: sc.iq, ..t };
                             if let Some(sk) = self.sk {
                                 s.launch(sk.d_idx_score_s[i], (groups(end, 128), 1), 32, &self.spill_args(args));
-                            } else if end <= 65536 && pos >= TOPN {
+                            } else if end <= 65536 && pos >= TOPN && (n > 1 || !native_gfx1100()) {
                                 s.launch(k.d_pack_score, (groups(end, 32), tn), 32, &self.attn_pack(args));
                             } else {
-                                s.launch(kt.d_idx_score[i], (groups(end, 128), 1), 32, &args);
+                                s.launch(kt.d_idx_score[i], index_grid(end, n), 32, &args);
                             }
                             self.best(sc.score, sc.list, end, pos + 1, n);
                             t.list = sc.list;
@@ -963,7 +1151,8 @@ impl Engine {
                             s.launch(sk.a_val_s, grid, 32, &ts);
                             s.launch(k.d_attn_sum, (16, tn), 256, &t);
                         } else {
-                            s.launch(k.a_dot, grid, 32, &t);
+                            let grid = value_grid(grid);
+                            s.launch(k.a_dot, grid, 32, &decode_keys(t));
                             s.launch(k.a_soft, (16, tn), 256, &t);
                             s.launch(k.a_val, grid, 32, &t);
                             s.launch(k.d_attn_sum, (16, tn), 256, &t);
@@ -972,7 +1161,7 @@ impl Engine {
                         let pack = self.attn_pack(AttnA { x: sc.iq, list: sc.list, ..t });
                         if end > TOPN {
                             s.launch(k.d_pack_score, (groups(end, 32), tn), 32, &pack);
-                            if end <= 32768 { s.launch(k.d_pack_best, (tn, 1), 256, &pack); }
+                            if end <= single_group_limit() { s.launch(k.d_pack_best, (tn, 1), 256, &pack); }
                             else { packed_top(s, k, [sc.hist, sc.meta, sc.cnt], &pack); }
                         }
                         self.packed_attention(&pack, grid);
@@ -1180,10 +1369,10 @@ impl Engine {
         let row = |p: Ptr, w: usize| p + ((n - 1) * w * 4) as Ptr;
         let keys = (at + n).min(SEEN);
         let a = AttnA { q: row(sc.aq, 4096), pos: keys as i32 - 1, t: 1, ..self.draft_attn(d, 0, 1) };
-        let g = groups(keys, 32);
-        s.launch(k.a_dot, (g, 1), 32, &a);
+        let grid = value_grid((groups(keys, 32), 1));
+        s.launch(k.a_dot, grid, 32, &decode_keys(a));
         s.launch(k.a_soft, (16, 1), 256, &a);
-        s.launch(k.a_val, (g, 1), 32, &a);
+        s.launch(k.a_val, grid, 32, &a);
         s.launch(k.d_attn_sum, (16, 1), 256, &a);
         self.gemv(&d.attn.out, sc.o, sc.um, 1);
         let q = &d.moe;
@@ -1273,8 +1462,15 @@ impl Engine {
         t("latent up", 28, q.up.bytes(), &|| self.gemv(&q.up, sc.conv, sc.uu, 1));
         t("attention projection", 8, a.proj.bytes(), &|| self.gemv(&a.proj, sc.xa, sc.proj, 1));
         t("attention output", 8, a.out.bytes(), &|| self.gemv(&a.out, sc.o, sc.um, 1));
-        t("indexer score + top 2048", 8, 0, &|| { s.launch(self.kt.d_idx_score[0], (32, 1), 32, &AttnA { x: sc.iq, ..at }); self.top(sc.score, sc.list, 4096, 4096, 1, 1); });
-        t("dot + softmax + values", 8, 0, &|| { s.launch(k.a_dot, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.a_soft, (16, 1), 256, &at); s.launch(k.a_val, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.d_attn_sum, (16, 1), 256, &at); });
+        t("indexer score + top 2048", 8, 0, &|| { s.launch(self.kt.d_idx_score[0], index_grid(4096, 1), 32, &AttnA { x: sc.iq, ..at }); self.top(sc.score, sc.list, 4096, 4096, 1, 1); });
+        t("dot + softmax + values", 8, 0, &|| {
+            let a = AttnA { list: sc.list, ..at };
+            let grid = value_grid((64, 1));
+            s.launch(k.a_dot, grid, 32, &decode_keys(a));
+            s.launch(k.a_soft, (16, 1), 256, &at);
+            s.launch(k.a_val, grid, 32, &a);
+            s.launch(k.d_attn_sum, (16, 1), 256, &at);
+        });
         t("dense up", 4, du.bytes(), &|| s.launch(self.kt.d_gemv_3072_act[0], (groups(du.n, 4), 1), 96, &Gemv { w: du.w, s: du.s, x: sc.xr, y: sc.hid, rows: du.n as i32 }));
         t("dense down", 4, dd.bytes(), &|| self.gemv(&dd, sc.hid, sc.us, 1));
         t("output head", 1, m.head.bytes(), &|| self.gemv(&m.head, sc.xa, sc.vocab, 1));
@@ -1325,7 +1521,7 @@ impl Engine {
         t("dense down", 8, mac(&dd), &|| self.gemm(&dd, sc.inter, sc.us, n, false));
         // 160 experts with 128 tokens each = 20480 pairs = one chunk of 2048
         for (name, wide, each) in [("routed experts, 128 each", false, 128), ("  256 threads per group", true, 128), ("routed experts, 40 each", false, 40), ("  256 threads per group", true, 40)] {
-            let shape = self.expert_shape(if wide { usize::MAX } else { 0 });
+            let shape = self.expert_pair(wide);
             let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: self.opt.chunk * KX, per: shape.0, mark: 0, batches: vec![] };
             let mut i = 0u32;
             for e in 0..160 { let v: Vec<u32> = (0..each).map(|_| { i += 1; (i - 1) % (n * KX) as u32 }).collect(); w.add(&v, self.slot(30 + e * 7), e, None); }
@@ -1382,7 +1578,7 @@ impl Engine {
         self.main.sync();
         let it = AttnA { x: sc.iq, kv: self.kv_end, q: 0, iw: sc.aiw, nw: 0, nb: 0, y: 0, score: sc.score, list: 0, dots: 0, part: 0, layer: a.layer as i32, pos: n as i32 - 1, t: 1, chunk: 32, stride: n as i32, eps: 1e-6 };
         if let Some(sk) = self.sk { self.main.launch(sk.d_idx_score_s[0], (groups(n, 128), 1), 32, &self.spill_args(it)); }
-        else { self.main.launch(self.kt.d_idx_score[0], (groups(n, 128), 1), 32, &it); }
+        else { self.main.launch(self.kt.d_idx_score[0], index_grid(n, 1), 32, &it); }
         self.best(sc.score, sc.list, n, n, 1);
         self.main.sync();
         let get = |p: Ptr, bytes: usize| { let mut v = vec![0u32; bytes / 4]; self.main.copy_d2h(v.as_mut_ptr() as *mut u8, p, bytes); self.main.sync(); v };
@@ -1599,11 +1795,24 @@ impl Engine {
         let left = self.packed.first().map_or(t, |r| r.len);
         let (mut ends, save) = if let Some(ends) = prior { (ends, 0) }
             else { recurrent_steps(left, if !self.packed.is_empty() { 0 } else { spare }, shared, pos) };
+        // Inserting a tool boundary can move the saved steps or coincide
+        // with one of them. The first saved position stays the same.
+        let tail = ends[ends.len() - 1 - save];
         // Only a fresh, uninterrupted reader owns the intermediate states.
         // A paused read retains its partition but cannot publish those states.
         let tool = if pos == 0 && flexible && !mixed && !resume && !fork && self.opt.tail_checkpoint
             && self.pictures.is_empty() && self.opt.checkpoints >= self.opt.parallel + save + 2 {
             tool_checkpoint(ids, &mut ends)
+        } else { None };
+        // A long history can fill every host buffer with chunk boundaries.
+        // Recycle an interior checkpoint through the normal eviction rule,
+        // which protects the newest state of each other slot.
+        let turn = if self.last_chunk && flexible && !mixed && !resume && !fork
+            && self.opt.tail_checkpoint && self.pictures.is_empty() && !self.m.store.on_ssd
+            && self.opt.checkpoints >= self.opt.parallel + save + 3
+            && (self.spare.len() >= save + 2 + usize::from(tool.is_some())
+                || (save == 0 && self.opt.checkpoints >= 2*self.opt.parallel)) {
+            turn_checkpoint(ids, pos, &mut ends)
         } else { None };
         let first_steps = ends.len();
         let mut partitions = Vec::new();
@@ -1741,7 +1950,10 @@ impl Engine {
             self.stamp(if matches!(blk.ffn, Ffn::Dense(..)) { "dense" } else { "wide" });
             if b % 8 == 7 { self.flush(); }
             #[cfg(target_os = "linux")]
-            if let Some(pacer) = &mut self.hotspot { pacer.tick(s); }
+            if let Some(pacer) = &mut self.hotspot {
+                pacer.tick(s);
+                self.stamp("thermal pacing");
+            }
             if let Some(turns) = turns.as_deref_mut().filter(|_| !joint && b+1 < m.blocks.len()) {
                 if flexible && self.cancel.load(Relaxed) {
                     turns.interrupted = true;
@@ -1782,9 +1994,11 @@ impl Engine {
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();
         // KV is already in place. Save in increasing order before decode reuses these slots.
-        if let Some(keep) = tool { self.mark_at(keep, (ring0 + 1) % RING, true); }
-        for j in recurrent - 1 - save..recurrent - 1 {
-            self.mark_at(pos + ends[j], (ring0 + j + 1) % RING, false);
+        for (j, &end) in ends[..first_steps - 1].iter().enumerate() {
+            let base = tool == Some(end);
+            if base || end >= tail || turn == Some(end) {
+                self.mark_at(pos + end, (ring0 + j + 1) % RING, base);
+            }
         }
         self.report_stamps(t, host0.elapsed().as_secs_f64());
         let svc = self.svc.clone();
@@ -1844,7 +2058,7 @@ impl Engine {
                 s.launch(if tiles { k.p_dot_tiles } else { k.a_dot }, g, 32, &t);
                 self.stamp("attention, keys");
                 s.launch(k.a_soft, (16, c as u32), 256, &t);
-                s.launch(k.a_val, g, 32, &t);
+                s.launch(k.a_val, value_grid(g), 32, &t);
                 s.launch(k.p_attn_sum, (16, c as u32), 256, &t);
                 self.stamp("attention, softmax and values");
             }

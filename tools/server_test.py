@@ -90,6 +90,17 @@ c, r = post({"messages": [u("Hello there! I fly to Paris tomorrow.")], "tools": 
 check("forced tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather" and r["choices"][0]["finish_reason"] == "tool_calls")
 c, r = post({"messages": [u("Weather in Rome?")], "tools": T, "tool_choice": "required", "temperature": 0})
 check("required tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather")
+if arch in ("nemochonk", "qwen4"):
+    # Even without tool schemas NemoChonk sometimes emits a tool call on this request.
+    system = ("[DELTA-1-3-0] You are a coding agent working in an existing Python and Rust project. "
+              "Preserve unrelated code, indentation and blank lines. In tool results, strip the line "
+              "number and its separator when reproducing a file.")
+    goal = ("Write a JavaScript moving median implementation for streaming numeric data. Use two heaps "
+            "and include randomized tests, memory and time complexity. Show a complete file.")
+    s = stream({"messages": [{"role": "system", "content": system}, u(goal)], "tools": T,
+                "tool_choice": "none", "reasoning_effort": "none", "seed": 71, "temperature": 0, "max_tokens": 96})
+    check("tool_choice none keeps a coding answer in text", s["done"] and not s["calls"] and
+          s["finish"] in ("stop", "length") and bool(s["text"].strip()))
 
 # limits and errors
 c, r = post({"messages": [u("Count from 1 to 50, separated by spaces.")], "stop": ["12"], "temperature": 0, "reasoning_effort": "none"})

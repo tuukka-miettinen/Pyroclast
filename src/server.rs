@@ -533,7 +533,8 @@ impl<'a> RequestState<'a> {
             for p in out { let _ = job.to.send(Event::Piece(p)); }
         }
         if answer.ended && job.start == prompt::Start::Text {
-            sh.memory.write().unwrap().add(prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), wrote);
+            let key = prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone())));
+            sh.memory.write().unwrap().add(key, wrote);
         }
         let finish = if !over { "length" } else if answer.calls > 0 { "tool_calls" } else { "stop" };
         let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses as usize, accepted: s.right as usize, read_ms, write_ms: first.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) };
@@ -549,7 +550,7 @@ impl<'a> RequestState<'a> {
         println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
             if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes).max(1) as f64,
             if s.lookups == 0 || sh.parallel.load(Relaxed) > 1 { String::new() } else { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - (s.cold) as f64 / (s.lookups).max(1) as f64)) },
-            if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | JSON, {} tokens redrawn", r.redrawn)), finish);
+            if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | {}, {} tokens redrawn", r.label(), r.redrawn)), finish);
         self.decoding.take();
         self.running.take();
         let _ = job.to.send(Event::Done(r));
@@ -738,7 +739,12 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
     let look = |url: &str| sh.album.get(Kind::for_model(tk.family), url);
-    let p = prompt::build(b, tk, &sh.memory.read().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
+    // The engine needs the write lock to finish a turn. Never hold the
+    // read lock while tokenizing another client's history or opening images.
+    let p = {
+        let memory = sh.memory.read().unwrap().clone();
+        prompt::build(b, tk, &memory, if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?
+    };
     let rules = match form {
         form if tk.family == Family::Muse && (form.is_some() && p.start == prompt::Start::Text || p.start == prompt::Start::ToolName) => {
             let within = crate::muse::chat::within(&p.ids);
@@ -754,6 +760,10 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
             let r = Rules::new(schema.as_ref(), words, !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?;
             Some(if p.ids.last() == Some(&tk.c.think) { r.thinking() } else { r })
         }
+        // Hiding the schemas alone still lets the model invent a call.
+        // NemoChonk and Qwen4 start every tool call with a dedicated token.
+        None if matches!(tk.family, Family::Tekken | Family::Qwen)
+            && b.get("tool_choice").and_then(J::str) == Some("none") => Some(Rules::no_calls(tk.c.calls)),
         _ => None,
     };
     // room for at least a short answer; the wording is the one clients know from llama.cpp

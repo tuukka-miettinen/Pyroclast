@@ -22,6 +22,12 @@ const LOGITS: usize = 262144; // floats per row of logits; those past the vocabu
 const IMG: u32 = crate::tok::qwen::IMG;
 fn code() -> &'static [u8] { hip::gpu().qwen4() }
 const AHEAD_TOKENS: usize = 40; // of a prompt for every expert that is fetched ahead: the GPU is busy with them in other parts of a layer for as long as the transfer takes
+fn packed_tail_limit(_: usize) -> usize { 0 }
+
+impl Engine {
+    // Qwen4 saves its recurrent state only at ordinary chunk boundaries.
+    fn join_tool_read(&self, _ids: &[u32], _base: usize) -> bool { false }
+}
 const MAX_PARTS: usize = PARTS; // of the staging ring while a prompt is read: few experts are missing per layer, more parts only take slots away
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const FA_SPLIT: u32 = 8; // parts of the keys of a prompt token, each its own workgroup; kernels know this number too

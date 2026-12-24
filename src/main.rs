@@ -45,6 +45,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimm
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
   pyroclast same [--at 900,5000] [--n 200] [--parallel 1..8]                           does guessing ahead leave the text unchanged?
+          [--tails on]                                                               also pack unequal prompt suffixes (NemoChonk, multiple slots)
   pyroclast tune --set bar|memory|swaps|guess --to 0.2,0.3           writing speed in chats for several settings
   pyroclast profile                                                  time of every decode kernel
   pyroclast expert-profile --prompts FILE --out NEW_FILE [--n 160]   count expert usage on one chat per line
@@ -578,6 +579,14 @@ fn same_slots(e: &mut dyn Engine, a: &Args, words: Option<&std::sync::Arc<gramma
         return Err("same --parallel requires at least two output tokens and enough input and context for every slot".into());
     }
     let guessing = e.opt().guess;
+    // Include a slot that continues through several passes, and both
+    // exact and partial groups of rows. The last token starts generation.
+    let tails = match a.str("tails") {
+        None | Some("off") => [0; run::MAX_SLOTS],
+        Some("on") if (32..=65536).contains(&at) => [3, 14, 2, 5, 6, 1, 8, 4],
+        Some("on") => return Err("same --tails on needs --at between 32 and 65536".into()),
+        _ => return Err("--tails expects on or off".into()),
+    };
     e.opt().verify_drafts = true;
     e.opt().swaps = 0;
     let mut inputs = vec![];
@@ -587,7 +596,7 @@ fn same_slots(e: &mut dyn Engine, a: &Args, words: Option<&std::sync::Arc<gramma
         p.extend_from_slice(&ids[at - slot..2*at - slot]);
         e.slots().unwrap().select(slot);
         e.reset();
-        e.prepare(&p);
+        e.prepare(&p[..=at-tails[slot]]);
         inputs.push(p);
         params.push(Sampling {
             temp: [0.0, 0.7, 1.0][slot%3], top_p: if slot%3 == 2 { 1.0 } else { 0.95 },
@@ -603,8 +612,10 @@ fn same_slots(e: &mut dyn Engine, a: &Args, words: Option<&std::sync::Arc<gramma
         let mut single = vec![];
         let limit = n - slot*(n/2)/width;
         e.opt().guess = 0;
+        let pos = at - tails[slot];
+        if pos < at { e.feed(&p[pos..at], 1, None); }
         e.generate(p[at], limit, sp, rules()?.as_mut(), &mut |t| { single.push(t); true });
-        if single.len() != limit || e.prepare(p).0 != at {
+        if single.len() != limit || e.prepare(&p[..=pos]).0 != pos {
             return Err(format!("slot {slot}: missing prompt checkpoint or truncated solo run"));
         }
         control.push(single);
@@ -618,6 +629,25 @@ fn same_slots(e: &mut dyn Engine, a: &Args, words: Option<&std::sync::Arc<gramma
     let mut passes = 0;
     let mut right = 0;
     let slots = e.slots().unwrap();
+    if tails[0] != 0 {
+        let mut plans: Vec<_> = inputs.iter().enumerate().map(|(slot, ids)| {
+            slots.select(slot);
+            slots.begin(ids)
+        }).collect();
+        let mut prompts: Vec<_> = inputs.iter().zip(&mut plans).enumerate()
+            .map(|(slot, (ids, plan))| run::Prefill { slot, ids, plan }).collect();
+        let mut turns = run::Turns {
+            lanes: vec![], stats: [Stats::default(); run::MAX_SLOTS], arrivals: None, interrupted: false,
+            batches: 0, passes: 0, priority: 0,
+        };
+        slots.read(&mut prompts, &mut turns);
+        for r in &prompts {
+            if r.plan.pos != at || r.plan.cached != at - tails[r.slot] {
+                return Err(format!("slot {}: wrong prompt suffix", r.slot));
+            }
+        }
+        println!("prompt suffixes: {:?} rows", &tails[..width]);
+    }
     loop {
         if pause && round == 2 && packed[1].1.len() < packed[1].2 {
             suspended = slots.suspend(1);

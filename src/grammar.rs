@@ -722,22 +722,52 @@ enum Phase { /// nothing written yet
     Open, Thinking, Json, /// a tool call instead of an answer
     Call, /// Muse: who the message is for, and between two messages
     Head, Next }
+/// Each lane enforces its own output constraint, including when guessing.
+pub struct Rules { kind: Constraint, pub redrawn: usize }
+enum Constraint { NoCalls(u32), Json(Box<JsonRules>) }
 /// What the answer may look like: thoughts first if it likes, then JSON (or a tool call, if there are tools).
-pub struct Rules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, /// Muse: what stands in the head so far, and what may stand there
-    head: Vec<u8>, heads: Vec<Vec<u8>>, called: bool, pub redrawn: usize }
+struct JsonRules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, /// Muse: what stands in the head so far, and what may stand there
+    head: Vec<u8>, heads: Vec<Vec<u8>>, called: bool }
 impl Rules {
+    /// With tool_choice=none, ordinary text is unrestricted. No need to
+    /// sort the vocabulary or build a grammar for one forbidden token.
+    pub fn no_calls(token: u32) -> Self { Self { kind: Constraint::NoCalls(token), redrawn: 0 } }
+    fn json(r: JsonRules) -> Self { Self { kind: Constraint::Json(Box::new(r)), redrawn: 0 } }
+    pub fn label(&self) -> &'static str {
+        match self.kind { Constraint::Json(_) => "JSON", Constraint::NoCalls(_) => "no tool calls" }
+    }
     /// `schema`: None for any JSON object. `think`: whether the answer may begin with thoughts.
     pub fn new(schema: Option<&J>, words: Arc<Words>, think: bool, tools: bool) -> Result<Rules, String> {
         let m = machine(schema)?;
-        Ok(Rules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, head: vec![], heads: vec![], called: false, redrawn: 0 })
+        Ok(Self::json(JsonRules { at: m.start, m, phase: if think { Phase::Open } else { Phase::Json }, tools, words, head: vec![], heads: vec![], called: false }))
     }
     /// For Muse Glimmer: thoughts, comments and calls of `tools` as it likes, but what it says to the user has to be JSON. Without a
     /// `schema` it has to call a tool. `within`: the answer begins within the message to the user.
     pub fn muse(schema: Option<Option<&J>>, words: Arc<Words>, tools: &[String], within: bool) -> Result<Rules, String> {
         let m = machine(schema.flatten())?;
         let heads = ["self", "commentary"].into_iter().chain(schema.map(|_| "user")).chain(tools.iter().map(|t| t.as_str())).map(|t| format!("assistant to={t}").into_bytes()).collect();
-        Ok(Rules { at: m.start, m, phase: if within { Phase::Json } else { Phase::Head }, tools: !tools.is_empty(), words, head: b"assistant".to_vec(), heads, called: false, redrawn: 0 })
+        Ok(Self::json(JsonRules { at: m.start, m, phase: if within { Phase::Json } else { Phase::Head }, tools: !tools.is_empty(), words, head: b"assistant".to_vec(), heads, called: false }))
     }
+    /// The answer begins in the middle of a thought.
+    pub fn thinking(mut self) -> Self {
+        if let Constraint::Json(r) = &mut self.kind { r.phase = Phase::Thinking; }
+        self
+    }
+    pub fn allows(&mut self, id: u32) -> bool {
+        match &mut self.kind { Constraint::NoCalls(call) => id != *call, Constraint::Json(r) => r.allows(id) }
+    }
+    pub fn take(&mut self, id: u32) {
+        if let Constraint::Json(r) = &mut self.kind { r.take(id); }
+    }
+    pub fn mask(&mut self, logits: &mut [f32]) {
+        self.redrawn += 1;
+        match &mut self.kind {
+            Constraint::NoCalls(call) => logits[*call as usize] = f32::NEG_INFINITY,
+            Constraint::Json(r) => r.mask(logits),
+        }
+    }
+}
+impl JsonRules {
     fn muse_allows(&mut self, id: u32) -> bool {
         use crate::tok::muse::*;
         let w = self.words.clone();
@@ -772,9 +802,7 @@ impl Rules {
         self.at = self.m.run(self.at, w.tk.bytes(id));
         if self.m.states.len() > 50_000 { self.at = self.m.forget(self.at); }
     }
-    /// The answer begins in the middle of a thought.
-    pub fn thinking(mut self) -> Rules { self.phase = Phase::Thinking; self }
-    pub fn allows(&mut self, id: u32) -> bool {
+    fn allows(&mut self, id: u32) -> bool {
         if !self.heads.is_empty() { return self.muse_allows(id); }
         let c = self.words.tk.c;
         match self.phase {
@@ -787,7 +815,7 @@ impl Rules {
         }
     }
     /// Takes in a token that is allowed.
-    pub fn take(&mut self, id: u32) {
+    fn take(&mut self, id: u32) {
         if !self.heads.is_empty() { return self.muse_take(id); }
         let c = self.words.tk.c;
         match (self.phase, id) {
@@ -803,8 +831,7 @@ impl Rules {
         }
     }
     /// Takes every forbidden token out of the running.
-    pub fn mask(&mut self, logits: &mut [f32]) {
-        self.redrawn += 1;
+    fn mask(&mut self, logits: &mut [f32]) {
         let mut ok = vec![false; logits.len()];
         let usual = self.words.tk.usual();
         for id in (0..usual.start).chain(usual.end..self.words.tk.len() as u32) { ok[id as usize] = self.allows(id); }
@@ -950,6 +977,23 @@ mod tests {
         let (mut m, mut d, mut n) = (m(s), Dice(1234567), 0);
         while n < 300 { if let Some(t) = random(&mut m, &mut d) { assert!(valid(&J::parse(&t).unwrap_or_else(|e| panic!("{t}: {e}"))), "{t}"); n += 1; } }
     }
+    #[test] fn no_calls_blocks_only_the_control_token() {
+        for call in [tok::CALLS, tok::qwen::CALL] {
+            let mut r = Rules::no_calls(call);
+            assert!(!r.allows(call));
+            for id in [tok::THINK, tok::THINK_END, call - 1, call + 1, tok::EOS] {
+                assert!(r.allows(id));
+                r.take(id);
+                assert!(!r.allows(call));
+            }
+            let mut l = vec![1.0; call as usize + 8];
+            r.mask(&mut l);
+            assert_eq!(r.redrawn, 1);
+            for (i, &v) in l.iter().enumerate() {
+                assert_eq!(v, if i == call as usize { f32::NEG_INFINITY } else { 1.0 });
+            }
+        }
+    }
     /// With the model's own words: set PYROCLAST_MODEL to the model folder and run with --ignored.
     #[test] #[ignore] fn real_words() {
         let g = crate::gguf::Gguf::open(std::path::Path::new(&std::env::var("PYROCLAST_MODEL").unwrap())).unwrap();
@@ -973,6 +1017,7 @@ mod tests {
                 assert!(l.iter().any(|&x| x == 0.0));
                 r.take(id);
             }
+            let Constraint::Json(r) = &r.kind else { panic!("expected JSON rules") };
             println!("{} tokens, slowest mask {worst:.1} ms, {} states", ids.len(), r.m.states.len());
         }
     }

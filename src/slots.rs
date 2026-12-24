@@ -225,6 +225,65 @@ impl Engine {
         Span { slot, offset, len, pos, kv: self.kv_top(slot), state }
     }
 
+    // The first slot owns the scratch rows. Preserve the others before
+    // a later forward pass can overwrite them on the compute stream.
+    fn save_hidden_rows(&self) {
+        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+        for r in &self.packed[1..] {
+            let dst = self.peers[r.slot].as_ref().unwrap().xa;
+            let src = self.sc.xa + (r.offset * H * 4) as Ptr;
+            self.main.launch(self.k.d_copy, (((r.len * H * 4) / 4096) as u32, 1), 256, &Cp { dst, src });
+        }
+    }
+
+    // Finish short tool replies in the same graph as a verification pass.
+    // KV pages are already reserved for each slot by read(). Each pass
+    // can finish several slots, but only its last one can continue.
+    fn feed_packed_tail(&mut self, rows: &[u32], chunks: &[(usize, usize, bool)], prompts: &[Prefill]) {
+        debug_assert!(self.packed.is_empty() && !self.batching && self.widest() == VT);
+        assert!(rows.len() <= 64); // minimum size of h_ids
+        self.service(true);
+        unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), self.h_ids, rows.len()); }
+        for (i, group) in rows.chunks(VT).enumerate() {
+            let (at, ring) = (i * VT, self.ring);
+            let mut more = false;
+            for (r, &(off, n, _)) in prompts.iter().zip(chunks) {
+                if let Some((start, len, continues)) = tail_slice(off, n, at, group.len()) {
+                    if self.packed.is_empty() { self.select(r.slot); }
+                    self.packed.push(self.span(r.slot, start, len));
+                    more = continues;
+                }
+            }
+            let host = p(self.h_ids) + (at * 4) as Ptr;
+            self.eager = true;
+            self.pass(host, self.tokens.len(), group.len(), None, false);
+            self.eager = false;
+            self.save_hidden_rows();
+            let mut spans = std::mem::take(&mut self.packed);
+            for r in &spans {
+                self.select(r.slot);
+                self.ring = (ring + r.offset + r.len) % RING;
+                self.last_h = self.small.xa;
+                self.last_n = r.len;
+                self.tokens.extend_from_slice(&group[r.offset..r.offset+r.len]);
+            }
+            spans.clear();
+            self.packed = spans;
+            // Only a continued slot has a known next input. The others
+            // pair their last states with their own next token in propose().
+            if more {
+                if let Some(d) = &self.m.draft {
+                    let next = host + ((group.len() - self.last_n + 1) * 4) as Ptr;
+                    self.draft_in(d, next, self.last_h, self.last_n, self.pairs);
+                    self.pairs += self.last_n;
+                }
+            }
+        }
+        self.main.sync();
+        self.wait_service();
+        self.service(false);
+    }
+
     fn commit_rows(&mut self, step: u64, span: Span, proposal: &Proposal, lane: &mut Lane) -> Stats {
         let skip = proposal.lead.is_some() as usize;
         let offset = span.offset + skip;
@@ -547,14 +606,7 @@ impl Slots for Engine {
             p.temp == first.temp && p.top_k == first.top_k && p.top_p == first.top_p &&
             p.min_p == first.min_p && p.penalty.repeat == first.penalty.repeat
         });
-        // Keep the accepted hidden rows for the next draft in their own
-        // buffers. This is enqueued on the compute stream before the draws.
-        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
-        for r in &self.packed[1..] {
-            let dst = self.peers[r.slot].as_ref().unwrap().xa;
-            let src = self.sc.xa + (r.offset * H * 4) as Ptr;
-            self.main.launch(self.k.d_copy, (((r.len * H * 4) / 4096) as u32, 1), 256, &Cp { dst, src });
-        }
+        self.save_hidden_rows();
         if same {
             self.draw(self.sc.vocab, step, n, first, &us);
         } else {
@@ -626,7 +678,7 @@ impl Slots for Engine {
         }).unwrap()
     }
 
-    fn sources_for(&mut self, slot: usize, texts: Vec<Vec<u32>>) {
+    fn sources_for(&mut self, slot: usize, texts: &[u32]) {
         let look = self.peers[slot].as_mut().map_or(&mut self.look, |p| &mut p.look);
         look.sources(texts);
     }
@@ -680,7 +732,7 @@ impl Slots for Engine {
             // share a few more tokens than the rest of the group.
             let common: Vec<_> = if resume { vec![] } else { others.iter().map(|b| {
                 if b.plan.pos > i { return 0; }
-                ids[..plan.end].iter().zip(&b.ids[..b.plan.end]).take_while(|(x, y)| x == y).count()
+                crate::source::common(&ids[..plan.end], &b.ids[..b.plan.end])
             }).collect() };
             if let Some(fork) = first_fork(i, &common) {
                 let (n, split) = self.next_rows(plan, (fork - i).min(solo));
@@ -721,6 +773,19 @@ impl Slots for Engine {
                 rows.extend_from_slice(&r.ids[r.plan.pos..r.plan.pos+n]);
             }
             self.select(prompts[0].slot);
+            if !resume && !busy && !self.batching && self.in_progress.is_none()
+                && !self.m.store.on_ssd && self.widest() == VT && rows.len() <= packed_tail_limit(width)
+                && prompts.iter().zip(&chunks).all(|(r, &(_, n, _))| {
+                    r.plan.pos + n == r.plan.end && r.plan.end <= 65536
+                }) && rows.iter().all(|&id| word(id) == id)
+            {
+                self.feed_packed_tail(&rows, &chunks, prompts);
+                for r in prompts {
+                    self.select(r.slot);
+                    self.after_chunk(r.plan, false);
+                }
+                return;
+            }
             for (r, &(offset, len, _)) in prompts.iter().zip(&chunks) {
                 self.packed.push(self.span(r.slot, offset, len));
             }
@@ -747,6 +812,13 @@ impl Slots for Engine {
             return;
         }
         let (n, split) = plan.held.unwrap_or_else(|| self.next_rows(plan, solo));
+        // A single, fresh tool prompt can keep the system state inside one
+        // forward pass. Preserve the normal boundary for a shared fork,
+        // a second split, an interruption or an interleaved decoder.
+        let join = split && !resume && !busy && i == 0 && plan.same < plan.end
+            && plan.end <= solo && !self.splits.iter().any(|&p| n < p && p < plan.end)
+            && self.join_tool_read(&ids[..plan.end], n);
+        let (n, split) = if join { (plan.end, false) } else { (n, split) };
         let rows = &ids[i..i+n];
         // For short turns, avoid staging prompt experts. Bound the number
         // of passes to keep other agents responsive and avoid repeated
@@ -773,6 +845,26 @@ impl Slots for Engine {
         }
         self.after_chunk(plan, split);
     }
+}
+
+// Intersection of one prompt with this pass, relative to the pass.
+fn tail_slice(off: usize, n: usize, at: usize, size: usize) -> Option<(usize, usize, bool)> {
+    let start = off.max(at);
+    let end = (off + n).min(at + size);
+    (start < end).then(|| (start - at, end - start, end < off + n))
+}
+
+#[test]
+fn packed_tail_boundaries() {
+    // A long middle prompt crosses two passes between two short ones.
+    let parts = [(0, 3), (3, 14), (17, 2)];
+    let spans = |at, size| parts.iter().filter_map(|&(off, n)| tail_slice(off, n, at, size)).collect::<Vec<_>>();
+    assert_eq!(spans(0, 8), [(0, 3, false), (3, 5, true)]);
+    assert_eq!(spans(8, 8), [(0, 8, true)]);
+    assert_eq!(spans(16, 3), [(0, 1, false), (1, 2, false)]);
+    assert_eq!(tail_slice(8, 1, 0, 8), None);
+    assert_eq!(tail_slice(0, 8, 8, 1), None);
+    assert_eq!(tail_slice(0, 8, 0, 8), Some((0, 8, false)));
 }
 
 fn direct_rows(width: usize, pos: usize, busy: bool) -> usize {

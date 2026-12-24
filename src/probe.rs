@@ -3,9 +3,6 @@ use crate::hip::*;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::time::Instant;
 
-/// kernel, threads, tokens per group, rows per group, columns, rows
-static GEMMS: &[(&str, u32, usize, usize, i32, i32)] = &[("p_gemm", 128, 128, 128, 3072, 18432), ("p_gemm", 128, 128, 128, 4096, 3072)];
-
 /// Do the matrix units lay out their operands and results the way the kernels assume (see `mmul` in kernels/prelude.h)?
 /// On RDNA 2, which has none: does the code in their place do so? Checked with inputs that have a single 1: A[r][k] * B[c][k] must land at result [r][c] and nowhere else.
 pub fn matrix_units() -> Result<(), String> {
@@ -208,19 +205,20 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
     let xs = malloc(2048 * 12288 * 2);
     let ys = malloc(2048 * 18432 * 2);
     s.zero(xs, 2048 * 12288 * 2);
-    for (name, th, t_per, n_per, k, n) in GEMMS {
+    for (k, n) in [(3072, 18432), (4096, 3072)] {
+        let name = "p_gemm";
+        let mat = crate::nemochonk::model::Mat { w, s: w + (n * k) as Ptr, k, n };
         let f = em.get(name);
         let mut best = f64::MAX;
         for _ in 0..4 {
             s.sync();
             let t = Instant::now();
-            #[repr(C)] #[derive(Clone, Copy)] struct A(Ptr, Ptr, Ptr, Ptr, i32, i32, i32);
-            s.launch(f, ((2048 / t_per) as u32, (*n as usize).div_ceil(*n_per) as u32), *th, &A(w, w + (n * k) as Ptr, xs, ys, 2048, *k, *n));
+            crate::nemochonk::engine::project(&s, f, &mat, xs, ys, 2048);
             s.record(ev);
             s.sync();
             best = best.min(t.elapsed().as_secs_f64());
         }
-        println!("{name:20} K {k:5} N {n:5}  {:.1} T mult-adds/s", 2048.0 * *k as f64 * *n as f64 / best / 1e12);
+        println!("{name:20} K {k:5} N {n:5}  {:.1} T mult-adds/s", 2048.0 * k as f64 * n as f64 / best / 1e12);
     }
 
     // --- PCIe ---

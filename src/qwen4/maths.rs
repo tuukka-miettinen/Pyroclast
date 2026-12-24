@@ -2,6 +2,8 @@
 use super::{experts as q8, iq, kq, nv};
 pub use super::experts::PIECES;
 
+pub fn layer1_parts(_: usize) -> usize { 16 }
+
 /// The kind of an NVFP4 expert: the number after those of kq::KINDS.
 pub const NV: usize = kq::KINDS.len() + 1;
 /// The kinds of experts in i-quants: IQ + iq::kind().

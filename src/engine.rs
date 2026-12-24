@@ -1428,6 +1428,7 @@ impl Engine {
 
     fn start_service(&self) {
         let (svc, pool, m) = (self.svc.clone(), self.pool.clone(), self.m.clone());
+        let per = maths::layer1_parts(self.opt.threads);
         let (mails, replies, flags) = (self.mails as usize, self.replies as usize, self.reply_flags as usize);
         std::thread::Builder::new().name("cold experts".into()).spawn(move || {
             cpu::pin(0);
@@ -1470,7 +1471,7 @@ impl Engine {
                 if nc > 0 {
                     let t0 = Instant::now();
                     let (ip, pp) = (inter.as_mut_ptr() as usize, part.as_mut_ptr() as usize);
-                    let (per, pieces) = (16, maths::PIECES);
+                    let pieces = maths::PIECES;
                     // Tokens that share an expert share one read of it from RAM: `of[u]` lists the entries of expert u.
                     let mut of = [(0usize, [0usize; VT], 0usize); VT * KX];
                     let mut nu = 0;
@@ -1579,7 +1580,7 @@ impl Engine {
     fn begin_prompt(&mut self, ids: &[u32]) -> crate::run::Reading {
         self.continuation = None;
         let want = ids.len() - 1;
-        let same = self.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count().min(want);
+        let same = crate::source::common(&self.tokens, ids).min(want);
         if self.tokens.len() > same {
             // back to the newest checkpoint on the shared part
             self.trim_marks(same);
@@ -1642,7 +1643,7 @@ impl Engine {
     pub fn split_at(&mut self, pos: usize) { if pos >= 1024 { self.splits.push(pos); } }
     /// How many tokens of `ids` a conversation can keep: up to its newest checkpoint on the common part.
     fn keeps(tokens: &[u32], marks: impl Iterator<Item = usize>, ids: &[u32]) -> usize {
-        let same = tokens.iter().zip(ids).take_while(|(a, b)| a == b).count().min(ids.len() - 1);
+        let same = crate::source::common(tokens, ids).min(ids.len() - 1);
         if same == tokens.len() { same } else { marks.filter(|&p| p <= same).max().unwrap_or(0) }
     }
     /// Before `prepare`: if `ids` goes on from a conversation set aside in RAM, brings that one back; if it would overwrite
@@ -1651,7 +1652,7 @@ impl Engine {
         if self.opt.park == 0 { return false; }
         let here = Self::keeps(&self.tokens, self.marks.iter().map(|m| m.pos), ids);
         // Where this prompt leaves a conversation we know, the next one may well leave too: a checkpoint there will serve it.
-        let common = |t: &[u32]| t.iter().zip(ids).take_while(|(a, b)| a == b).count();
+        let common = |t: &[u32]| crate::source::common(t, ids);
         let fork = self.parked.iter().map(|p| common(&p.tokens)).chain(std::iter::once(common(&self.tokens))).max().unwrap();
         if fork + 1024 < ids.len() && self.splits.iter().all(|s| s.abs_diff(fork) > 512) { self.splits.push(fork); }
         let best = self.parked.iter().enumerate().map(|(i, p)| (Self::keeps(&p.tokens, p.marks.iter().map(|m| m.0), ids), i)).max(); // (kept, which)
@@ -2014,11 +2015,18 @@ impl Engine {
         let (hl, cl, cp, hc) = (self.h_lat as usize, self.cpu_lat.as_mut_ptr() as usize, self.cpu_part.as_mut_ptr() as usize, self.h_cpu as usize);
         let wts = self.h_wts as usize;
         let m = &self.m;
+        // A row can visit several CPU experts. Expand it once, and only
+        // when a CPU route needs it. Large reads usually leave most rows
+        // on the GPU. Keep a contiguous conversion for dense assignments.
+        let used = |i: usize| at[i*KX..(i+1)*KX].iter().any(|&x| x != u32::MAX);
         self.pool.hot(true);
         self.lat_copied.wait();
         self.pool.run(t.div_ceil(64), &|j| unsafe {
             let (a, b) = (j * 64, ((j + 1) * 64).min(t));
-            cpu::half_to_f32((hl as *const u16).add(a * XI), (cl as *mut f32).add(a * XI), (b - a) * XI);
+            let convert = |i, rows| cpu::half_to_f32((hl as *const u16).add(i * XI), (cl as *mut f32).add(i * XI), rows * XI);
+            if (n as usize) < t {
+                for i in a..b { if used(i) { convert(i, 1); } }
+            } else { convert(a, b - a); }
         });
         self.pool.run(cold.len(), &|j| unsafe {
             thread_local! { static TMP: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -2032,7 +2040,7 @@ impl Engine {
         self.pool.run(t.div_ceil(32), &|j| unsafe {
             let mut sum = [0f32; XO];
             for x in j * 32..((j + 1) * 32).min(t) {
-                if at[x * KX..(x + 1) * KX].iter().all(|&n| n == u32::MAX) { continue; } // the GPU does not read this row
+                if !used(x) { continue; } // the GPU does not read this row
                 sum.fill(0.0);
                 for i in x * KX..(x + 1) * KX {
                     if at[i] != u32::MAX { cpu::axpy(*(wts as *const f32).add(i), (cp as *const f32).add(at[i] as usize * XO), sum.as_mut_ptr(), XO); }
@@ -2245,7 +2253,7 @@ impl crate::run::Engine for Engine {
     fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; self.splits.clear(); }
     fn set_usual(&mut self, usual: std::ops::Range<u32>) { self.usual = usual; }
     fn set_memory(&mut self, tokens: f32) { Engine::set_memory(self, tokens) }
-    fn sources(&mut self, all: Vec<Vec<u32>>) { self.look.sources(all) }
+    fn sources(&mut self, all: &[u32]) { self.look.sources(all) }
     fn tokens(&self) -> &[u32] { &self.tokens }
     fn opt(&mut self) -> &mut Options { &mut self.opt }
     fn times(&mut self) -> &mut [f64; 6] { &mut self.times }
@@ -2461,8 +2469,8 @@ impl Runs {
     /// Restore the previous occurrence of each trigram when a tool turn
     /// rewrites the tail of a long history. A new conversation starts fresh.
     fn update(&mut self, tokens: &[u32]) {
-        if !tokens.starts_with(&self.text) {
-            let common = self.text.iter().zip(tokens).take_while(|(a, b)| a == b).count();
+        let common = crate::source::common(&self.text, tokens);
+        if common < self.text.len() {
             if common <= self.text.len() / 2 {
                 *self = Self::default();
             } else {
@@ -2507,10 +2515,9 @@ impl Lookup {
         self.said.push(next);
     }
     /// The texts to copy from in the next answer besides the chat itself. No guess goes past the end of one: u32::MAX is no word.
-    pub(crate) fn sources(&mut self, all: Vec<Vec<u32>>) {
+    pub(crate) fn sources(&mut self, all: &[u32]) {
         self.following = None;
-        let all: Vec<u32> = all.into_iter().flat_map(|s| s.into_iter().chain([u32::MAX])).collect();
-        self.ready.update(&all);
+        self.ready.update(all);
     }
     pub(crate) fn push(&mut self, t: u32) {
         self.said.push(t);
@@ -2562,22 +2569,22 @@ mod tests {
     fn lists(r: &Repeats) -> Vec<[u32; 2]> { let mut v = vec![[0; 2]; 100]; let n = r.list(&mut v); v.truncate(n); v.sort(); v }
     #[test] fn copies_from_prepared_text() {
         let mut l = Lookup::default();
-        l.sources(vec![vec![5, 6, 7, 8, 9, 10], vec![20, 21, 22, 23]]);
+        l.sources(&[5, 6, 7, 8, 9, 10, u32::MAX, 20, 21, 22, 23, u32::MAX]);
         l.start(&[1, 2, 5, 6], 7);
         assert_eq!(l.guess(3), [8, 9, 10]);
         assert_eq!(l.class, 4);
         l.push(8); l.push(9);
         assert_eq!(l.guess(3), [10]); // not into the next text
         // the same texts and one more: what is there stays, and is found as before
-        l.sources(vec![vec![5, 6, 7, 8, 9, 10], vec![20, 21, 22, 23], vec![30, 31, 32, 33]]);
+        l.sources(&[5, 6, 7, 8, 9, 10, u32::MAX, 20, 21, 22, 23, u32::MAX, 30, 31, 32, 33, u32::MAX]);
         assert_eq!(l.ready.text.len(), 7 + 5 + 5);
         for t in [30, 31, 32] { l.push(t); }
         assert_eq!(l.guess(3), [33]);
-        l.sources(vec![]);
+        l.sources(&[]);
         assert!(l.guess(3).is_empty() && l.ready.text.is_empty());
         // the chat itself wins if it matches as well
         l.start(&[5, 6, 7, 40, 41, 42, 5, 6], 7);
-        l.sources(vec![vec![5, 6, 7, 8]]);
+        l.sources(&[5, 6, 7, 8, u32::MAX]);
         assert_eq!(l.guess(1), [40]);
     }
     #[test] fn editing_the_tail_restores_previous_trigrams() {
@@ -2606,7 +2613,8 @@ mod tests {
         text.extend(&shared);
         text.push(900);
         for n in 0..32 { text.extend(&shared); text.push(1000 + n); }
-        l.sources(vec![text]);
+        text.push(u32::MAX);
+        l.sources(&text);
         l.start(&[40, 41], 42);
         assert_eq!(l.guess(2), [100, 101]);
         for chunk in shared.chunks(3) {
@@ -2616,7 +2624,7 @@ mod tests {
         assert_eq!(l.guess(1), [900]);
         l.push(999);
         assert_eq!(l.following, None);
-        l.sources(vec![vec![40, 41, 42, 900]]);
+        l.sources(&[40, 41, 42, 900, u32::MAX]);
         l.start(&[40, 41], 42);
         assert_eq!(l.guess(3), [900]);
         l.push(900);

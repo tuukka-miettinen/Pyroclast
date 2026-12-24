@@ -57,6 +57,26 @@ class Measurements(unittest.TestCase):
             chosen = [i for _, width, ids in design if width == n for i in ids]
             self.assertCountEqual(chosen, list(range(8)) * n)
 
+    def test_short_worker_sweep(self):
+        for bad in ("", "1,", "1,4,4", "0", "9", "2.5"):
+            with self.assertRaises(ValueError):
+                bench_workers.widths(bad)
+        for choice in ("1", "8,1,4"):
+            widths = bench_workers.widths(choice)
+            jobs = list(bench_workers.design(widths))
+            self.assertEqual(jobs, [x for x in bench_workers.design() if x[1] in widths])
+            runs = [dict(workers=n, elapsed=2, completion_tokens=40*n,
+                         requests=[dict(task=i, predicted_n=40, ttft=.4, predicted_per_second=25)
+                                   for i in ids]) for _, n, ids in jobs]
+            measured = bench_workers.summary(runs, widths)
+            self.assertEqual(tuple(measured), widths)
+            for n in widths:
+                self.assertEqual(measured[n]["combined_tps"], 20*n)
+            with self.assertRaises(ValueError):
+                bench_workers.summary(runs[:-1], widths)
+            with self.assertRaises(ValueError):
+                bench_workers.summary(runs)
+
     def test_file_whitespace(self):
         text = json.loads(coder.read("a\n    b\nc\n", "hermes"))["content"]
         self.assertEqual(text, "1|a\n2|    b\n3|c")

@@ -13,9 +13,18 @@ template <int P, int Q> struct Acc { f32x8 c[P][Q]; };
 // Two of four bytes as f16: a byte b below the high byte 0x64 is the number 1024 + b. Exact, two weights at a time.
 DEV f16x2 i8_pair(u32 b, u32 which) { return __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, b, which)) - (f16)1152; }
 // `len`: columns to multiply, if not all K.
-template <int FMT, int TW, int NW, int P, int Q, int KS, class XRow>
+template <int FMT, int TW, int NW, int P, int Q, int KS, bool MX_TILE = false, class XRow>
 DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, int K, int row0, int rows, int cnt, XRow xrow, Acc<P, Q>& acc, int len = 0) {
     constexpr int NT = TW * NW * 32, TT = TW * P * 16, NN = NW * Q * 16;
+    // The gfx1100 expert kernels spread adjacent loads across LDS banks.
+    // Both sides use the same permutation. Packed weights stay unchanged.
+    static_assert(!MX_TILE || ((FMT == MX4 || FMT == MX4C) && KS == 64 && NN == 256 && !RDNA4));
+    auto input_row = [](int stripe, int t) { return MX_TILE ? t ^ stripe : t; };
+    auto weight_row = [](int stripe, int r) {
+        if constexpr (!MX_TILE) return r;
+        if constexpr (FMT == MX4) return r ^ (stripe & 4);
+        return r ^ ((r >> 3) & 3);
+    };
     const int l = tid(), wave = l >> 5, n = l & 15;
     const int t0 = (wave % TW) * P * 16, n0 = (wave / TW) * Q * 16;
 #pragma unroll
@@ -32,7 +41,7 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 if constexpr (FMT == BF16P) v = xrow(t, k0 + off);
                 else v = *(const f16x8*)(xrow(t) + k0 + off);
             }
-            m.x[off / 8][t] = v;
+            m.x[off / 8][input_row(off / 8, t)] = v;
         }
         if constexpr (FMT == Q8 || FMT == Q8T) {
 #pragma unroll
@@ -169,9 +178,9 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                     g[o] = p2.x; g[o + 1] = p2.y; g[o + 2] = p3.x; g[o + 3] = p3.y;
                 }
 #pragma unroll
-                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][weight_row(off / 8 + i, r)] = e[i];
             }
-        } else if constexpr (FMT == MX4C && KS == 32) {
+        } else if constexpr (FMT == MX4C && (KS == 32 || MX_TILE)) {
             // Eight rows per lane. Sixteen adjacent lanes read the 64 consecutive bytes
             // of one packed column, each byte holding two rows 64 positions apart.
             static_assert(NN % 128 == 0);
@@ -193,7 +202,8 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
 #pragma unroll
                 for (int i = 0; i < 8; ++i) {
                     const f16 sc = (f16)(0.5f * e8m0((u8)(sv[(i & 3) >> 1] >> ((i & 1) * 8 + (i >> 2) * 16))));
-                    m.w[cg][block * 128 + at + (i & 3) + (i >> 2) * 64] = e[i] * sc;
+                    const int r = block * 128 + at + (i & 3) + (i >> 2) * 64;
+                    m.w[cg][weight_row(cg, r)] = e[i] * sc;
                 }
             }
         } else if constexpr (FMT == NV4T) {                // whole tiles, laid out as for Q8T; weights times scales are exact in f16
@@ -266,13 +276,13 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
 #else
 #pragma unroll
             for (int j = 0; j < P; ++j) {
-                fa[j].lo = m.x[st * 2][t0 + j * 16 + n];
-                fa[j].hi = m.x[st * 2 + 1][t0 + j * 16 + n];
+                fa[j].lo = m.x[st * 2][input_row(st * 2, t0 + j * 16 + n)];
+                fa[j].hi = m.x[st * 2 + 1][input_row(st * 2 + 1, t0 + j * 16 + n)];
             }
 #pragma unroll
             for (int i = 0; i < Q; ++i) {
-                fb[i].lo = m.w[st * 2][n0 + i * 16 + n];
-                fb[i].hi = m.w[st * 2 + 1][n0 + i * 16 + n];
+                fb[i].lo = m.w[st * 2][weight_row(st * 2, n0 + i * 16 + n)];
+                fb[i].hi = m.w[st * 2 + 1][weight_row(st * 2 + 1, n0 + i * 16 + n)];
             }
 #endif
 #if RDNA2

@@ -27,21 +27,27 @@ pub unsafe fn act(y: *mut f32, n: usize) {
     for i in (0..n).step_by(8) { _mm256_storeu_ps(y.add(i), act8(_mm256_loadu_ps(y.add(i)))); }
 }
 
-/// Twice the values of the 32 codes in 16 bytes, those in the lower halves of the bytes first. Doubled they are whole numbers, so one
-/// shuffle looks up all of them; the scales are halved in return, which is exact.
+/// The doubled MXFP4 constants (0, 1, 2, 3, 4, 6, 8, 12 and their
+/// negatives) have an all-zero low byte in binary16. Look up the high
+/// bytes, low nibbles first. Both zeros stay +0 as in the integer table.
+/// Only the lookup constants use this encoding. Scales and sums stay FP32.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn codes(p: *const u8) -> __m256i {
-    let lut = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12));
-    let v = _mm256_broadcastsi128_si256(_mm_loadu_si128(p as _));
-    _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srlv_epi64(v, _mm256_setr_epi64x(0, 0, 4, 4)), _mm256_set1_epi8(15)))
+    let lut = _mm_setr_epi8(0, 60, 64, 66, 68, 70, 72, 74, 0, -68, -64, -62, -60, -58, -56, -54);
+    let v = _mm_loadu_si128(p as _);
+    let mask = _mm_set1_epi8(15);
+    let lo = _mm_shuffle_epi8(lut, _mm_and_si128(v, mask));
+    let hi = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16::<4>(v), mask));
+    _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo), hi)
 }
-/// Eight of 32 whole numbers as f32.
+/// Expand eight constants to their exact FP32 values.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn eight<const K: usize>(q: __m256i) -> __m256 {
     let h = if K < 2 { _mm256_castsi256_si128(q) } else { _mm256_extracti128_si256::<1>(q) };
-    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(if K & 1 == 1 { _mm_unpackhi_epi64(h, h) } else { h }))
+    let zero = _mm_setzero_si128();
+    _mm256_cvtph_ps(if K & 1 == 1 { _mm_unpackhi_epi8(zero, h) } else { _mm_unpacklo_epi8(zero, h) })
 }
 /// Half of the scales that `n` exponents stand for.
 #[inline]
@@ -55,7 +61,7 @@ unsafe fn half(e: __m128i) -> __m256 { _mm256_mul_ps(_mm256_castsi256_ps(_mm256_
 
 /// y[r] = W[r] . x for rows r0..r1 of an MXFP4 matrix with KB blocks of 32 columns. FP32 accumulation.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn gemv<const KB: usize>(w: *const u8, s: *const u8, x: *const f32, r0: usize, r1: usize, y: *mut f32) {
     let mut sc = [0f32; 128];
     for r in r0..r1 {
@@ -79,7 +85,7 @@ pub unsafe fn gemv<const KB: usize>(w: *const u8, s: *const u8, x: *const f32, r
 /// Decode several tokens routed to the same expert. Decode each block
 /// once, then apply it to every input. Unlike the prefill GEMM, these
 /// products follow the exact pairwise accumulation order of gemv.
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn gemv_group<const T: usize>(w: *const u8, x: &[*const f32], r0: usize, r1: usize, y: &[*mut f32]) {
     const KB: usize = L / 32;
     debug_assert!(x.len() == T && y.len() == T);
@@ -123,7 +129,7 @@ static PICK: [[u8; 8]; 256] = {
     t
 };
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let w = e.add(W_NIB + W_SCL + q * I * 64);
     let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
@@ -202,7 +208,7 @@ unsafe fn dots<const R: usize, const T: usize>(w: *const f32, x: &[*const f32], 
 }
 /// Y[t][r] = W[r] . X[t] for several tokens: three weight rows at a time are decoded once into L1.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32], rows: usize, y: &[*mut f32]) {
     const { assert!(KB * 32 == L) };
     #[repr(align(64))]
@@ -239,10 +245,14 @@ pub unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32]
 fn mx4_matches_both_nibbles() {
     for base in (0..256).step_by(16) {
         let bytes: [u8; 16] = std::array::from_fn(|i| (base + i) as u8);
-        let got: [i8; 32] = unsafe { std::mem::transmute(codes(bytes.as_ptr())) };
+        let got: [f32; 32] = unsafe {
+            let q = codes(bytes.as_ptr());
+            std::mem::transmute([eight::<0>(q), eight::<1>(q), eight::<2>(q), eight::<3>(q)])
+        };
         for (i, &v) in got.iter().enumerate() {
             let code = (bytes[i % 16] >> (4 * (i / 16))) & 15;
-            assert_eq!(v as f32 * 0.5, super::experts::LUT[code as usize]);
+            let expected = if code == 8 { 0.0 } else { 2.0 * super::experts::LUT[code as usize] };
+            assert_eq!(v.to_bits(), expected.to_bits());
         }
     }
 }

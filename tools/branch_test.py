@@ -44,5 +44,30 @@ def verify(port):
     assert not client.get('/stats')['active']
 
 
+def tool_branches(port):
+    """Revising the last question must keep the file and use the new question."""
+    from bench_coder import assistant, result, source
+
+    client = Client(f'http://127.0.0.1:{port}')
+    if client.get('/health')['arch'] != 'nemochonk':
+        return
+    header = dict(role='system', content=f'Archive {time.monotonic_ns()}. Respond with just the requested number.')
+    history = [header, dict(role='user', content='Review sensors.py.'),
+               assistant('read', {'path': 'sensors.py'}, 1), result(source(73), 1),
+               dict(role='assistant', content='Reviewed.')]
+    hits = []
+    for i in [17, 26, 53, 8]:
+        msg = dict(role='user', content=f'What is the default value of limit in record_{i:03d}? Reply with only the number.')
+        r = client.stream(dict(messages=history+[msg], max_tokens=16, seed=71, temperature=0, reasoning_effort='none'))
+        assert not r['error'] and r['finish'] == 'stop', r['error']
+        assert r['text'].strip() == str(1729 + 19*i), (i, r['text'])
+        hits.append(r['timings']['cache_n'])
+        if len(hits) > 1:
+            assert hits[-1] >= 4096 and r['timings']['prompt_n'] <= 48, r['timings']
+    print(f'PASS revised instructions after tool result, reused {hits}')
+
+
 if __name__ == '__main__':
-    verify(int(sys.argv[1]) if len(sys.argv) > 1 else 8083)
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8083
+    verify(port)
+    tool_branches(port)

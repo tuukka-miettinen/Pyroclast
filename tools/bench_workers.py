@@ -1,7 +1,8 @@
-"""Measure one to eight active workers against an idle eight-slot server.
+"""Measure one to eight active workers against an idle server.
 
 Run from the Pyroclast tree. Pass a new marker and output file each time.
 Use --workload code for direct code completion in eight languages.
+Use --workers 1 for a solo run or --workers 1,4,8 for a shorter sweep.
 Only counts, timings and test settings are saved. The benchmark stops on
 unrelated traffic, short responses, prompt cache hits or serialized streams.
 """
@@ -22,6 +23,7 @@ from bench_agents import TASKS, stream
 # In the eight rounds each width appears once in every position and
 # each ordered transition between distinct widths occurs once within a round.
 ORDER = (1, 2, 8, 3, 7, 4, 6, 5)
+WIDTHS = tuple(sorted(ORDER))
 TASK_ORDER = (0, 5, 2, 7, 4, 3, 6, 1)
 LANGUAGES = ("python", "rust", "typescript", "go", "java", "c", "swift", "cpp")
 CODE_TASKS = (
@@ -36,10 +38,19 @@ CODE_TASKS = (
 )
 
 
-def design():
+def widths(value):
+    values = tuple(sorted(int(v) for v in value.split(",")))
+    if len(set(values)) != len(values) or not set(values).issubset(WIDTHS):
+        raise ValueError("Choose distinct worker counts from 1 through 8")
+    return values
+
+
+def design(workers=WIDTHS):
     for r in range(8):
         for i in ORDER:
             n = 1 + (i + r - 1) % 8
+            if n not in workers:
+                continue
             ids = [TASK_ORDER[(j + r) % 8] for j in range(n)]
             yield r, n, ids
 
@@ -99,11 +110,11 @@ def trial(client, pool, marker, limit, r, n, ids, last, tasks=TASKS):
     return metrics, after['tokens_total']
 
 
-def summary(runs):
-    if len(runs) != 64:
+def summary(runs, workers=WIDTHS):
+    if not workers or len(runs) != 8 * len(workers):
         raise ValueError('Incomplete worker benchmark')
     result = {}
-    for n in range(1, 9):
+    for n in workers:
         batches = [b for b in runs if b['workers'] == n]
         rows = [r for b in batches for r in b['requests']]
         if len(batches) != 8 or sorted(r['task'] for r in rows) != sorted(list(range(8)) * n):
@@ -126,21 +137,23 @@ def main():
     parser.add_argument('--base', default='http://127.0.0.1:8083')
     parser.add_argument('--marker', required=True)
     parser.add_argument('--settings', required=True)
+    parser.add_argument('--workers', type=widths, default=WIDTHS,
+                        help="Comma-separated active client counts (default 1 through 8)")
     parser.add_argument('--limit', type=int, default=192)
     parser.add_argument('--workload', choices=('mixed', 'code'), default='mixed')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     client = Client(args.base)
     health, props = client.get('/health'), client.get('/props')
-    if health['status'] != 'ok' or props['total_slots'] != 8 or args.limit < 1:
-        raise SystemExit('Needs an available server with eight slots and a positive output cap')
+    if health['status'] != 'ok' or props['total_slots'] < max(args.workers) or args.limit < 1:
+        raise SystemExit('Needs an idle server with at least one slot per active worker and a positive output cap')
     tasks = CODE_TASKS if args.workload == 'code' else TASKS
     data = dict(settings=args.settings, workload=args.workload, health=health, props=props, marker=args.marker,
-                limit=args.limit, platform=platform.platform(), start=time.time(), runs=[])
+                limit=args.limit, workers=args.workers, platform=platform.platform(), start=time.time(), runs=[])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('x', encoding='utf-8') as out, ThreadPoolExecutor(8) as pool:
         last = None
-        for r, n, ids in design():
+        for r, n, ids in design(args.workers):
             stats, last = trial(client, pool, args.marker, args.limit, r, n, ids, last, tasks)
             data['runs'].append(stats)
             out.seek(0)
@@ -149,7 +162,7 @@ def main():
             out.flush()
             print(r+1, n, round(stats['throughput'], 2), flush=True)
     print('Workers   Median tok/s   Combined tok/s   Decode per worker   First p50 (s)   First p95 (s)')
-    for n, s in summary(data['runs']).items():
+    for n, s in summary(data['runs'], args.workers).items():
         print(f"{n:7d} {s['median_tps']:14.2f} {s['combined_tps']:16.2f} "
               f"{s['decode']:19.2f} {s['first_s']:15.3f} {s['first_p95_s']:15.3f}")
 

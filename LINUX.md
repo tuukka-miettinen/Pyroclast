@@ -80,9 +80,8 @@ sha256sum "/proc/$pid/exe" target/release/pyroclast
 git rev-parse --short HEAD
 ```
 
-The hashes should match after deployment. The
-[coding report](docs/bench-results/mainframe-coder-20261224/metrics.json)
-also records the hashes of the builds tested on Mainframe.
+The hashes should match after deployment. See the [Pi and Hermes report](docs/bench-results/mainframe-agent-20261224/README.md)
+for the build and settings tested on Mainframe.
 
 The upstream `./pyroclast.sh` launcher manages its own instance. For a
 systemd installation, keep using `systemctl --user` and the existing unit.
@@ -115,7 +114,8 @@ Use one NemoChonk process. Every agent sends its normal chat requests to
 the same process and queue. A second model process would compete for its memory.
 
 ```bash
-tools/run-linux.sh serve --parallel 8 --port 8083,8082 --ctx 524288
+tools/run-linux.sh serve --parallel 8 --port 8083,8082 --ctx 524288 \
+  --tail-checkpoint on --checkpoints 64
 ```
 
 Mainframe uses 524,288 tokens as the normal per-request limit. Context
@@ -124,21 +124,30 @@ on the model, draft head and memory reservation. Check `kv_capacity_tokens`
 on `/stats` before planning several long jobs. Some older measurements
 and example service files below used a 262,144-token limit.
 
+On the 96 GiB Mainframe server I use 64 host checkpoints. With eight
+private histories, the [checkpoint test](docs/bench-results/mainframe-agent-20261224/README.md#eight-independent-tool-histories)
+showed that 32 got most of the benefit. The extra room at 64 made
+revisions faster after loading histories one at a time. Compared with
+the default of 16, 32 costs about 483 MiB more system RAM and 64 costs
+about 1.4 GiB more. These buffers hold recurrent state. They leave the
+GPU page limit and KV precision unchanged.
+
 Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
 The flag takes precedence. The default is one. Qwen4 and Muse support one.
 [packaging/concurrent.conf](packaging/concurrent.conf) is an example user
 service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
 The [Mainframe measurements](docs/bench-results/mainframe-optimization-20261223/README.md)
 include the tested 5700X settings, the cost of preemption and the DFlash2 comparison.
-See the [balanced worker sweep](docs/bench-results/mainframe-workers-20261223/README.md)
-for active-client counts on an eight-slot server. The server can use idle
-slots for requests as they arrive. Six background clients leave two slots
-for foreground chats without changing the configured limit.
+On Mainframe, keep eight slots. The [worker and slot comparison](docs/bench-results/mainframe-agent-20261224/README.md#slots-and-active-clients)
+found the highest total throughput with eight busy clients. Four active
+coding agents gave each stream almost twice as much decode throughput.
+For interactive use, run fewer background jobs than the slot count so
+that a foreground request can join without queuing.
 The [0.5.5 merge results](docs/bench-results/mainframe-upstream-055-20261223/README.md)
 cover the standard benchmark, mixed requests and correctness checks.
-The [coding comparison](docs/bench-results/mainframe-coder-20261224/README.md)
-includes a balanced one-to-eight worker sweep for code and mixed workloads.
-The [prefill sweep](docs/bench-results/mainframe-coder-20261224/README.md#concurrent-prefill-without-reuse)
+The [Pi and Hermes comparison](docs/bench-results/mainframe-agent-20261224/README.md)
+measures edits, tool calls and long histories.
+The [prefill sweep](docs/bench-results/mainframe-agent-20261224/README.md#prefill-for-simultaneous-requests)
 uses independent prompts with zero prefix reuse. All slots share the
 machine's prefill capacity. Adding the per-request rates can count the
 same time more than once. For a batch, divide the sum of new input tokens
@@ -166,14 +175,32 @@ On the machine running Pi, use the configured `pyroclast` provider. Its
 
 ```bash
 python3 tools/pi_concurrency_test.py --provider pyroclast
+python3 tools/pi_concurrency_test.py --provider pyroclast --clients 8
 ```
 
-Add `--model <id>` if the provider has multiple NemoChonk entries. The
-test starts two independent Pi processes in temporary directories, with
-tools, project context, extensions and session saving disabled. Both
-streams must overlap, the server must report two simultaneous decoders
-and `decode_batches` must increase. It reports the formatting of the
-two lists separately. This test uses the Pi 1.10.0 command-line flags.
+Add `--model <id>` if the provider has multiple NemoChonk entries. Choose
+two to eight clients, up to the number of slots. The default is two.
+Each Pi process runs in a separate temporary directory, with tools,
+project context, extensions and session saving disabled. The test uses
+the Pi 1.10.0 command-line flags.
+
+Look for a peak decoding count equal to the client count, an increase
+in `decode_batches` and a positive overlap of **all** the streams. The
+test reports the time until every client sees text, including Pi startup.
+Formatting of the requested lists is checked separately.
+
+For a server-side check of tool behavior, run the following on an idle
+eight-slot NemoChonk process. Use both ports only when the same process
+listens on them. You can omit the second port for a single listener.
+
+```bash
+python3 tools/agent_modes_test.py 8083 8082
+```
+
+Four waves of eight synthetic conversations rotate among normal tool use,
+a forced file read, a text-only answer and a JSON schema. The test checks
+each private file name and verifies the shared decode and token counters.
+No proposed tool call is executed.
 
 ### Scheduling
 
@@ -268,6 +295,36 @@ answer, tool definitions and later turns. Check the context window in
 the client too. A client set to 524,288 can compact its history before
 the larger server sees it.
 
+### On Mainframe
+
+From the active service checkout on the server, run
+
+```bash
+python3 tools/mainframe_1m.py           # only check readiness
+python3 tools/mainframe_1m.py --start   # temporarily replace the idle server
+```
+
+The [helper](tools/mainframe_1m.py) expects the eight-slot NemoChonk
+user service on 8083 and 8082. It checks for queued or active work,
+stops that service and runs the same command with `--ctx 1048576`.
+It reuses the service's expert profile, slot count, huge page and hotspot
+settings. It leaves the systemd files untouched. Switching discards
+in-memory prefix caches.
+
+Wait for `1M ready` and leave this terminal open. Run one large job from
+another terminal. In Pi, use a separate provider entry with the same
+endpoint and model ID and `"contextWindow": 1048576`. Select that entry
+only while the larger server is running. Keep the usual provider at
+524,288. Set a matching context window in Hermes if using it instead.
+
+When finished, press Ctrl+C in the server terminal. The helper waits
+for the queue to drain and verifies the normal limit on both ports after
+restart. If the helper is forcibly killed, first check `pgrep -ax pyroclast`.
+Start `systemctl --user start pyroclast.service` only if there is no
+engine still running. Check `/health` before sending new work.
+
+### Other Linux installations
+
 On a systemd user installation, first check that `/stats` and `/status`
 show no other work. Run the following in a terminal on the server from
 the service checkout, with `agents.eprof` from the calibration below.
@@ -291,7 +348,7 @@ proxy uses Tailscale Serve, keep its `--tailscale on` flag as well.
     --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 \
     --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 \
     --prefill-ahead on --tail-checkpoint on --swaps 32 --memory 320 \
-    --belt 3 --expert-profile agents.eprof
+    --belt 3 --checkpoints 64 --expert-profile agents.eprof
 )
 ```
 
@@ -299,7 +356,7 @@ Wait for `/health` to report `max_ctx` of 1,048,576. Run the large job
 by itself. After it finishes, stop the foreground process with Ctrl+C.
 The shell restarts the regular unit. Verify the normal limit on
 `/health` again. The [context probe](tools/context_test.py) and
-[measured limits](docs/bench-results/mainframe-coder-20261224/README.md#context-limits)
+[measured limits](docs/bench-results/mainframe-agent-20261224/README.md#context-limits)
 describe what was tested on Mainframe.
 
 ### Expert placement and repeatability
@@ -359,10 +416,25 @@ Use a separate test session with `--parallel 8 --ctx 8192 --kv-budget 36864`
 for `tools/pressure_test.py`. Stop one engine before starting another.
 
 Run `python3 tools/bench.py` for the standard single-client protocol.
-[tools/bench_workers.py](tools/bench_workers.py) rotates a balanced set
-of tasks through one to eight clients on the same eight-slot instance.
-Select `--workload code` for fresh programming tasks in eight languages
-or `--workload mixed` for the default set of agent prompts.
+[tools/bench_workers.py](tools/bench_workers.py) rotates eight tasks
+through one to eight active clients. The server needs a slot for each
+simultaneous client. Select `--workload code` for fresh programming tasks
+in eight languages or `--workload mixed` for the default agent prompts.
+For a quick comparison on the same running server, use
+
+```bash
+python3 tools/bench_workers.py --workload code --workers 1,4,8 \
+  --marker MAPLE --limit 192 \
+  --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
+  --out docs/bench-results/workers-code.json
+```
+
+Use `--workers 1` for just the solo case. Omit the option for the full
+sweep. Every selected width still gets eight batches. Compare
+`Combined tok/s` for total throughput including prefill, `Decode per worker`
+for a typical stream after its first token and `First p95` for the slower
+starts. The number of active clients can be smaller than the slot cap.
+
 [tools/bench_agents.py](tools/bench_agents.py) measures synchronized
 batches, mixed reads and late arrivals. [tools/bench_load.py](tools/bench_load.py)
 keeps workers busy while a foreground chat joins. Set `--settings` to the
@@ -510,7 +582,16 @@ can save a checkpoint inside a shared system and tool prefix of 256 to
 1,023 tokens. The engine saves the last full 16-token recurrent block
 before the first user message when the state is available. A later
 request can resume there only if every preceding token matches.
-Interruptions and mixed batches may skip this extra checkpoint.
+With a longer tool catalog and a substantial first question, the engine
+can now read both in one pass and save the exact boundary before the user
+message. This needs a spare checkpoint and a text prompt that fits in one
+chunk. Interruptions and mixed batches may skip this optimization.
+
+On the RX 7900 XTX, when several agents finish short text prompts together,
+the engine can process their remaining tokens in the same verification
+pass. Each agent keeps its own attention history and draft state. An
+explicit `"tool_choice": "none"` blocks the tool-call token in both
+NemoChonk and Qwen4, even after tools appeared in previous messages.
 
 On an idle NemoChonk service with `--parallel 8 --tail-checkpoint on`,
 verify the checkpoint and concurrent file copies with
@@ -527,6 +608,9 @@ python3 tools/bench_coder.py --rounds 3 --marker APRIL --strict \
 python3 tools/bench_prefill.py --rounds 3 --marker SPRUCE \
   --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
   --out docs/bench-results/prefill.json
+python3 tools/bench_turns.py --rounds 3 --marker MAPLE \
+  --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
+  --out docs/bench-results/turns.json
 ```
 
 The replay sends synthetic messages directly to the chat API. It never
@@ -537,6 +621,37 @@ Run `python3 tools/bench_coder_test.py` for offline checks of the inputs
 and timing calculations. With `tools/bench_summary.py`, use `--coder`
 to include the replay alongside a matching `--agents` run. The summary
 counts a simultaneous batch once when totaling wall time.
+
+`bench_turns.py` uses separate Pi and Hermes fixtures. It checks the
+requested paths, edit arguments and file contents, including trailing
+newlines. It also replays longer tool histories and mixed requests from
+both clients. The fixtures are synthetic and the test never executes the
+model's proposed tool calls. Look for the median round time and the
+number of passed checks. The output file includes totals for fresh and
+cached tokens. A concurrent batch counts once toward wall time. The
+test checks the server token counter to detect unrelated generations.
+For offline checks, run `python3 tools/bench_turns_test.py`.
+
+To test branches after large tool results, start with an idle 524,288-token
+server. The optional `--cases archive` replay builds one history for each
+client, then revises the last question several times. It checks the number
+returned by a simulated test run and an exact file copy. The Python sample
+checks output length and structure only. The summary separates initial
+reads and revisions. This test takes several minutes.
+
+```bash
+python3 tools/bench_turns.py --cases archive --rounds 3 --marker JUNIPER \
+  --settings "${BENCH_SETTINGS:?describe the machine and server flags}" \
+  --out docs/bench-results/archive.json
+```
+
+For an [occasional 1M session](#occasional-1m-context-jobs), add
+`--archive-1m pi` or `--archive-1m hermes` to that command and use a
+new output file. This replaces the ordinary histories with two large
+files for the selected client. The second file extends the first
+history. Revisions test new code, a simulated test result and an exact
+file copy. Run one client at a time. This test occupies the GPU for
+several minutes and requires the larger context to be active already.
 
 NemoChonk can reuse the tokenization of the tool catalog and unchanged
 string results on each tool round. To opt in for a Hermes custom provider,
@@ -549,10 +664,11 @@ providers:
       pyroclast_cache_tools: true
 ```
 
-This changes neither the tools available to Hermes nor the model's
-reasoning setting. Up to 4 MiB of text and token data from the most
-recent opted-in prompt stays in the server process. Use only with a
-trusted server. Omit the field to disable reuse on subsequent requests.
+The tools and reasoning setting stay the same. The most recent completed
+opt-in prompt can retain up to 512 blocks and 4 MiB of text and token
+data in the server process. Concurrent readers can share that snapshot.
+Older snapshots stay alive until their last reader finishes. Use only
+with a trusted server. Omit the field to disable reuse for a request.
 See [token equality checks, measurements and retention](docs/bench-results/hermes-tool-cache-20261222/README.md).
 
 ## Reusing a document with a different final question
@@ -564,9 +680,19 @@ last chunk and can move the earlier one closer to an observed edit on
 replay. Reuse requires an exact match of every token up to the saved
 position. The normal prompt-end checkpoint remains available.
 
-This is optional and off by default. It uses spare checkpoint buffers
-and adds work on a fresh prompt. Use `--tail-checkpoint off` to disable it.
-See the [moving edit benchmark](docs/bench-results/nemochonk-edits-20261222/README.md)
+With multiple slots, a tool result and a new user instruction in the last
+chunk can also trigger a checkpoint just before that instruction. After
+4,096 tokens, an eligible uninterrupted text prompt can keep the last
+complete 16-token recurrent block preceding the instruction. A later
+edit then rereads at most 15 preceding tokens when that checkpoint is
+still available. This uses the existing checkpoint pool. Under pressure
+the engine may replace an older checkpoint. It gives the newest state
+of each other slot higher priority.
+
+Saving extra states adds work on a fresh prompt. It is optional and off by
+default. Use `--tail-checkpoint off` to disable it. See the [long tool
+history replay](docs/bench-results/mainframe-agent-20261224/README.md#long-tool-histories).
+See also the [moving edit benchmark](docs/bench-results/nemochonk-edits-20261222/README.md)
 and [original single-checkpoint results](docs/bench-results/nemochonk-tail-20261222/README.md).
 
 ## NemoChonk prefetch and expert placement (December 22)
@@ -675,6 +801,21 @@ To disable it, move `hotspot.conf` out of the drop-in directory and repeat
 the daemon reload and restart.
 
 ## Linux memory and GPU measurements
+
+To check the GPU during a request, read the sensors directly. These
+commands work even when the server is stopped and send no API traffic.
+
+```bash
+python3 tools/bench_linux_power.py --observe
+python3 tools/bench_linux_power.py --observe 8
+```
+
+`latest.junction_C` is the current hotspot. `edge_C` is the GPU edge
+temperature and `mem_C` is memory temperature, when available. With a
+duration in seconds, the tool samples about four times a second and
+reports the median, 95th percentile, peak and number of successful
+readings for each sensor. Brief spikes between samples can be missed.
+Use `--card cardN` to select a card on hosts with several AMD GPUs.
 
 Set `PYROCLAST_HUGEPAGES=1` before starting the process to request transparent
 huge pages for large host mappings (at least 2 GiB). The default is off.
