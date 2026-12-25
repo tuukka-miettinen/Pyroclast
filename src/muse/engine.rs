@@ -45,6 +45,14 @@ fn draft_scores(trim: bool, pos: usize) -> (f32, f32) {
     if trim && pos >= LONG_PREFIX { (0.6, 0.09) } else { (FLAT, LEAST) }
 }
 
+// A changed question can reach past the last full chunk. The ordinary
+// checkpoint spacing can evict the entire preceding 32K on long prompts.
+// Retain the chunk boundary two attention windows before the end, using
+// the same pool of buffers. Do not split a chunk just to take a snapshot.
+fn tail_mark(end: usize, rest: usize, chunk: usize) -> bool {
+    end >= LONG_PREFIX && rest <= 2 * WINDOW && 2 * WINDOW < rest + chunk
+}
+
 // ---------------------------------------------------------------- kernel arguments (same layout as in kernels/)
 #[repr(C)] #[derive(Clone, Copy)] struct Mul { w: Ptr, s: Ptr, x: Ptr, sx: Ptr, y: Ptr, sy: Ptr, t: i32, k: i32, n: i32, stride: i32, scale: f32, parts: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Embed { table: Ptr, ids: Ptr, h: Ptr, plain: i32 }
@@ -930,7 +938,7 @@ impl Engine {
             at += t;
             // One more shortly before the end, for another question about the same text, and one now and then in long prompts.
             let rest = ids.len() - at;
-            if split == Some(t) { self.mark(true); }
+            if split == Some(t) || (self.opt.tail_checkpoint && logits.is_none() && tail_mark(end, rest, t)) { self.mark(true); }
             else if logits.is_none() && rest >= 64 && (rest < self.opt.chunk + 64 || (now + t) / 8192 > now / 8192) { self.mark(rest < self.opt.chunk + 64 && ids.len() >= 4096); } // the end of a long document is worth keeping
         }
         self.main.sync();
@@ -980,4 +988,24 @@ fn long_draft_uses_live_prefix_only_when_enabled() {
     assert_eq!(draft_scores(true, 65536), (0.6, 0.09));
     assert_eq!(draft_scores(true, 131072), (0.6, 0.09));
     assert_eq!(draft_scores(true, 1024), (FLAT, LEAST));
+}
+
+#[test]
+fn tail_checkpoint_uses_one_existing_boundary() {
+    let positions = |start: usize, end: usize, chunk: usize| {
+        (start..end).step_by(chunk).filter_map(|now| {
+            let t = chunk.min(end - now);
+            tail_mark(end, end - now - t, t).then_some(now + t)
+        }).collect::<Vec<_>>()
+    };
+    assert!(positions(0, 65535, 1024).is_empty());
+    assert_eq!(positions(0, 65536, 1024), [61440]);
+    assert_eq!(positions(0, 131007, 1024), [126976]);
+    assert_eq!(positions(0, 262079, 1024), [258048]);
+    assert!(positions(130000, 131007, 1024).is_empty());
+    for chunk in [256, 511, 768, 1024] {
+        let marks = positions(1429, 100000, chunk);
+        assert_eq!(marks.len(), 1);
+        assert!((4097 - chunk..=4096).contains(&(100000 - marks[0])));
+    }
 }

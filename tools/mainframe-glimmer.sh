@@ -47,7 +47,7 @@ require_weight "$vision" 3852786720
 # One request runs at a time. Additional requests wait in the queue.
 args=(serve --model "$weights" --draft "$draft" --eyes "$vision"
       --bind 127.0.0.1 --port "$ports" --parallel 1
-      --ctx "$ctx" --chunk "$chunk" --reserve "$reserve" --park "$park")
+      --ctx "$ctx" --chunk "$chunk" --reserve "$reserve" --park "$park" --tail-checkpoint on)
 
 # Use the same exclusive lock as other manual GPU trials on the host.
 exec 8>>"${XDG_RUNTIME_DIR:?run from a user login shell}/pyroclast-pi-1m.lock"
@@ -110,7 +110,7 @@ print("NemoChonk idle. GPU temperatures in C", temps)
 PY
 if (( check )); then
     echo "Three weight files have the expected sizes. The service is unchanged."
-    echo "Glimmer Unbound on loopback ports $ports, ctx=$ctx, chunk=$chunk, reserve=$reserve, park=$park, target=${pace}C, long draft pruning=$PYROCLAST_MUSE_LONG_DRAFT"
+    echo "Glimmer Unbound on loopback ports $ports, ctx=$ctx, chunk=$chunk, reserve=$reserve, park=$park, tail checkpoint on, target=${pace}C, long draft pruning=$PYROCLAST_MUSE_LONG_DRAFT"
     exit 0
 fi
 

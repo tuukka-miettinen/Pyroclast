@@ -66,7 +66,7 @@ Common: --model nemochonk|qwen4|qwen4-4bit|qwen4-3bit|qwen4-unbound|flash-next|d
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
         --threads N (default: the processor's cores, at most 16)  --simd avx2|avx512 (default: the best the processor has)
 Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost relative to the model estimate
-         [--tail-checkpoint on|off]                                 NemoChonk: save a prefix for edits near the end (default off)
+         [--tail-checkpoint on|off]                                 NemoChonk and Muse: save a prefix for edits near the end (default off)
          [--prefill-ahead on|off]                                   NemoChonk: prefetch experts on medium chunks (default off)
          [--prefill-flush-events N]  [--prefill-stage-parts N]     override submission markers and staging ring size
         --kv f16|int8|nvfp4|q4_0 (Qwen4: keys and values of the context in 16 bits, or in 8 or 4: not exact, 1.7 or 2.6 times as many tokens fit)
@@ -238,8 +238,8 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let ssd = match a.str("ssd").unwrap_or("auto") { "auto" => None, "on" => Some(true), "off" => Some(false), x => return Err(format!("--ssd {x}: it is auto, on or off")) };
     let tail_checkpoint = match a.str("tail-checkpoint") {
         None | Some("off") => false,
-        Some("on") if tk.family == tok::Family::Tekken => true,
-        Some("on") => return Err("--tail-checkpoint on is for NemoChonk only".into()),
+        Some("on") if matches!(tk.family, tok::Family::Tekken | tok::Family::Muse) => true,
+        Some("on") => return Err("--tail-checkpoint on is for NemoChonk and Muse only".into()),
         _ => return Err("--tail-checkpoint expects on or off".into()),
     };
     let prefill_ahead = match a.str("prefill-ahead") {
