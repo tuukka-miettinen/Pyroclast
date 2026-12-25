@@ -723,18 +723,37 @@ enum Phase { /// nothing written yet
     Call, /// Muse: who the message is for, and between two messages
     Head, Next }
 /// Each lane enforces its own output constraint, including when guessing.
-pub struct Rules { kind: Constraint, pub redrawn: usize }
-enum Constraint { NoCalls(u32), Json(Box<JsonRules>) }
+pub struct Rules { kind: Constraint, pub redrawn: usize, limit: Option<ThoughtLimit> }
+enum Constraint { Text, NoCalls(u32), Json(Box<JsonRules>) }
+
+// Keep the budget separate from the output format. For example a request
+// can both forbid tool calls and bound the length of its thoughts.
+struct ThoughtLimit { open: u32, close: u32, left: usize, inside: bool }
+impl ThoughtLimit {
+    fn take(&mut self, id: u32) {
+        if id == self.close { self.inside = false; }
+        else if id == self.open { self.inside = true; }
+        else if self.inside { self.left = self.left.saturating_sub(1); }
+    }
+}
 /// What the answer may look like: thoughts first if it likes, then JSON (or a tool call, if there are tools).
 struct JsonRules { m: Machine, at: u32, phase: Phase, tools: bool, words: Arc<Words>, /// Muse: what stands in the head so far, and what may stand there
     head: Vec<u8>, heads: Vec<Vec<u8>>, called: bool }
 impl Rules {
     /// With tool_choice=none, ordinary text is unrestricted. No need to
     /// sort the vocabulary or build a grammar for one forbidden token.
-    pub fn no_calls(token: u32) -> Self { Self { kind: Constraint::NoCalls(token), redrawn: 0 } }
-    fn json(r: JsonRules) -> Self { Self { kind: Constraint::Json(Box::new(r)), redrawn: 0 } }
+    pub fn no_calls(token: u32) -> Self { Self { kind: Constraint::NoCalls(token), redrawn: 0, limit: None } }
+    pub fn text() -> Self { Self { kind: Constraint::Text, redrawn: 0, limit: None } }
+    pub fn budget(mut self, n: usize, open: u32, close: u32) -> Self {
+        self.limit = Some(ThoughtLimit { open, close, left: n, inside: false });
+        self
+    }
+    fn forced_end(&self) -> Option<u32> {
+        self.limit.as_ref().filter(|l| l.inside && l.left == 0).map(|l| l.close)
+    }
+    fn json(r: JsonRules) -> Self { Self { kind: Constraint::Json(Box::new(r)), redrawn: 0, limit: None } }
     pub fn label(&self) -> &'static str {
-        match self.kind { Constraint::Json(_) => "JSON", Constraint::NoCalls(_) => "no tool calls" }
+        match self.kind { Constraint::Text => "limited thought", Constraint::Json(_) => "JSON", Constraint::NoCalls(_) => "no tool calls" }
     }
     /// `schema`: None for any JSON object. `think`: whether the answer may begin with thoughts.
     pub fn new(schema: Option<&J>, words: Arc<Words>, think: bool, tools: bool) -> Result<Rules, String> {
@@ -750,18 +769,26 @@ impl Rules {
     }
     /// The answer begins in the middle of a thought.
     pub fn thinking(mut self) -> Self {
+        if let Some(l) = &mut self.limit { l.inside = true; }
         if let Constraint::Json(r) = &mut self.kind { r.phase = Phase::Thinking; }
         self
     }
     pub fn allows(&mut self, id: u32) -> bool {
-        match &mut self.kind { Constraint::NoCalls(call) => id != *call, Constraint::Json(r) => r.allows(id) }
+        if let Some(end) = self.forced_end() { return id == end; }
+        match &mut self.kind { Constraint::Text => true, Constraint::NoCalls(call) => id != *call, Constraint::Json(r) => r.allows(id) }
     }
     pub fn take(&mut self, id: u32) {
+        if let Some(l) = &mut self.limit { l.take(id); }
         if let Constraint::Json(r) = &mut self.kind { r.take(id); }
     }
     pub fn mask(&mut self, logits: &mut [f32]) {
         self.redrawn += 1;
+        if let Some(end) = self.forced_end() {
+            for (i, l) in logits.iter_mut().enumerate() { if i != end as usize { *l = f32::NEG_INFINITY; } }
+            return;
+        }
         match &mut self.kind {
+            Constraint::Text => {},
             Constraint::NoCalls(call) => logits[*call as usize] = f32::NEG_INFINITY,
             Constraint::Json(r) => r.mask(logits),
         }
@@ -999,6 +1026,49 @@ mod tests {
             assert_eq!(r.redrawn, 1);
             for (i, &v) in l.iter().enumerate() {
                 assert_eq!(v, if i == call as usize { f32::NEG_INFINITY } else { 1.0 });
+            }
+        }
+    }
+    #[test] fn no_calls_and_thought_budget_are_independent() {
+        let mut a = Rules::no_calls(7).budget(1, 2, 3).thinking();
+        let mut b = Rules::no_calls(7).budget(0, 2, 3);
+        assert!(a.allows(1) && b.allows(1));
+        a.take(1);
+        assert!(a.allows(3) && !a.allows(1) && b.allows(1));
+        let mut logits = [1.0; 8];
+        a.mask(&mut logits);
+        assert_eq!(logits[3], 1.0);
+        assert_eq!(logits.iter().filter(|v| v.is_finite()).count(), 1);
+        a.take(3);
+        b.take(2);
+        assert!(a.allows(1) && !b.allows(1) && b.allows(3));
+        b.take(3);
+        assert!(!a.allows(7) && !b.allows(7));
+        assert!(a.allows(1) && b.allows(1));
+    }
+    /// A thought ends after so many tokens, and nothing else is touched. Needs a model's tokenizer: PYROCLAST_MODEL.
+    #[test] #[ignore] fn limited_thoughts() {
+        let g = crate::gguf::Gguf::open(std::path::Path::new(&std::env::var("PYROCLAST_MODEL").unwrap())).unwrap();
+        let tk = Arc::new(Tokenizer::load(&g).unwrap());
+        let (words, c) = (Arc::new(Words::new(tk.clone())), tk.c);
+        let word = tk.encode("well")[0];
+        let free = |r: &mut Rules| { let mut l = vec![0f32; tk.len()]; r.mask(&mut l); l.iter().filter(|x| **x == 0.0).count() };
+        for n in [0, 1, 5] {
+            for json in [false, true] {
+                let make = || if json { Rules::new(None, words.clone(), true, false).unwrap() } else { Rules::text() }.budget(n, c.think, c.think_end);
+                // one begins within a thought, the other opens it itself
+                let mut open = make();
+                assert!(open.allows(c.think));
+                open.take(c.think);
+                for mut r in [make().thinking(), open] {
+                    for _ in 0..n { assert!(r.allows(word) && r.allows(c.think_end) && free(&mut r) > 1000); r.take(word); }
+                    assert!(!r.allows(word) && !r.allows(c.eos) && r.allows(c.think_end));
+                    assert_eq!(free(&mut r), 1);
+                    r.take(c.think_end);
+                    assert_eq!(r.allows(word), !json);
+                    if !json { assert_eq!(free(&mut r), tk.len()); for _ in 0..20 { r.take(word); assert!(r.allows(word) && r.allows(c.eos)); } }
+                    else { let b = tk.encode("{")[0]; assert!(r.allows(b)); }
+                }
             }
         }
     }

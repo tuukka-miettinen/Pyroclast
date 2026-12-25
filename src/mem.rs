@@ -30,8 +30,11 @@ pub fn gpu_host(n: usize) -> Result<(*mut u8, Ptr), String> {
         }
     }
 }
+/// Whether gigabytes of experts are page-locked: the first suspect if the driver gives up.
+pub static MUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Says how it went: `n` bytes are page-locked, `left` experts are not.
 pub fn told(n: usize, left: usize, t: std::time::Instant) {
+    if n >= 4 << 30 { MUCH.store(true, std::sync::atomic::Ordering::Relaxed); }
     eprintln!("  page-locked {:.1} GiB of RAM in {:.1} s{}", n as f64 / (1u64 << 30) as f64, t.elapsed().as_secs_f32(),
         if left > 0 { format!("; OS allows no more, {left} experts take a detour") } else { String::new() });
 }
@@ -47,7 +50,7 @@ pub fn lock(p: *mut u8, parts: usize, each: usize, spare: usize) -> usize {
     assert!(each % 4096 == 0);
     let Ok(hold) = big_host(spare) else { return 0 };
     let held = hip::host_register(hold, spare).is_ok();
-    // PYROCLAST_LOCK: GiB at most, to try what a PC with less RAM does
+    // PYROCLAST_LOCK: GiB at most, for PCs whose driver does not cope with more, and to try what a PC with less RAM does
     let parts = std::env::var("PYROCLAST_LOCK").ok().and_then(|v| v.parse::<f64>().ok()).map_or(parts, |g| parts.min((g * (1u64 << 30) as f64) as usize / each));
     let n = if held { (0..parts).take_while(|i| hip::host_register(unsafe { p.add(i * each) }, each).is_ok()).count() } else { 0 };
     if held { hip::host_unregister(hold); }

@@ -165,6 +165,10 @@ impl Engine {
         let ctx = (room / ((LAYERS - SLIDING) * 2 * SLOT)).min(opt.ctx).min(m.ctx) / 1024 * 1024;
         if ctx < 8192 { return Err(format!("not enough VRAM: the model takes {:.1} GiB, and with {:.1} GiB left for other programs there is room for {ctx} tokens only (8192 are needed). Close other programs or use a smaller --reserve", gib(own.get()), opt.reserve)); }
         let desk = (LAYERS - SLIDING) * 2 * ctx * SLOT;
+        if ctx < opt.ctx.min(m.ctx) {
+            eprintln!("  graphics memory: {:.1} GiB, less {:.1} for other programs (--reserve) and {:.1} for the model and its working memory: {:.1} are left for the chat, {ctx} of {} tokens. Every GiB more holds {} more",
+                gib(opt.card), opt.reserve, gib(own.get()), gib(desk), opt.ctx.min(m.ctx), (1 << 30) / ((LAYERS - SLIDING) * 2 * SLOT) / 1000 * 1000);
+        }
         let spared = room.saturating_sub(desk);
         let desk = (get(desk)?, desk);
         for (j, x) in kv.iter_mut().enumerate().filter(|x| full(x.0)).map(|x| x.1).enumerate() { *x = (desk.0 + (2 * j * ctx * SLOT) as Ptr, desk.0 + ((2 * j + 1) * ctx * SLOT) as Ptr); }

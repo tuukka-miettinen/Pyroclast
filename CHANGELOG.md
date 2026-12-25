@@ -2,6 +2,23 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## 0.5.10 - 2026-12-25
+
+**New**
+- The Responses API: `POST /v1/responses`, streamed or not, with thoughts, tool calls and JSON answers, for apps that no longer use chat completions. Also `/v1/models/{id}`, `/v1/context` and more about
+  the model in `/v1/models`. By [CodeXTF2](https://github.com/AlienTekOrigin/Pyroclast/pull/58).
+- `reasoning_budget_tokens` ends the model's thoughts after so many tokens, so that room is left for the answer. Not for Muse Glimmer. After an idea by
+  [KikDaCat](https://github.com/AlienTekOrigin/Pyroclast/pull/47).
+- The start says why a chat or `--chunk` is shorter than asked for, and for Muse Glimmer [where the graphics memory went](https://github.com/AlienTekOrigin/Pyroclast/issues/51).
+- Builds use `ccache` if it is installed. By [noctrex](https://github.com/AlienTekOrigin/Pyroclast/pull/46).
+
+**Fixed**
+- Qwen3.8-Flash-Next starts with draft heads in Q4_0. By [noctrex](https://github.com/AlienTekOrigin/Pyroclast/pull/55).
+- RDNA 2 on Linux: prompts [could hang](https://github.com/AlienTekOrigin/Pyroclast/issues/32). Pyroclast now uses a single hardware queue there, with which ten of ten runs of the person who reported it finished.
+- If the driver gives up at the start after much RAM was page-locked, the message [says what helps](https://github.com/AlienTekOrigin/Pyroclast/issues/48).
+
+[Reports from owners](docs/HARDWARE.md#graphics-cards) of an RX 7800 XT and an RX 9060 XT, the first RDNA 4 card to run a model. The code for the graphics card is the same as in 0.5.9, and so are the speeds. [Checks](docs/bench-results/v0.5.10/README.md).
+
 ## 0.5.9 - 2026-12-24
 
 **Faster**

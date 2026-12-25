@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast 0.5.9 through [`1480353`](https://github.com/AlienTekOrigin/Pyroclast/commit/148035396363f819edfb7fe3e6d065cda5c05af5).
+This fork includes AlienTekOrigin/Pyroclast 0.5.10 through [`2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 

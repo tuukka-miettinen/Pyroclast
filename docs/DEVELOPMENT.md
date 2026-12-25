@@ -33,6 +33,7 @@ python tools\readme_art.py                # redraws the charts from the saved re
 ```
 
 The build contains GPU code for ten chips. `PYROCLAST_CHIPS=gfx1201` (a list with commas) builds only what you need.
+The kernel compiles go through `ccache` when it is on PATH; `PYROCLAST_CCACHE=0` turns that off and `PYROCLAST_CCACHE=<path>` names one.
 
 Stop the server before `same` and `check`: only one engine fits on the graphics card. Both use the engine's own source as
 text unless you pass `--text FILE`; compare two versions with the same file. The rules for changes are in [AGENTS.md](../AGENTS.md).

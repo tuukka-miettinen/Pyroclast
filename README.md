@@ -31,10 +31,12 @@ The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/RE
 measures how the number of active clients affects total throughput and the
 speed of each stream on the December 23 Mainframe build.
 
-## Upstream 0.5.9
+## Upstream 0.5.10
 
-The Linux fork includes [AlienTekOrigin/Pyroclast at `1480353`](https://github.com/AlienTekOrigin/Pyroclast/commit/148035396363f819edfb7fe3e6d065cda5c05af5).
-This update adds [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
+The Linux fork includes [AlienTekOrigin/Pyroclast at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d).
+The [Responses API](docs/USAGE.md#api) now uses the same scheduler as chat
+completions. Each request can set its own reasoning budget and priority.
+This update also includes [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
 and [Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next), both with image support.
 Use a single slot for either model. If you omit `--ctx`, Pyroclast now aims
 for the model's longest context that fits. The Mainframe service sets its
@@ -163,7 +165,7 @@ The original project and license are credited below. The following original READ
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.9-257de0" alt="Version 0.5.9"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.10-257de0" alt="Version 0.5.10"></a>
   <a href="docs/HARDWARE.md"><img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%202%20and%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3; RDNA 2 and 4 experimental"></a>
   <a href="docs/HARDWARE.md#ram-and-system"><img src="https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux-0078D4" alt="Windows 11 and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>

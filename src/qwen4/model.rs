@@ -268,7 +268,7 @@ impl Loader<'_> {
         let d = if self.eight(self.g.tensor(down)?) { self.q8(down, WIDE, n, LOW, Order::Plain)? } else { self.half(&[(down.into(), LOW, Order::Plain)], WIDE)? };
         let inj = if apart {
             let t = self.g.tensor(&rows)?;
-            let v = if t.ty == gguf::Q8_0 { from_q8(self.g.read(t, 0, t.count(), &mut Aligned::new())?) } else { self.g.floats(&rows)? };
+            let v = if t.ty == gguf::Q8_0 { from_q8(self.g.read(t, 0, t.count(), &mut Aligned::new())?) } else if t.ty == gguf::Q4_0 { from_q8(&as_q8(t, self.g.read(t, 0, t.count(), &mut Aligned::new())?)) } else { self.g.floats(&rows)? };
             if v.len() != 4 * WIDE { return Err(format!("{rows}: expected {} values, found {}", 4 * WIDE, v.len())); }
             self.dev(&v)
         } else if inject {
@@ -464,8 +464,10 @@ fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: 
                     let (e, i) = (e0 + i * 256 / n, i * 256 % n);
                     let more = store.apart.get(*b).map_or(std::ptr::null_mut(), |&(p, each)| p.wrapping_add(e * each));
                     let to = kq::parts_of(store.load_to(b * EXPERTS + e), more, kind, *which == 2);
-                    // Flash-Next's draft head has experts in 8 bits: rounded, its guesses are all checked
+                    // Flash-Next's draft head has experts in 8 or 4 bits: rounded, its guesses are all checked
                     let block = if t.ty == ty { kq::read(ty, x) } else {
+                        let own;
+                        let x = if t.ty == gguf::Q4_0 { own = as_q8(t, x); &own } else { x };
                         let mut w = [0f32; 256];
                         for (w, x) in w.chunks_exact_mut(32).zip(x.chunks_exact(34)) { let s = f16_to_f32(u16::from_le_bytes([x[0], x[1]])); for j in 0..32 { w[j] = x[2 + j] as i8 as f32 * s; } }
                         kq::round(ty, &w)
@@ -746,7 +748,7 @@ impl Loader<'_> {
         let ty = |t: &str| self.g.tensor(&format!("blk.{b}.ffn_{t}_exps.weight")).map(|t| t.ty);
         let (g, u, d) = (ty("gate")?, ty("up")?, ty("down")?);
         if NEXT {
-            if b == BLOCKS && [g, u, d] == [gguf::Q8_0; 3] { return Ok(kq::NEXT as u8); } // see `run`
+            if b == BLOCKS && ([g, u, d] == [gguf::Q8_0; 3] || [g, u, d] == [gguf::Q4_0; 3]) { return Ok(kq::NEXT as u8); } // see `run`: rounded into this kind
             return Sort::Next.find(g, d).filter(|_| g == u).map(|k| k as u8).ok_or_else(|| format!("block {b}: experts of types {g}, {u}, {d}. Of this model only UD-Q4_K_XL is supported"));
         }
         // a draft head in a file of its own may be of the other sort

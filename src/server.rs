@@ -20,6 +20,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 fn model(sh: &Shared) -> (&str, &'static str) {
     (&sh.name, KINDS[sh.kind.load(SeqCst)].1)
 }
+fn model_details(sh: &Shared) -> String {
+    let ctx = sh.ready.get().map_or(0, |x| x.1);
+    let input = if sh.sees.load(SeqCst) { "[\"text\",\"image\"]" } else { "[\"text\"]" };
+    format!("{{\"id\":{},\"object\":\"model\",\"created\":0,\"owned_by\":\"pyroclast\",\"context_length\":{ctx},\"max_model_len\":{ctx},\"meta\":{{\"n_ctx\":{ctx}}},\"architecture\":{{\"input_modalities\":{input},\"output_modalities\":[\"text\"]}}}}", q(model(sh).0))
+}
 const KINDS: [(Family, &str); 4] = [(Family::Tekken, "nemochonk"), (Family::Qwen, "qwen4"), (Family::Muse, "muse"), (Family::DeepSeek, "deepseek")];
 fn kind(f: Family) -> usize { KINDS.iter().position(|k| k.0 == f).unwrap() }
 const MAX_BODY: usize = 256 << 20;
@@ -71,7 +76,7 @@ struct Job { priority: i32, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec
 enum Event { Piece(Piece), Done(Report), Failed(String) }
 #[derive(Clone)]
 /// drafted/accepted: tokens guessed ahead and kept (MTP head and repeated text together), llama.cpp's draft_n / draft_n_accepted.
-struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, drafted: usize, accepted: usize, read_ms: f64, write_ms: f64 }
+struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, thought: usize, drafted: usize, accepted: usize, read_ms: f64, write_ms: f64 }
 impl Report {
     fn usage(&self) -> String {
         format!("{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{},\"prompt_tokens_details\":{{\"cached_tokens\":{}}}}}", self.prompt, self.written, self.prompt + self.written, self.cached)
@@ -431,6 +436,11 @@ impl Server {
     }
 }
 
+/// Whether the prompt ends within a thought. Some models have a line break after the mark, so what the chat code has begun counts as well.
+fn within_thought(ids: &[u32], begun: &[u32], tk: &Tokenizer) -> bool {
+    tk.family != Family::Muse && (ids.last() == Some(&tk.c.think) || begun.contains(&tk.c.think) && !begun.contains(&tk.c.think_end))
+}
+
 struct RequestState<'a> {
     job: Job,
     answer: Answer,
@@ -443,6 +453,8 @@ struct RequestState<'a> {
     read_ms: f64,
     first: Option<Instant>,
     n: usize,
+    thinking: bool,
+    thought: usize,
     input: u32,
     over: bool,
     wrote: Vec<u32>,
@@ -482,10 +494,11 @@ impl<'a> RequestState<'a> {
             Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
         };
         let input = *job.ids.last().unwrap();
+        let thinking = within_thought(&job.ids, &job.begun, tk);
         let wrote = std::mem::take(&mut job.begun);
         let mut r = Self {
             job, answer, seen, swapped, cached, prepared: reading.is_none(), reading, start, read_ms: 0.0, first: None,
-            n: 0, input, over: false, wrote, said: Default::default(), stats: Stats::default(),
+            n: 0, thinking, thought: 0, input, over: false, wrote, said: Default::default(), stats: Stats::default(),
             running: Some(running), decoding: None,
         };
         if r.reading.is_none() { r.ready(sh); }
@@ -505,7 +518,7 @@ impl<'a> RequestState<'a> {
         self.stats.lookups += s.lookups;
     }
     fn lane<'b>(&'b mut self, slot: usize, tk: &'b Tokenizer, sh: &'b Shared) -> Lane<'b> {
-        let Self { job, answer, first, n, over, wrote, said, input, .. } = self;
+        let Self { job, answer, first, n, thinking, thought, over, wrote, said, input, .. } = self;
         let to = &job.to;
         let cancel = &job.cancel;
         let next = *input;
@@ -518,6 +531,14 @@ impl<'a> RequestState<'a> {
             sh.tokens.fetch_add(1, Relaxed);
             *over = !answer.token(id, tk.bytes(id), tk.is_special(id), &mut out);
             if id != tk.c.eos { wrote.push(id); }
+            // The token counter lives with the request, even if it is parked
+            // and later resumes in a different slot. Muse uses message types.
+            if tk.family == Family::Muse {
+                if let Some(piece) = out.last() { *thinking = matches!(piece, Piece::Think(_)); }
+                if *thinking { *thought += 1; }
+            } else if id == tk.c.think { *thinking = true; }
+            else if id == tk.c.think_end { *thinking = false; }
+            else if *thinking { *thought += 1; }
             for p in out.drain(..) {
                 match &p { Piece::Think(t) => said.0 += t, Piece::Text(t) => said.1 += t, Piece::Call { name, args } => said.2.push((name.clone(), args.clone())) }
                 if to.send(Event::Piece(p)).is_err() { cancel.store(true, SeqCst); }
@@ -526,7 +547,7 @@ impl<'a> RequestState<'a> {
         }) }
     }
     fn finish(mut self, e: &dyn Engine, sh: &Shared) {
-        let Self { job, mut answer, over, wrote, said, n, cached, first, stats: s, read_ms, seen, swapped, .. } = self;
+        let Self { job, mut answer, over, wrote, said, n, thought, cached, first, stats: s, read_ms, seen, swapped, .. } = self;
         if job.cancel.load(Relaxed) { return; }
         if !over {
             let mut out = vec![];
@@ -538,7 +559,7 @@ impl<'a> RequestState<'a> {
             sh.memory.write().unwrap().add(key, wrote);
         }
         let finish = if !over { "length" } else if answer.calls > 0 { "tool_calls" } else { "stop" };
-        let r = Report { finish, prompt: job.ids.len(), cached, written: n, drafted: s.guesses as usize, accepted: s.right as usize, read_ms, write_ms: first.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) };
+        let r = Report { finish, prompt: job.ids.len(), cached, written: n, thought, drafted: s.guesses as usize, accepted: s.right as usize, read_ms, write_ms: first.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) };
         *sh.last.lock().unwrap() = r.timings();
         sh.pp_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
         sh.pp_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
@@ -685,15 +706,20 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
                 s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{b}", b.len(), if keep { "keep-alive" } else { "close" }).as_bytes())?
             }
             ("GET", "/models") => {
+                reply(&mut s, Some(&rq), 200, &format!("{{\"object\":\"list\",\"data\":[{}]}}", model_details(sh)))?
+            }
+            ("GET", p) if p.strip_prefix("/models/").is_some_and(|id| id == model(sh).0) => reply(&mut s, Some(&rq), 200, &model_details(sh))?,
+            ("GET", "/context") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
-                reply(&mut s, Some(&rq), 200, &format!("{{\"object\":\"list\",\"data\":[{{\"id\":\"{}\",\"object\":\"model\",\"created\":0,\"owned_by\":\"pyroclast\",\"context_length\":{ctx}}}]}}", model(sh).0))?
+                reply(&mut s, Some(&rq), 200, &format!("{{\"model\":{},\"n_ctx\":{ctx},\"context_length\":{ctx}}}", q(model(sh).0)))?
             }
             ("GET", "/props") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
                 reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.parallel.load(SeqCst), sh.sees.load(SeqCst)))?
             }
-            ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs)? { true => {} false => return Ok(()) },
-            (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/props" | "/chat/completions") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
+            ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
+            ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
+            (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/context" | "/props" | "/chat/completions" | "/responses") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
             _ => reply(&mut s, Some(&rq), 404, &fail("not_found", "not found"))?,
         }
         if !rq.keep { return Ok(()); }
@@ -758,10 +784,8 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
         Some(schema) if p.start == prompt::Start::Text => {
             if b.get("messages").and_then(|m| m.arr().last()).is_some_and(|m| m.get("role").and_then(|r| r.str()) == Some("assistant")) { return Err(bad("response_format cannot be combined with an answer that is already begun".into())); }
             let words = sh.words.get_or_init(|| Arc::new(Words::new(tk.clone()))).clone();
-            // some models have line breaks after these marks, so what the chat code has begun counts as well
-            let (thought, over) = (p.begun.contains(&tk.c.think), p.begun.contains(&tk.c.think_end));
-            let r = Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?;
-            Some(if thought && !over || p.ids.last() == Some(&tk.c.think) { r.thinking() } else { r })
+            let over = p.begun.contains(&tk.c.think_end);
+            Some(Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?)
         }
         // Hiding the schemas alone still lets the model invent a call.
         // NemoChonk and Qwen4 start every tool call with a dedicated token.
@@ -769,6 +793,17 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
             && b.get("tool_choice").and_then(J::str) == Some("none") => Some(Rules::no_calls(tk.c.calls)),
         _ => None,
     };
+    // llama.cpp's names and meaning: 0 = no thoughts, -1 = no limit
+    let budget = match b.get("reasoning_budget_tokens").or(b.get("thinking_budget_tokens")) {
+        None => None,
+        Some(v) => match v.num().filter(|n| n.fract() == 0.0 && *n >= -1.0) { Some(n) => (n >= 0.0).then_some(n as usize), None => return Err(bad("'reasoning_budget_tokens' must be a whole number, or -1 for no limit".into())) },
+    };
+    let rules = match (rules, budget) {
+        (_, Some(_)) if tk.family == Family::Muse => return Err(bad("'reasoning_budget_tokens' is not supported for Muse Glimmer: use reasoning_effort".into())),
+        (rules, Some(n)) => Some(rules.unwrap_or_else(Rules::text).budget(n, tk.c.think, tk.c.think_end)),
+        (r, None) => r,
+    };
+    let rules = rules.map(|r| if within_thought(&p.ids, &p.begun, tk) { r.thinking() } else { r });
     // room for at least a short answer; the wording is the one clients know from llama.cpp
     if p.ids.len() + 64 > ctx { return Err(("exceed_context_size_error", format!("request ({} tokens) exceeds the available context size ({ctx} tokens), try increasing it", p.ids.len()))); }
     let max = match b.get("max_completion_tokens").or(b.get("max_tokens")) { None => usize::MAX, Some(v) => v.num().filter(|&n| n >= 1.0).ok_or_else(|| bad("'max_tokens' must be at least 1".into()))? as usize };
@@ -776,9 +811,10 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
 }
 
 /// Returns whether the connection can be used again.
-fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<bool> {
+fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, responses: bool) -> std::io::Result<bool> {
     let _active = Count::new(&sh.active);
     let b = match std::str::from_utf8(&rq.body).map_err(|e| e.to_string()).and_then(J::parse) { Ok(b) => b, Err(e) => { reply(s, Some(rq), 400, &fail("invalid_request_error", &format!("bad JSON: {e}")))?; return Ok(rq.keep); } };
+    let b = if !responses { b } else { match crate::responses::to_chat(&b) { Ok(b) => b, Err(e) => { reply(s, Some(rq), 400, &fail("invalid_request_error", &e))?; return Ok(rq.keep); } } };
     let (tk, ctx) = loop {
         if let Some(x) = sh.ready.get() { break x; }
         if gone(s) { return Ok(false); }
@@ -797,7 +833,8 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>) -> std
         _ => { reply(s, Some(rq), 400, &fail("invalid_request_error", "priority must be an integer from -100 to 100"))?; return Ok(rq.keep); }
     };
     if jobs.send(Job { priority, begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
-    let r = if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
+    let r = if responses { answer(s, rq, &events, &mut crate::responses::Writer::new(stream, id.rsplit("pyro").next().unwrap_or(&id), made, &model)) }
+        else if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to
     r.map(|k| k.unwrap_or(false))
 }
@@ -844,6 +881,31 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
     }
 }
 
+/// The answer to a Responses API request, streamed or whole.
+fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::responses::Writer) -> std::io::Result<Option<bool>> {
+    if w.stream { s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n{}", cors(Some(rq)), w.start()).as_bytes())?; }
+    let mut seen = Instant::now();
+    loop {
+        let Some(mut e) = next(s, ev, &mut seen) else { return Ok(None) };
+        let mut o = String::new();
+        loop {
+            match e {
+                Event::Piece(p) => o += &w.piece(p),
+                Event::Failed(x) if w.stream => { s.write_all((o + &w.failed(&x)).as_bytes())?; return Ok(Some(false)); }
+                Event::Failed(x) => { reply(s, Some(rq), 500, &fail("engine_error", &x))?; return Ok(Some(rq.keep)); }
+                Event::Done(r) => {
+                    let end = w.finish(r.finish, r.prompt, r.cached, r.written, r.thought);
+                    if w.stream { s.write_all((o + &end).as_bytes())?; return Ok(Some(false)); }
+                    reply(s, Some(rq), 200, &end)?;
+                    return Ok(Some(rq.keep));
+                }
+            }
+            match ev.try_recv() { Ok(x) => e = x, Err(_) => break }
+        }
+        if !o.is_empty() { s.write_all(o.as_bytes())?; }
+    }
+}
+
 fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: u64, model: &str) -> std::io::Result<Option<bool>> {
     let (mut think, mut text, mut calls) = (String::new(), String::new(), vec![]);
     let mut seen = Instant::now();
@@ -871,7 +933,7 @@ mod tests {
 
     #[test]
     fn timings_carries_draft_tokens() {
-        let r = Report { finish: "stop", prompt: 100, cached: 40, written: 30, drafted: 12, accepted: 7, read_ms: 50.0, write_ms: 200.0 };
+        let r = Report { finish: "stop", prompt: 100, cached: 40, written: 30, thought: 0, drafted: 12, accepted: 7, read_ms: 50.0, write_ms: 200.0 };
         let t = r.timings();
         assert!(t.contains("\"draft_n\":12"), "{t}");
         assert!(t.contains("\"draft_n_accepted\":7"), "{t}");

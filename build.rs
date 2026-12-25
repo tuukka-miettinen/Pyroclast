@@ -17,7 +17,7 @@ fn first(paths: Vec<PathBuf>, what: &str) -> PathBuf {
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for key in ["PYROCLAST_ROCM", "PYROCLAST_CLANG", "PYROCLAST_DEVICE_LIBS"] { println!("cargo:rerun-if-env-changed={key}"); }
+    for key in ["PYROCLAST_ROCM", "PYROCLAST_CLANG", "PYROCLAST_DEVICE_LIBS", "PYROCLAST_CCACHE"] { println!("cargo:rerun-if-env-changed={key}"); }
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-changed=src/qwen4/grids.rs");
     std::fs::write(out.join("grids.h"), grids::header()).unwrap();
@@ -42,6 +42,19 @@ fn main() {
     let as_rdna4 = std::env::var_os("CARGO_FEATURE_AS_RDNA4").is_some();
     let as_rdna2 = std::env::var_os("CARGO_FEATURE_AS_RDNA2").is_some(); // the same for RDNA 2
     if as_rdna2 && as_rdna4 { panic!("as-rdna2 and as-rdna4 exclude each other"); }
+    // PYROCLAST_CCACHE: path (or "1" for one on PATH, "0" to turn it off); unset uses one on PATH if it starts.
+    let ccache = match std::env::var("PYROCLAST_CCACHE") {
+        Ok(v) if matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false") => None,
+        Ok(v) => {
+            let p = if v == "1" { PathBuf::from(if cfg!(windows) { "ccache.exe" } else { "ccache" }) } else { PathBuf::from(&v) };
+            if !runs(&p) { panic!("PYROCLAST_CCACHE={v}: ccache could not be started"); }
+            Some(p)
+        }
+        Err(_) => {
+            let p = PathBuf::from(if cfg!(windows) { "ccache.exe" } else { "ccache" });
+            runs(&p).then_some(p)
+        }
+    };
     let chips: Vec<String> = match std::env::var("PYROCLAST_CHIPS") {
         Ok(c) => c.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         Err(_) => CHIPS.iter().filter(|c| !(as_rdna4 || as_rdna2) || c.starts_with("gfx110")).map(|c| c.to_string()).collect(),
@@ -55,8 +68,12 @@ fn main() {
         s.spawn(|| while let Some((name, chip)) = jobs.get(next.fetch_add(1, Relaxed)) {
             // qwen4k, qwen4k3, qwen4km, qwen4n, qwen4i: the kernels of Qwen4 once more, for 4-bit files, 3-bit files, files with mixed experts, files with NVFP4 experts and files with experts in i-quants; qwen4f: for Qwen3.8-Flash-Next
             let src = root.join("kernels").join(format!("{}.cpp", if name.starts_with("qwen4") { "qwen4" } else { name }));
-            let st = Command::new(&clang)
-                .args(["-x", "hip", "--offload-device-only", "--no-gpu-bundle-output"])
+            let mut cmd = match &ccache {
+                Some(c) => { let mut cmd = Command::new(c); cmd.arg(&clang); cmd }
+                None => Command::new(&clang),
+            };
+            let st = cmd
+                .args(["-c", "-x", "hip", "--offload-device-only", "--no-gpu-bundle-output"])
                 .arg(format!("--offload-arch={chip}"))
                 .args(["-nogpuinc", "-nostdinc", "-O3", "-std=c++20", "-ffp-contract=fast", "-fno-math-errno"])
                 .args(["-mno-wavefrontsize64", "-Wall", "-Wno-unused-function"])
@@ -79,4 +96,11 @@ fn main() {
     });
     let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\"), include_bytes!(\"qwen4k3-{c}.co\"), include_bytes!(\"qwen4i-{c}.co\"), include_bytes!(\"qwen4km-{c}.co\"), include_bytes!(\"deepseek-{c}.co\"), include_bytes!(\"qwen4f-{c}.co\")),\n")).collect();
     std::fs::write(out.join("codes.rs"), format!("&[\n{list}]\n")).unwrap();
+}
+
+/// Whether a program starts and exits successfully (probing for ccache).
+fn runs(program: &std::path::Path) -> bool {
+    Command::new(program).arg("--version")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().is_ok_and(|s| s.success())
 }

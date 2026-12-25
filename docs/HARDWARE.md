@@ -12,14 +12,16 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 | --- | --- | --- | --- |
 | ✅ | **RX 7900 XTX** | 24 GB | RDNA 3, `gfx1100` |
 | ✅ | **RX 7900 XT**, with 4-bit Qwen4 | 20 GB | RDNA 3, `gfx1100` |
+| ✅ | **RX 7800 XT**, with NemoChonk | 16 GB | RDNA 3, `gfx1101` |
+| ✅ | **RX 9060 XT**, with 3-bit Qwen4 | 16 GB | RDNA 4, `gfx1200` |
 | ✅ | **RX 6800 XT**, with NemoChonk and 4-bit Qwen4 | 16 GB | RDNA 2, `gfx1030` |
 | 🟡 | RX 7900 GRE | 16 GB | RDNA 3, `gfx1100` |
 | 🟡 | Radeon PRO W7900, W7800 | 48, 32 GB | RDNA 3, `gfx1100` |
-| 🟡 | RX 7800 XT, RX 7700 XT, RX 7700, Radeon PRO W7700 | 16, 12, 16, 16 GB | RDNA 3, `gfx1101` |
+| 🟡 | RX 7700 XT, RX 7700, Radeon PRO W7700 | 12, 16, 16 GB | RDNA 3, `gfx1101` |
 | 🟡 | RX 7600 XT, RX 7600 | 16, 8 GB ⚠️ | RDNA 3, `gfx1102` |
 | 🧪 | RX 9070 XT, RX 9070, RX 9070 GRE | 16 GB | RDNA 4, `gfx1201` |
 | 🧪 | Radeon AI PRO R9700, R9600 | 32 GB | RDNA 4, `gfx1201` |
-| 🧪 | RX 9060 XT, RX 9060, RX 9050 | 16, 8 ⚠️, 8 GB ⚠️ | RDNA 4, `gfx1200` |
+| 🧪 | RX 9060, RX 9050 | 8 GB ⚠️ | RDNA 4, `gfx1200` |
 | 🧪 | Graphics inside Ryzen processors, such as Radeon 780M, 890M, 8060S | shared with the PC | RDNA 3 and 3.5, `gfx1103`, `gfx1150` to `gfx1153` |
 | 🧪 | RX 6950 XT, RX 6900 XT, RX 6800, Radeon PRO W6800 | 16, 16, 16, 32 GB | RDNA 2, `gfx1030` |
 | 🧪 | RX 6750 XT, RX 6700 XT, RX 6700 | 12, 12, 10 GB | RDNA 2, `gfx1031` |
@@ -27,10 +29,11 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 | ❌ | RX 9050 with 4 GB, RX 6500 XT, RX 6400, RX 5000 and older, RDNA 2 inside processors, NVIDIA, Intel | | |
 
 - ✅ **Tested.** Unless it says otherwise, the speeds on this page were measured on the RX 7900 XTX. On the RX 6800 XT its owner ran `probe`, `check` and
-  `bench`, not the server or pictures. The RX 7900 XT was used with the server and OpenCode; no `check` or pictures were reported.
-- 🟡 **Should work, but nobody has tried it on such a card yet.** With NemoChonk, the GPU code for these chips gives bit-identical results on an RX 7900 XTX.
+  `bench`, not the server or pictures; the same goes for the [RX 7800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/49) and the [RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/44). The RX 7900 XT was used with the server and OpenCode; no `check` or pictures were reported.
+- 🟡 **Should work, but nobody has reported trying it on such a card yet.** With NemoChonk, the GPU code for these chips gives bit-identical results on an RX 7900 XTX.
 - 🧪 **Experimental.** RDNA 4 has its own code for its matrix units, tested by imitating them on an RX 7900 XTX. An RX 9070 XT has run `probe`, the test without a model, and
-  [everything it shows is as expected](https://github.com/AlienTekOrigin/Pyroclast/issues/38); a model has not run on RDNA 4 yet.
+  [everything it shows is as expected](https://github.com/AlienTekOrigin/Pyroclast/issues/38). On an RX 9060 XT 3-bit Qwen4 passes `check`. NemoChonk and Qwen4 Unbound have run on
+  another RX 9070 XT, but [only with `PYROCLAST_LOCK=0`](https://github.com/AlienTekOrigin/Pyroclast/issues/48), in a version its owner had changed.
   For the graphics inside processors, the RDNA 3 code (`gfx1103`) gave the right results on that card too; the RDNA 3.5 code has only been compiled.
 - 🧪 **RDNA 2 (RX 6000) has no matrix units.** Ordinary instructions do their work, so it reads prompts more slowly. That code
   [passed all checks on an RX 7900 XTX](bench-results/2026-12-21-rdna2/README.md), and `probe` and `check` on [an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md) with Windows 10. AMD's [list for Windows](https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/system-requirements.html)
@@ -81,6 +84,15 @@ it does not work.
 
 Version 0.2.0 read NemoChonk prompts at 903 tok/s there, because the processor got too much of the work.
 [Pyroclast now measures the processor at the start](bench-results/2026-12-22-processor-timing/README.md) and gives it less to do.
+
+Two more 16 GB cards, at 8,000 tokens and also measured by their owners in December 2026:
+
+| | Reads | Writes |
+| --- | ---: | ---: |
+| [RX 7800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/49), Ryzen 9 9950X, 64 GB of RAM, Linux: NemoChonk, 0.5.4 | 2,956 to 2,987 tok/s | 77 to 83 tok/s |
+| [RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/44), Core i5-14600KF, 32 GB of DDR4, Windows 11: Qwen4, 3-bit, 0.5.2, first round | 2,147 tok/s | 98 tok/s |
+
+`bench` writes about its own source code, where few guesses are right; chats are usually faster.
 
 An RX 7900 XT with a Ryzen 7 7700 and **32 GB of RAM**, with 4-bit Qwen4, [measured by its owner](https://github.com/AlienTekOrigin/Pyroclast/issues/29) in December 2026 with a version between 0.2.0 and 0.2.2:
 
@@ -174,6 +186,8 @@ are as good as with enough RAM. The same imitated PCs as above, with AVX-512:
 | ✅ | **Ryzen 7 5700X**, on [Linux](LINUX-PORT.md#ryzen-7-5700x-on-ubuntu), tested by [tuukka-miettinen](https://github.com/tuukka-miettinen) | AVX2 |
 | ✅ | **Ryzen 7 5800X3D**, on Windows 10, [with an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md) | AVX2 |
 | ✅ | **Ryzen 7 7700**, on Windows 11, [with an RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/29) | AVX-512 |
+| ✅ | **Ryzen 9 9950X**, on Linux, [with an RX 7800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/49) | AVX-512 |
+| ✅ | **Core i5-14600KF**, on Windows 11, [with an RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/44) | AVX2 |
 | 🟡 | Other Ryzen 7000, 8000G and 9000, Ryzen AI 300, Threadripper 7000 and 9000 | AVX-512 |
 | 🟡 | Intel Core of the 11th generation, Core X from the 7000 series on, Xeon Scalable | AVX-512 |
 | 🟡 | Other Ryzen 1000 to 5000, Threadripper 1000 to 5000 | AVX2 |

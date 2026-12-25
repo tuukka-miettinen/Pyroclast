@@ -1,5 +1,5 @@
 """Tests a running Pyroclast server from outside, the way opencode uses it. Prints one line per check."""
-import base64, http.client, json, socket, struct, sys, threading, time, urllib.error, urllib.request, zlib
+import base64, http.client, json, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 B = "http://127.0.0.1:8083"
 bad = 0
@@ -112,6 +112,44 @@ check("wrong requests get error 400", [post(x)[0] for x in ({}, {"messages": []}
 check("web pages from elsewhere are refused", post({"messages": [u("x")]}, {"Origin": "https://example.com"})[0] == 403 and post({"messages": [u("x")]}, {"Host": "evil.example"})[0] == 403)
 c, r = post({"messages": [u("word " * (h["max_ctx"] + 50000))]})
 check("too long a prompt", c == 400 and "exceeds the available context size" in r["error"]["message"], r["error"]["message"][:80])
+# a limit for the thoughts
+puzzle = {"messages": [u("Three friends share 47 sweets so that each gets a different prime number of them. How many ways are there? Think it through carefully.")], "temperature": 0, "max_tokens": 900, "reasoning_effort": "high"}
+if arch == "muse": check("a limit for the thoughts is refused", post({**puzzle, "reasoning_budget_tokens": 40})[0] == 400)
+else:
+    most = lambda n: post({**puzzle, "reasoning_budget_tokens": n, "max_tokens": 300})[1]["choices"][0]["message"]
+    a, z = most(40), most(0)
+    check("a limit for the thoughts", 20 < len(a["reasoning_content"]) < 400 and len(a["content"]) > 5 and not z.get("reasoning_content", "").strip() and len(z["content"]) > 5, f"{len(a['reasoning_content'])} characters of thought, then: " + a["content"][:60].replace("\n", " "))
+    a, z = stream({**puzzle, "max_tokens": 200}), stream({**puzzle, "max_tokens": 200, "reasoning_budget_tokens": 100000})
+    check("a limit that is not reached changes nothing", (a["text"], a["think"]) == (z["text"], z["think"]) or arch == "deepseek", f"{len(a['think'])} characters of thought")
+    check("wrong limits get error 400", [post({**puzzle, "reasoning_budget_tokens": x})[0] for x in (-2, 1.5, "many")] == [400] * 3)
+
+# OpenAI's Responses API
+def responses(body, port=8083):
+    r = urllib.request.Request(B + "/v1/responses", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    try: f = urllib.request.urlopen(r, timeout=300)
+    except urllib.error.HTTPError as e: return e.code, json.load(e)
+    if not body.get("stream"): return 200, json.load(f)
+    ev = [json.loads(l[6:]) for l in f.read().decode("utf8").splitlines() if l.startswith("data: ")]
+    return ev, ev[-1].get("response")
+said = lambda r: "".join(p["text"] for o in r["output"] if o["type"] == "message" for p in o["content"])
+c, r = responses({"instructions": "Answer with the number only.", "input": "What is 17 * 23?", "temperature": 0, "reasoning": {"effort": "low"}, "previous_response_id": None})
+k = r["usage"]
+check("responses: an answer", c == 200 and r["status"] == "completed" and "391" in said(r) and k["total_tokens"] == k["input_tokens"] + k["output_tokens"] and (k["output_tokens_details"]["reasoning_tokens"] > 0) == any(o["type"] == "reasoning" for o in r["output"]), f"{said(r)[:40]!r}, {k['output_tokens_details']['reasoning_tokens']} of {k['output_tokens']} tokens thought")
+flat = [{"type": "function", **t["function"]} for t in T]
+m = [{"role": "user", "content": [{"type": "input_text", "text": "What is the weather in Oslo? Use the tool."}]}]
+ev, r = responses({"input": m, "tools": flat, "temperature": 0, "stream": True})
+calls = [o for o in r["output"] if o["type"] == "function_call"]
+check("responses: a streamed tool call", [e["sequence_number"] for e in ev] == list(range(len(ev))) and ev[-1]["type"] == "response.completed" and [json.loads(o["arguments"]) for o in calls] == [{"city": "Oslo"}], f"{len(ev)} events")
+ev, r = responses({"input": m + r["output"] + [{"type": "function_call_output", "call_id": calls[0]["call_id"], "output": "-3 C, snow"}], "tools": flat, "temperature": 0, "stream": True})
+k = r["usage"]
+check("responses: the answer from its result, the chat not read again", "3" in said(r) and "".join(e["delta"] for e in ev if e["type"] == "response.output_text.delta") == said(r) and k["input_tokens"] - k["input_tokens_details"]["cached_tokens"] < 70, f"read {k['input_tokens'] - k['input_tokens_details']['cached_tokens']} of {k['input_tokens']} tokens; " + said(r)[:70].replace("\n", " "))
+c, r = responses({"input": "Ada Lovelace was 36 years old and lived in London. Put that into the fields name, age and city.", "temperature": 0, "text": {"format": {"type": "json_schema", "name": "p", "schema": {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}, "city": {"type": "string"}}, "required": ["name", "age", "city"], "additionalProperties": False}}}})
+check("responses: JSON by a schema", c == 200 and json.loads(said(r)) == {"name": "Ada Lovelace", "age": 36, "city": "London"})
+c, r = responses({"input": "Tell me a story.", "max_output_tokens": 20})
+check("responses: limits and errors", r["status"] == "incomplete" and r["usage"]["output_tokens"] == 20 and [responses(x)[0] for x in ({}, {"input": "x", "previous_response_id": "resp_1"}, {"input": [{"type": "item_reference", "id": "x"}]})] == [400] * 3)
+one = get("/v1/models/" + urllib.parse.quote(h["model"]))
+check("model details", one == get("/v1/models")["data"][0] and one["meta"]["n_ctx"] == one["max_model_len"] == get("/v1/context")["n_ctx"] == h["max_ctx"] and ("image" in one["architecture"]["input_modalities"]) == h["vision"])
+
 # answers that must be JSON
 text = lambda r: r["choices"][0]["message"]["content"]
 def form(schema): return {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": schema}}

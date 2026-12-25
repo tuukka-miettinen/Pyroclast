@@ -9,7 +9,7 @@
 <table>
 <tr><td nowrap><b>opencode</b></td><td>Tested with NemoChonk, including tools and pictures, and briefly with both Qwen4 files. Not tried with Muse Glimmer yet</td></tr>
 <tr><td nowrap><b>Other OpenAI-compatible apps</b></td><td>Should work with the address <code>http://127.0.0.1:8083/v1</code> and any API key</td></tr>
-<tr><td><b>Apps that need <code>/v1/completions</code>, <code>/v1/responses</code> or embeddings</b></td><td>No: only chat completions are offered</td></tr>
+<tr><td><b>Apps that need <code>/v1/completions</code> or embeddings</b></td><td>These endpoints are not offered</td></tr>
 </table>
 
 ## opencode
@@ -135,11 +135,27 @@ are left out on purpose: they are only for the command line.
 | `--draft` | found by itself | a draft folder for NemoChonk, a draft file for Qwen4, Qwen3.8-Flash-Next, Muse or DeepSeek, or `off` |
 | `--eyes` | found by itself | picture reader file, or `off` |
 
+**Which `--reserve`?** What it keeps free is never used for the chat, so the task manager always shows that much as free. With `--ctx`, or if the chat is shorter than the
+model allows, the start says where the graphics memory went. An example from an RX 7900 XT with 20 GB and Muse Glimmer in 4 bits, [measured by its owner](https://github.com/AlienTekOrigin/Pyroclast/issues/51):
+
+| `--reserve` | Longest chat |
+| ---: | ---: |
+| 3 (default) | 56,320 tokens |
+| 2.5 | 96,256 |
+| 1 | 217,088 |
+| 0 | 226,304 |
+
+Below 1 there is little to gain, and Windows may move parts of the model to RAM, which makes everything very slow.
+
+**`HIP ... failed: unspecified launch failure (719)` at the start?** [One PC](https://github.com/AlienTekOrigin/Pyroclast/issues/48) with an RX 9070 XT and 64 GB of RAM did not cope with so much page-locked
+RAM. Set the environment variable `PYROCLAST_LOCK` to the most GiB to lock, or to 0: `$env:PYROCLAST_LOCK = "0"`.
+
 `pyroclast.exe` without arguments lists all commands, such as `chat` for a single question without a server.
 
 ## API
 
-`POST /v1/chat/completions`, streaming or not. Also `/v1/models`, `/health`, `/stats`, `/status` (busy or not, sizes of the last request), `/metrics` (counters
+`POST /v1/chat/completions` and `POST /v1/responses`, streaming or not. The Responses API is stateless: send the full conversation in `input`;
+`previous_response_id` and `conversation` are not supported. Also `/v1/models`, `/v1/models/{id}`, `/v1/context`, `/health`, `/stats`, `/status` (busy or not, sizes of the last request), `/metrics` (counters
 for Prometheus, named as in llama.cpp) and `/props`. While the model loads, `/health` answers with
 code 503 and `"status":"loading"`; chat requests wait until it is ready.
 
@@ -149,6 +165,7 @@ code 503 and `"status":"loading"`; chat requests wait until it is ready.
 | `max_tokens`, `stop` | ending an answer |
 | `priority` | Integer from −100 to 100. Higher values enter first. A main agent can send 50 and let workers use the default of 0. |
 | `reasoning_effort` | `none`, `low`, `high`, `max` |
+| `reasoning_budget_tokens` | ends the model's thoughts after so many tokens, so that `max_tokens` leaves room for the answer. 0 = no thoughts, -1 = no limit. A thought cut short can make the answer worse. `thinking_budget_tokens` means the same. Not for Muse Glimmer |
 | `tools`, `tool_choice` | function calls |
 | `response_format` | `json_object` or `json_schema`. The model does not see the schema, so describe what you want in the prompt. Refused with error 400: `not`, `patternProperties`, `uniqueItems`, `contains`, `multipleOf`, `if`. `oneOf` counts as `anyOf`. |
 | `frequency_penalty`, `presence_penalty` | over the answer so far |
