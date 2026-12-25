@@ -1082,7 +1082,7 @@ mod tests {
         let schema = J::parse(r#"{"type":"object","properties":{"name":{"type":"string"},"n":{"type":"integer","maximum":99999},"tags":{"type":"array","items":{"type":"string","maxLength":40}}},"required":["name","n"]}"#).unwrap();
         for (s, text) in [(None, "{\n  \"städte\": [\"Köln 😀\", {\"a\\n\": -1.5e3}],\n  \"ok\": true\n}"), (Some(&schema), "{\"name\": \"Ada \\\"L.\\\"\", \"n\": 4711, \"tags\": [\"x\", \"größer\"]}")] {
             let mut r = Rules::new(s, words.clone(), true, false).unwrap();
-            let ids = [vec![tok::THINK], tk.encode("Well, \"no\" JSON } here."), vec![tok::THINK_END], tk.encode(text), vec![tok::EOS]].concat();
+            let ids = [vec![tk.c.think], tk.encode("Well, \"no\" JSON } here."), vec![tk.c.think_end], tk.encode(text), vec![tk.c.eos]].concat();
             let mut worst = 0f64;
             for (i, &id) in ids.iter().enumerate() {
                 let mut l = vec![0f32; tk.len()];
