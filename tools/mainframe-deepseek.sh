@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Foreground DeepSeek session on Mainframe. Leave the user's NemoChonk unit intact.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+source tools/env-mainframe.sh
+unset PYROCLAST_EXPERT_PROFILE PYROCLAST_PARALLEL PYROCLAST_GUESS_EXPERTS
+# Requesting transparent huge pages for this large expert allocation can
+# leave Linux compacting memory for over a minute during a model switch.
+export PYROCLAST_HUGEPAGES=0 PYROCLAST_DEEPSEEK_PREFAULT=1
+
+fail() { echo "$*" >&2; exit 1; }
+ports=8083,8082
+check=0
+dspark=0
+swaps=16
+slots=8
+usage="Usage: $0 [--check] [--test-ports] [--single] [--dspark] [--no-swaps]"
+for option in "$@"; do
+    case "$option" in
+        --check) check=1 ;;
+        --test-ports) ports=18083,18082 ;;
+        --single) slots=1 ;;
+        --dspark) dspark=1 ;;
+        --no-swaps) swaps=0 ;;
+        --help) echo "$usage"; exit 0 ;;
+        *) fail "$usage" ;;
+    esac
+done
+
+bin=target/release/pyroclast
+[[ -x $bin ]] || fail "Build this worktree with cargo build --release first"
+stem=DeepSeek-V4.1-Flash-1214
+model_dir="$(cd .. && pwd)/models/$stem-GSQ-RCO-GGUF"
+weights="$model_dir/$stem-GSQ-RCO-IQ2_XXS"
+require_weight() {
+    [[ -f $1 && $(stat -c %s -- "$1") == "$2" ]] || fail "Missing or incomplete weight file $1"
+}
+sizes=(5779751 39822993184 39185697280 38856356416 20934862400)
+for i in 1 2 3 4 5; do
+    require_weight "$weights-0000$i-of-00005.gguf" "${sizes[i-1]}"
+done
+require_weight "$model_dir/$stem-Engram-IQ4_NL.gguf" 110595290720
+require_weight "$model_dir/dspark-$stem-MXFP4.gguf" 8506280032
+require_weight "$model_dir/mmproj-$stem-BF16.gguf" 972208096
+# The model's own directory contains its table, vision projector and DSpark.
+ram=82
+args=(serve --model "$weights-00001-of-00005.gguf" --bind 127.0.0.1 --port "$ports"
+      --ctx 1048576 --parallel "$slots" --threads 8 --reserve 2 --ram "$ram" --park 1
+      --chunk 4096 --prefill-cpu-cost 5 --swaps "$swaps")
+# Keep another 32 pages beyond one maximal request. Without them a
+# client omitting max_tokens can exclude all seven other clients.
+if (( slots > 1 )); then args+=(--kv-budget 1179648); fi
+if (( ! dspark )); then args+=(--draft off); fi
+
+# Use the same exclusive lock as other manual GPU trials on the host.
+exec 8>>"${XDG_RUNTIME_DIR:?run from a user login shell}/pyroclast-pi-1m.lock"
+flock -n 8 || fail "The GPU is reserved by another session"
+if [[ -f ../pyroclast-cooling-20261223/lock ]]; then
+    exec 9>>../pyroclast-cooling-20261223/lock
+    flock -n 9 || fail "Another GPU trial is active"
+fi
+systemctl --user is-active --quiet pyroclast || fail "Expected an active pyroclast user service"
+[[ $(pgrep -xc pyroclast) == 1 ]] || fail "Expected one running engine"
+service_pid=$(systemctl --user show -p MainPID --value pyroclast)
+[[ "$service_pid" == "$(pgrep -x pyroclast)" ]] || fail "The running engine is outside pyroclast.service"
+# Preserve hostname validation for the existing Tailscale proxy on the
+# usual ports. Never start a proxy or listen outside loopback.
+if [[ $ports == 8083,8082 ]]; then
+    mapfile -d '' -t current < "/proc/$service_pid/cmdline"
+    for i in "${!current[@]}"; do
+        if [[ ${current[i]} == --tailscale && ${current[i+1]:-} == on ]]; then
+            args+=(--tailscale on)
+            break
+        fi
+    done
+fi
+if [[ $ports == 18083,18082 ]] && ss -H -ltn | grep -E ':(18083|18082) ' >/dev/null; then
+    fail "A test port is already in use"
+fi
+nemo_ready() {
+    local port
+    for port in 8083 8082; do
+        curl -fsS --noproxy '*' --max-time 4 "http://127.0.0.1:$port/health" 2>/dev/null |
+            python3 -c 'import json,sys
+d=json.loads(sys.stdin.read() or "{}")
+sys.exit(d.get("status") != "ok" or d.get("arch") != "nemochonk")' || return 1
+    done
+}
+nemo_ready || fail "Expected healthy NemoChonk endpoints on ports 8083 and 8082"
+PYTHONPATH=tools python3 -B - <<'PY'
+import json
+import time
+import urllib.request
+import deepseek_guard as guard
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def fetch(name):
+    with opener.open("http://127.0.0.1:8083/" + name, timeout=4) as response:
+        return json.load(response)
+
+sensors = guard.sensors()
+for i in range(2):
+    if i:
+        time.sleep(1)
+    temps = guard.read(sensors)
+    if max(temps.values()) >= guard.PACE:
+        raise SystemExit(f"Let the GPU cool before switching models {temps}")
+    status, stats = fetch("status"), fetch("stats")
+    if status["busy"] or status["queued"] or any(stats[key] for key in
+            ("active", "decoding", "running", "paused", "kv_reserved_tokens")):
+        raise SystemExit("NemoChonk is busy. The service is unchanged.")
+print("NemoChonk idle. GPU temperatures in C", temps)
+PY
+if (( check )); then
+    echo "Eight weight files have the expected sizes. The service is unchanged."
+    echo "DeepSeek on loopback ports $ports, slots=$slots, DSpark=$dspark, swaps=$swaps"
+    exit 0
+fi
+
+guard_pid=""
+restore() {
+    local result=$?
+    trap - EXIT
+    trap '' HUP INT TERM PIPE
+    # A closed SSH terminal can make even an echo fail. Always reach
+    # the explicit service restart and both health checks below.
+    set +e
+    if [[ -n $guard_pid ]]; then
+        kill -TERM "$guard_pid" 2>/dev/null || true
+        wait "$guard_pid" || true
+    fi
+    for _ in {1..10}; do
+        pgrep -x pyroclast >/dev/null || break
+        systemctl --user is-active --quiet pyroclast && break
+        sleep 1
+    done
+    if ! pgrep -x pyroclast >/dev/null; then
+        echo "Restoring the original Pyroclast service"
+        systemctl --user start pyroclast || fail "Could not restart pyroclast.service"
+    fi
+    for _ in {1..180}; do
+        if nemo_ready; then
+            echo "NemoChonk is ready on ports 8083 and 8082"
+            exit "$result"
+        fi
+        sleep 1
+    done
+    fail "NemoChonk has not returned. Check systemctl --user status pyroclast"
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 141' PIPE
+systemctl --user stop pyroclast
+if pgrep -x pyroclast >/dev/null; then fail "Another engine is still running"; fi
+awk -v ram="$ram" '/^MemAvailable:/ {ok = ($2 >= (ram + 5) * 1048576)} END {exit !ok}' /proc/meminfo ||
+    fail "Insufficient free RAM for this DeepSeek profile"
+echo "Starting DeepSeek on loopback ports $ports. Press Ctrl+C to return to NemoChonk."
+python3 -Bu tools/deepseek_guard.py -- "$bin" "${args[@]}" &
+guard_pid=$!
+result=0
+wait "$guard_pid" || result=$?
+guard_pid=""
+exit "$result"

@@ -151,11 +151,11 @@ pub mod tests {
                     let (mp, op) = (m.as_mut_ptr() as usize, o.as_mut_ptr() as usize);
                     let t = std::time::Instant::now();
                     let xs: Vec<usize> = (0..tokens).map(|t| x[t].as_ptr() as usize).collect();
-                    pool.run(48, &|j| unsafe { let (i, p) = (if same { 0 } else { j / 16 }, j % 16);
-                        let (from, to): (Vec<_>, Vec<_>) = (0..tokens).map(|t| (xs[t] as *const f32, (mp as *mut f32).add((j / 16 * tokens + t) * M))).unzip();
-                        layer1(e(first + i), &from, p * M / 16, (p + 1) * M / 16, &to) });
-                    pool.run(48, &|j| unsafe { let (i, p) = (if same { 0 } else { j / 16 }, j % 16);
-                        let (from, to): (Vec<_>, Vec<_>) = (0..tokens).map(|t| ((mp as *const f32).add((j / 16 * tokens + t) * M), (op as *mut f32).add((j / 16 * tokens + t) * H))).unzip();
+                    pool.run(3 * PARTS, &|j| unsafe { let (i, p) = (if same { 0 } else { j / PARTS }, j % PARTS);
+                        let (from, to): (Vec<_>, Vec<_>) = (0..tokens).map(|t| (xs[t] as *const f32, (mp as *mut f32).add((j / PARTS * tokens + t) * M))).unzip();
+                        layer1(e(first + i), &from, p * M / PARTS, (p + 1) * M / PARTS, &to) });
+                    pool.run(3 * PIECES, &|j| unsafe { let (i, p) = (if same { 0 } else { j / PIECES }, j % PIECES);
+                        let (from, to): (Vec<_>, Vec<_>) = (0..tokens).map(|t| ((mp as *const f32).add((j / PIECES * tokens + t) * M), (op as *mut f32).add((j / PIECES * tokens + t) * H))).unzip();
                         layer2(e(first + i), &from, p, &to) });
                     t.elapsed().as_secs_f64() * 1e6 / 3.0
                 }).collect());
@@ -170,7 +170,8 @@ pub mod tests {
                     });
                     t.elapsed().as_secs_f64() * 1e6 / 32.0
                 }).collect());
-                println!("{:8} {:.2} MiB: 1 token {one:6.1} ({:.1} GB/s; from the cache {cached:.1}), 2 tokens {two:.1}, 4 tokens {four:.1}, 32 tokens {many:.1}", crate::cpu::kind(), k.size() as f64 / 1048576.0, k.size() as f64 / one / 1e3);
+                let (three, five, six) = (decode(3, false), decode(5, false), decode(6, false));
+                println!("{:8} {:.2} MiB: 1 token {one:6.1} ({:.1} GB/s; from the cache {cached:.1}), 2 tokens {two:.1}, 4 tokens {four:.1}, 32 tokens {many:.1}, 3 tokens {three:.1}, 5 tokens {five:.1}, 6 tokens {six:.1}", crate::cpu::kind(), k.size() as f64 / 1048576.0, k.size() as f64 / one / 1e3);
             }
         }
         pool.hot(false);

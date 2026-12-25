@@ -475,8 +475,20 @@ impl Engine {
         if let Some(ram) = opt.ram {
             let rest = |c: usize, marks: usize, park: usize| besides(c, marks) + park + kv_ram;
             if ram < rest(opt.chunk, opt.checkpoints, 0) + m.places().at(m.all()) {
-                (opt.checkpoints, opt.park) = (opt.checkpoints.min(8), opt.park.min(1 << 30));
-                let slots = |c: usize, ctx: usize| sizes.fit(arena_len.saturating_sub(buffers(c) + kv_vram(ctx.min(opt.ctx).div_ceil(KV_POS)) * opt.parallel)).saturating_sub(LOOSE).min(MOE * EXPERTS);
+                // With one checkpoint per lane every other lane's newest
+                // state is protected. Saving the end of a new prompt then
+                // evicts its own system prefix. Budget for both on DeepSeek.
+                let cap = if DSPARK { 8.max(2 * opt.parallel) } else { 8 };
+                (opt.checkpoints, opt.park) = (opt.checkpoints.min(cap), opt.park.min(1 << 30));
+                let slots = |c: usize, ctx: usize| {
+                    let pages = ctx.min(opt.ctx).div_ceil(KV_POS);
+                    // DeepSeek can share one large context budget across its
+                    // agents. Keep the existing planning for other models.
+                    let reserve = if DSPARK && opt.parallel > 1 {
+                        kv_vram(crate::run::shared_kv_pages(pages, opt.parallel, opt.kv_budget, KV_POS))
+                    } else { kv_vram(pages) * opt.parallel };
+                    sizes.fit(arena_len.saturating_sub(buffers(c) + reserve)).saturating_sub(LOOSE).min(MOE * EXPERTS)
+                };
                 let fit = |c: usize| m.places().fit(ram.saturating_sub(rest(c, opt.checkpoints, opt.park)));
                 let alone_at = |c: usize| m.places().alone(m.all(), ram.saturating_sub(rest(c, opt.checkpoints, opt.park)));
                 let cuts = |least: usize| std::iter::successors(Some(opt.chunk), |c| Some(c / 2)).take_while(move |&c| c >= least);
@@ -485,7 +497,9 @@ impl Engine {
                 let ssd = |wishes: &[(usize, usize)]| if opt.ssd == Some(false) { None } else { wishes.iter().find_map(|&(ctx, least)| cuts(least).filter(|&c| c <= SSD_CHUNK).find_map(|c| {
                     let (vram, places) = (slots(c, ctx), sizes.whole(fit(c)));
                     let held = vram + places.saturating_sub(sizes.spare());
-                    (places > sizes.spare() + EXPERTS && held as f64 >= HELD * m.all() as f64).then_some((c, vram, held.min(m.all())))
+                    // A zero count of VRAM-only experts means 'all fit in
+                    // RAM' to the loader. Never use that sentinel for SSD.
+                    ((!DSPARK || vram > 0) && places > sizes.spare() + EXPERTS && held as f64 >= HELD * m.all() as f64).then_some((c, vram, held.min(m.all())))
                 })) };
                 let found = |wishes: &[(usize, usize)]| fits(wishes).map(|c| (c, alone_at(c), m.all())).or_else(|| ssd(wishes));
                 // A longer chat that someone asked for comes first, even if more experts go to the SSD for it.

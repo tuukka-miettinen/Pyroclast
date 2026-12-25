@@ -82,6 +82,7 @@ const SLOW: f32 = 40.0;
 const RING: usize = 9; // recurrent states: one before and one after every token of a pass; kernels know this number too
 const FEW_STATES: usize = RING; // the same on every card
 const ONE_STATE: bool = false;
+const DRAFT_TAPS: usize = 0;
 const ROOMY: usize = 0;
 const CONV: usize = 16896 * 3 * 4;
 const SSM: usize = 24 * 64 * 128 * 4;

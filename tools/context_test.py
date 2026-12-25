@@ -1,4 +1,4 @@
-"""Test the configured NemoChonk context limit on an idle HTTP server.
+"""Test the configured NemoChonk or DeepSeek context limit on an idle HTTP server.
 
 One long synthetic request reads three records at 1%, 50% and 99%.
 This can occupy the engine for several minutes. Only measurements are
@@ -38,7 +38,8 @@ def post(client, prefix, padding, limit):
     request = urllib.request.Request(client.base + "/v1/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=2400) as response:
+        # A million-token prompt with experts on NVMe can take over 40 minutes.
+        with urllib.request.urlopen(request, timeout=4800) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)
@@ -89,8 +90,8 @@ def main():
     args = parser.parse_args()
     client = Client(args.base)
     health = client.get("/health")
-    if health["status"] != "ok" or health["arch"] != "nemochonk" or health["max_ctx"] < 65536:
-        parser.error("Use a ready NemoChonk server with a context of at least 65536")
+    if health["status"] != "ok" or health["arch"] not in ("nemochonk", "deepseek") or health["max_ctx"] < 65536:
+        parser.error("Use a ready NemoChonk or DeepSeek server with a context of at least 65536")
     if args.out.exists():
         parser.error("Choose a new output file")
     args.out.parent.mkdir(parents=True, exist_ok=True)

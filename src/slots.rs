@@ -3,8 +3,12 @@
 // one persistent recurrent state, not its own speculative ring.
 use crate::run::{Lane, Prefill, Reading, Slots, Turns, MAX_SLOTS};
 
+// DeepSeek stores its three DSpark inputs per lane, even when the
+// optional drafter is off. Other graphs keep a draft KV buffer instead.
+const DSPARK: bool = DRAFT_TAPS != 0;
+
 #[derive(Clone, Copy, Default)]
-#[allow(dead_code)] // Only the NemoChonk graph reads the individual spans.
+#[allow(dead_code)] // Not all model graphs run packed passes.
 struct Span {
     slot: usize,
     offset: usize,
@@ -196,7 +200,7 @@ impl Peer {
         let state = v.get(STATE);
         s.zero(state, STATE);
         Self {
-            state, xa: v.get(VT * H * 4), dkv: v.get(KV_POS * 1280),
+            state, xa: v.get(VT * H * 4), dkv: v.get(if DSPARK { DRAFT_TAPS } else { KV_POS * 1280 }),
             tokens: vec![], marks: vec![], splits: vec![], lead: None,
             pictures: vec![], cancel: Arc::new(AtomicBool::new(false)),
             pairs: 0, last_n: 0, last_h: 0, look: Lookup::default(), continuation: None,
@@ -228,6 +232,8 @@ impl Engine {
     // The first slot owns the scratch rows. Preserve the others before
     // a later forward pass can overwrite them on the compute stream.
     fn save_hidden_rows(&self) {
+        // DeepSeek writes each lane's DSpark input directly to its own buffer.
+        if DSPARK { return; }
         #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
         for r in &self.packed[1..] {
             let dst = self.peers[r.slot].as_ref().unwrap().xa;
@@ -255,6 +261,7 @@ impl Engine {
                 }
             }
             let host = p(self.h_ids) + (at * 4) as Ptr;
+            if self.step_by_step() { self.now(group); }
             self.eager = true;
             self.pass(host, self.tokens.len(), group.len(), None, false);
             self.eager = false;
@@ -263,7 +270,7 @@ impl Engine {
             for r in &spans {
                 self.select(r.slot);
                 self.ring = (ring + r.offset + r.len) % RING;
-                self.last_h = self.small.xa;
+                self.last_h = if DSPARK { self.for_draft() } else { self.small.xa };
                 self.last_n = r.len;
                 self.tokens.extend_from_slice(&group[r.offset..r.offset+r.len]);
             }
@@ -271,7 +278,9 @@ impl Engine {
             self.packed = spans;
             // Only a continued slot has a known next input. The others
             // pair their last states with their own next token in propose().
-            if more {
+            if more && DSPARK {
+                self.draft_catch_up(rows[at + group.len()]);
+            } else if more {
                 if let Some(d) = &self.m.draft {
                     let next = host + ((group.len() - self.last_n + 1) * 4) as Ptr;
                     self.draft_in(d, next, self.last_h, self.last_n, self.pairs);
@@ -316,7 +325,7 @@ impl Engine {
             *rate += 0.03 * ((i + 1 < used) as u32 as f32 - *rate);
         }
         self.continuation = Some(repeats);
-        self.last_h = self.small.xa;
+        self.last_h = if DSPARK { self.for_draft() } else { self.small.xa };
         self.last_n = used + skip;
         Stats { passes: 1, guesses: proposal.ids.len() as u64, right: (used - 1) as u64, ..Stats::default() }
     }
@@ -493,7 +502,7 @@ impl Slots for Engine {
     fn interleaved_limit(&self) -> usize {
         // Decode may evict a RAM expert that the pipelined SSD reader is
         // still copying. Alternate at chunk boundaries in that mode.
-        if self.m.store.on_ssd { 0 } else { self.m.blocks.len() * VT }
+        if self.m.store.on_ssd || DSPARK { 0 } else { self.m.blocks.len() * VT }
     }
 
     // Idle slots may keep a useful prefix until an active request grows.
@@ -544,7 +553,7 @@ impl Slots for Engine {
 
     fn decode(&mut self, lanes: &mut [Lane]) -> [Stats; MAX_SLOTS] {
         // A fresh prompt may have two real inputs. Split that transition
-        // at a lane boundary so a pass never exceeds the eight target rows.
+        // at a lane boundary so a pass never exceeds the model's target rows.
         let mut count = 0;
         for (i, lane) in lanes.iter().enumerate() {
             let lead = self.peers[lane.slot].as_ref().map_or(self.lead, |p| p.lead);
@@ -597,6 +606,7 @@ impl Slots for Engine {
         // A catch-up pass may still be reading h_ids[0..VT].
         let target = unsafe { self.h_ids.add(VT) };
         unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), target, n); }
+        if self.step_by_step() { self.now(&rows); }
         self.eager = true;
         self.pass(p(target), self.tokens.len(), n, None, true);
         self.eager = false;
@@ -719,14 +729,14 @@ impl Slots for Engine {
         let can_yield = turns.arrivals.is_some() && self.in_progress.is_none()
             && self.parking_left() >= self.opt.chunk.min(plan.end-i) * 3 * H * 4 + STATE;
         let urgent = turns.lanes.iter().any(|l| l.priority > turns.priority);
-        let chunk = if busy && self.m.store.on_ssd { self.opt.chunk.min(512) } else { self.opt.chunk };
+        let chunk = if busy && self.m.store.on_ssd { ssd_turn(self.opt.chunk, urgent) } else { self.opt.chunk };
         let solo = if busy {
             mixed_limit(chunk, 1, urgent)
         } else if !can_yield && plan.pos == plan.cached && plan.end - plan.pos > 4096 {
             // Probe for arrivals before a large, uninterruptible read.
             self.opt.chunk.min(SUB)
         } else { self.opt.chunk };
-        if busy && !self.m.store.on_ssd { self.reserve_turns(turns); }
+        if busy && self.interleaved_limit() != 0 { self.reserve_turns(turns); }
         if !others.is_empty() {
             // Fork at the earliest substantial split. Two agents might
             // share a few more tokens than the rest of the group.
@@ -757,10 +767,11 @@ impl Slots for Engine {
                 }
                 return;
             }
-            // Each prompt owns at least one recurrent step. Limit the
-            // total to eight so the ring keeps all inputs and outputs.
+            // Recurrent models need a free ring entry per step. DeepSeek
+            // has a single private window per request for the entire chunk.
             let width = prompts.len();
             let limit = if busy { mixed_limit(chunk, width, urgent) }
+                else if ONE_STATE { self.opt.chunk / width }
                 else { (self.opt.chunk / width).min((RING - 1) / width * SUB) };
             let mut chunks = Vec::with_capacity(width);
             let mut rows = vec![];
@@ -774,7 +785,7 @@ impl Slots for Engine {
             }
             self.select(prompts[0].slot);
             if !resume && !busy && !self.batching && self.in_progress.is_none()
-                && !self.m.store.on_ssd && self.widest() == VT && rows.len() <= packed_tail_limit(width)
+                && (!self.m.store.on_ssd || DSPARK) && self.widest() == VT && rows.len() <= packed_tail_limit(width)
                 && prompts.iter().zip(&chunks).all(|(r, &(_, n, _))| {
                     r.plan.pos + n == r.plan.end && r.plan.end <= 65536
                 }) && rows.iter().all(|&id| word(id) == id)
@@ -823,7 +834,7 @@ impl Slots for Engine {
         // For short turns, avoid staging prompt experts. Bound the number
         // of passes to keep other agents responsive and avoid repeated
         // attention scans over a long history.
-        let direct = direct_rows(self.widest(), i, busy || self.m.store.on_ssd);
+        let direct = direct_rows(self.widest(), i, busy || self.m.store.on_ssd || DSPARK);
         if !resume && n <= direct && rows.iter().all(|&t| word(t) == t) {
             self.fit_kv(i + n + 1);
             if n > 0 { self.feed_rows(rows, n.min(self.widest()), None, true); }
@@ -899,6 +910,13 @@ fn shared_segment_ends_at_first_branch() {
     assert_eq!(first_fork(4057, &[4063,4057,4059]), None);
 }
 
+// A DeepSeek prompt rereads experts from the SSD on each trip through
+// the layers. Amortize those reads across more rows when a peer is
+// decoding. Keep short turns for a higher-priority stream.
+fn ssd_turn(chunk: usize, urgent: bool) -> usize {
+    chunk.min(if DSPARK && !urgent { SUB } else { 512 })
+}
+
 // A single prompt can use more than one mixer step in its private
 // scratch state. A group that lends the ring to decoding must finish
 // each lane in one step. Bound the total more tightly for the main agent.
@@ -910,6 +928,9 @@ fn mixed_limit(chunk: usize, readers: usize, urgent: bool) -> usize {
 
 #[test]
 fn interleaved_prefill_budget() {
+    assert_eq!(ssd_turn(4096, false), if DSPARK { 2048 } else { 512 });
+    assert_eq!(ssd_turn(4096, true), 512);
+    assert_eq!(ssd_turn(256, false), 256);
     assert_eq!(mixed_limit(16384, 1, false), 4096);
     assert_eq!(mixed_limit(16384, 3, false), SUB);
     for chunk in [SUB, 4096, 16384] {

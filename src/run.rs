@@ -32,7 +32,25 @@ impl Kv {
 /// `ssd`: whether the rarest experts may stay on the SSD: only if there is no other way (None), rather than a short context, or never.
 /// `cpu_pace`: how much longer than on the PC of the estimates (`COST`) the processor takes to read an expert, and to calculate with it;
 /// None: the engine measures it.
-pub struct Options { pub ssd: Option<bool>, pub kv_spill: usize, pub kv_window: usize, pub dflash: bool, pub verify_drafts: bool, pub parallel: usize, pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub ctx_asked: bool, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub ssd: Option<bool>, pub kv_spill: usize, pub kv_window: usize, pub kv_budget: Option<usize>, pub dflash: bool, pub verify_drafts: bool, pub parallel: usize, pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub ctx_asked: bool, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+
+/// One full context must fit. When the scheduler enforces a smaller total
+/// than one context per slot, the remaining space can hold more experts.
+pub fn shared_kv_pages(per_slot: usize, slots: usize, budget: Option<usize>, page: usize) -> usize {
+    let all = per_slot.saturating_mul(slots);
+    budget.map_or(all, |n| all.min((n / page).max(per_slot).max(slots)))
+}
+
+#[test]
+fn shared_page_reservation() {
+    let pages = |n, cap| shared_kv_pages(256, n, cap, 4096);
+    assert_eq!(pages(8, None), 2048);
+    assert_eq!(pages(8, Some(1 << 20)), 256);
+    assert_eq!(pages(4, Some(3 << 19)), 384);
+    assert_eq!(pages(2, Some(4 << 20)), 512);
+    assert_eq!(pages(2, Some(0)), 256); // an invalid cap can't shrink a single context
+    assert_eq!(pages(1, None), 256);
+}
 
 
 /// On Mainframe, tool results of several hundred tokens already benefit

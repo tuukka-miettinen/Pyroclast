@@ -1,6 +1,6 @@
 """Exercise KV growth under pressure.
 
-Run on a test server with --parallel 8 --ctx 8192 --kv-budget 36864.
+Run on a NemoChonk or DeepSeek test server with --parallel 8 --ctx 8192 --kv-budget 36864.
 Every request starts on one page. During the second half of a reply only
 one stream at a time has room for a second page. All eight must finish.
 """
@@ -10,6 +10,7 @@ import threading
 import time
 
 from bench import Client, records
+from pages_test import bytes_per_page
 
 
 def verify(port):
@@ -17,6 +18,7 @@ def verify(port):
     props, before = client.get('/props'), client.get('/stats')
     assert props['total_slots'] == 8 and props['default_generation_settings']['n_ctx'] == 8192
     assert before['kv_capacity_tokens'] == 9 * 4096 and not before['active']
+    capacity_bytes = 9 * bytes_per_page(client.get('/health')['arch'])
     barrier = threading.Barrier(8)
     base = str(time.monotonic_ns()) + '\n' + records(250)
     limit = 768
@@ -39,7 +41,7 @@ def verify(port):
         while wait(futures, timeout=.04).not_done:
             state = client.get('/stats')
             assert state['kv_reserved_tokens'] <= before['kv_capacity_tokens']
-            assert state['kv_bytes'] <= before['kv_capacity_tokens'] * 10240, state
+            assert state['kv_bytes'] <= capacity_bytes, state
             high = max(high, state['running'])
             blocked = max(blocked, state['kv_blocked'])
         assert sum(f.result() for f in futures) == 8 * limit
