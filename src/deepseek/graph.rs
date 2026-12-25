@@ -551,6 +551,10 @@ impl Engine {
         let spans: Vec<_> = self.spans(pos, t).collect();
         #[cfg(target_os = "linux")]
         let sustained = t >= PSUB && spans.iter().any(|r| r.pos + r.len > 65536);
+        #[cfg(target_os = "linux")]
+        let scan = sustained && spans.iter().any(|r| r.pos + r.len > 262144);
+        #[cfg(target_os = "linux")]
+        let mut pacing = self.hotspot.take();
         let mut how = 1;
         for (b, blk) in m.blocks.iter().enumerate() {
             let (from, full) = (if b == 0 { 0 } else { whole(b - 1) }, whole(b));
@@ -575,13 +579,19 @@ impl Engine {
                     }
                     self.half_many(how, o, n, &blk.attn, k.p_fin, sc.xs);
                     self.stamp("streams");
-                    self.look(blk, b, r, o, n, full.saturating_sub(start).min(n));
+                    self.look(blk, b, r, o, n, full.saturating_sub(start).min(n), || {
+                        #[cfg(target_os = "linux")]
+                        if scan {
+                            if let Some(pacer) = &mut pacing { pacer.tick_scan(s); }
+                        }
+                    });
                     // Long contexts scan many more keys. A full layer can
                     // now outlast the controller's sampling interval. Bound
                     // queued attention work and measure after it runs.
                     #[cfg(target_os = "linux")]
-                    if sustained && (start + n == r.len || (start + n - from) % (2 * PSUB) == 0) {
-                        if let Some(pacer) = &mut self.hotspot {
+                    if let Some(pacer) = &mut pacing {
+                        if scan { pacer.tick_scan(s); }
+                        else if sustained && (start + n == r.len || (start + n - from) % (2 * PSUB) == 0) {
                             s.sync();
                             pacer.tick_at_most(s, 70.0);
                         }
@@ -628,10 +638,14 @@ impl Engine {
             s.launch(k.p_merge, (n as u32, 1), 256, &PMergeArgs { wts: p(self.h_wts), on: p(self.h_on), part: self.sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, u });
             self.stamp("sum of the experts");
             #[cfg(target_os = "linux")]
-            if let Some(pacer) = &mut self.hotspot {
-                if sustained { pacer.tick_at_most(s, 70.0); } else { pacer.tick(s); }
+            if let Some(pacer) = &mut pacing {
+                if scan { pacer.tick_scan(s); }
+                else if sustained { pacer.tick_at_most(s, 70.0); }
+                else { pacer.tick(s); }
             }
         }
+        #[cfg(target_os = "linux")]
+        { self.hotspot = pacing; }
         s.sync();
         if stamps().is_some() { println!("{} experts from the SSD", self.svc.fetch.count.load(Relaxed) - read0); }
         self.report_stamps(t, host0.elapsed().as_secs_f64());
@@ -652,7 +666,7 @@ impl Engine {
     }
     /// Attention for the `n` tokens of a chunk from `o` on, whose inputs are in sc.xs; the chunk begins at `pos`. The first `skip` only leave
     /// their keys, the results of the others go to sc.u.
-    fn look(&self, blk: &Block, b: usize, r: Span, o: usize, n: usize, skip: usize) {
+    fn look(&self, blk: &Block, b: usize, r: Span, o: usize, n: usize, skip: usize, mut after_search: impl FnMut()) {
         let (k, s, sc) = (self.k, self.main, &self.sc);
         let at = r.pos + (o - r.offset);
         let end = at + n;
@@ -699,6 +713,10 @@ impl Engine {
                     s.launch(k.d_blocks, (groups(nb, 256), c as u32), 256, &ScoreArgs { blocks: sc.bscore, ..a });
                     s.launch(k.b_row, (c as u32, 1), 256, &Top { v: sc.bscore, out: blocks + (j * 2048 * 4) as Ptr, stride: nb as i32, n0: n0 as i32 + 8, inc: 1, level: 8, ..top });
                 }
+                // At a million positions even one 512-row attention
+                // pass can queue a long scan. Keep the same kernels and
+                // query partitions, pausing between the largest scans.
+                if row >= 65536 { after_search(); }
                 j += c;
             }
             self.stamp("attention, search");

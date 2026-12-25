@@ -36,6 +36,13 @@ fn control(bias: &mut f64, error: f64, seconds: f64) -> f64 {
     (*bias + 0.026 * (error + 1.0)).clamp(0.0, 0.50)
 }
 
+// On sustained, large attention scans, even equal work and idle time
+// can still heat the card. Allow up to three idle intervals per one
+// of work. Keep the extra response local to the current reading.
+fn long_control(bias: &mut f64, error: f64, seconds: f64) -> f64 {
+    control(bias, error, seconds) + (0.035 * error).clamp(0.0, 0.25)
+}
+
 impl Pacer {
     pub fn from_env(pci: &str) -> Result<Option<Self>, String> {
         let Some(value) = std::env::var_os("PYROCLAST_HOTSPOT_C") else { return Ok(None) };
@@ -56,8 +63,20 @@ impl Pacer {
     /// Allow a graph to request a cooler interval without raising the
     /// configured target or carrying a new setting into the next request.
     pub fn tick_at_most(&mut self, stream: crate::hip::Stream, ceiling: f64) {
+        self.pace(stream, ceiling, false);
+    }
+
+    /// Bounds the queue at a safe point in a long scan. Sample after
+    /// the work completes so a wake-up sees the current temperature.
+    pub fn tick_scan(&mut self, stream: crate::hip::Stream) {
+        stream.sync();
+        self.pace(stream, 70.0, true);
+    }
+
+    fn pace(&mut self, stream: crate::hip::Stream, ceiling: f64, scan: bool) {
         let elapsed = self.last.elapsed().as_secs_f64();
-        if elapsed < 0.020 { return; }
+        let period = if scan { 0.008 } else { 0.020 };
+        if elapsed < period { return; }
         let t = read(&self.sensor);
         if self.missing != t.is_none() {
             self.missing = t.is_none();
@@ -65,12 +84,14 @@ impl Pacer {
             else { eprintln!("  junction sensor recovered"); }
         }
         let fraction = match t {
+            None if scan => 0.75,
             None => 0.35,
+            Some(c) if scan => long_control(&mut self.bias, c - self.target.min(ceiling), elapsed),
             Some(c) if c >= 92.0 => 0.60,
             Some(c) => control(&mut self.bias, c - self.target.min(ceiling), elapsed),
         };
         if fraction > 0.0 && elapsed < 0.5 {
-            stream.sync();
+            if !scan { stream.sync(); }
             let work = self.last.elapsed().as_secs_f64().min(0.100);
             std::thread::sleep(Duration::from_secs_f64(work * fraction / (1.0 - fraction)));
         }
@@ -90,6 +111,16 @@ mod tests {
         assert!(control(&mut b, 3.0, 0.05) > first);
         for _ in 0..100 { assert!(control(&mut b, 17.0, 0.05) <= 0.50); }
         assert_eq!(control(&mut b, -5.0, 2.0), 0.0);
+        assert_eq!(b, 0.0);
+    }
+    #[test]
+    fn scan_pacing_has_headroom_and_returns_to_the_normal_limit() {
+        let mut b = 0.0;
+        assert_eq!(long_control(&mut b, -5.0, 0.01), 0.0);
+        for _ in 0..100 { assert!(long_control(&mut b, 15.0, 0.01) <= 0.75); }
+        assert_eq!(long_control(&mut b, 15.0, 0.01), 0.75);
+        assert_eq!(control(&mut b, 15.0, 0.01), 0.50);
+        assert_eq!(long_control(&mut b, -5.0, 1.0), 0.0);
         assert_eq!(b, 0.0);
     }
     #[test]
