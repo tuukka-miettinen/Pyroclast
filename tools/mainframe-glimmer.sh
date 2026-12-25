@@ -13,6 +13,8 @@ ctx=131072
 chunk=1024
 reserve=2
 pace=77
+export PYROCLAST_MUSE_LONG_DRAFT="${PYROCLAST_MUSE_LONG_DRAFT:-1}"
+[[ $PYROCLAST_MUSE_LONG_DRAFT == [01] ]] || fail "PYROCLAST_MUSE_LONG_DRAFT must be 0 or 1"
 usage="Usage: $0 [--check] [--service-ports] [--256k]
 Default: private test ports 18083 and 18082. --service-ports uses 8083 and 8082.
 Either mode temporarily stops idle NemoChonk. Ctrl+C restores it."
@@ -105,7 +107,7 @@ print("NemoChonk idle. GPU temperatures in C", temps)
 PY
 if (( check )); then
     echo "Three weight files have the expected sizes. The service is unchanged."
-    echo "Glimmer Unbound on loopback ports $ports, ctx=$ctx, chunk=$chunk, reserve=$reserve, target=${pace}C"
+    echo "Glimmer Unbound on loopback ports $ports, ctx=$ctx, chunk=$chunk, reserve=$reserve, target=${pace}C, long draft pruning=$PYROCLAST_MUSE_LONG_DRAFT"
     exit 0
 fi
 

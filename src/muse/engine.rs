@@ -33,9 +33,17 @@ const SLIDING: usize = LAYERS / 4 * 3;
 const HELD: usize = (WINDOW + 32) * 2 * SLOT * SLIDING; // bytes of a checkpoint; the draft model needs DHELD more
 const LEAST: f32 = 0.02; // chance that a guess and all before it are right
 const FLAT: f32 = 0.7; // the draft model is surer than it is right: its scores are taken this much flatter
+const LONG_PREFIX: usize = 65536;
 const DSLOT: usize = DKEYS * 2;
 const DHELD: usize = (WINDOW + 32) * 2 * DSLOT * TAPS.len();
 const SPLIT: usize = 8; // DSPLIT in kernels/dflash.h
+
+// Each extra branch attends to the whole prefix in 13 layers. On the
+// 7900 XTX it pays to propose fewer branches once that prefix is long.
+// Only the draft uses these scores. The target still verifies each token.
+fn draft_scores(trim: bool, pos: usize) -> (f32, f32) {
+    if trim && pos >= LONG_PREFIX { (0.6, 0.09) } else { (FLAT, LEAST) }
+}
 
 // ---------------------------------------------------------------- kernel arguments (same layout as in kernels/)
 #[repr(C)] #[derive(Clone, Copy)] struct Mul { w: Ptr, s: Ptr, x: Ptr, sx: Ptr, y: Ptr, sy: Ptr, t: i32, k: i32, n: i32, stride: i32, scale: f32, parts: i32 }
@@ -86,7 +94,10 @@ struct Checkpoint { pos: usize, buf: *mut u8, base: bool, seen: usize } // base:
 struct Parked { tokens: Vec<u32>, kv: *mut u8, size: usize, marks: Vec<Checkpoint>, used: u64 }
 
 /// The draft model at work. `seen`: positions whose keys its rings hold; `top`: the end of all it has written.
-struct Flash { d: Draft, kv: Vec<(Ptr, Ptr)>, taps: Ptr, pad: Ptr, seen: (usize, usize), top: usize, ids: *mut u32, best: *mut u32, scores: *mut f32, flag: *mut u32, seq: u32 }
+struct Flash {
+    d: Draft, kv: Vec<(Ptr, Ptr)>, taps: Ptr, pad: Ptr, seen: (usize, usize), top: usize,
+    ids: *mut u32, best: *mut u32, scores: *mut f32, flag: *mut u32, seq: u32, trim_long: bool,
+}
 
 pub struct Engine {
     #[cfg(target_os = "linux")]
@@ -139,6 +150,11 @@ impl Engine {
     pub fn new(m: Model, draft: Option<Draft>, opt: Options) -> Result<Engine, String> {
         if opt.kv != crate::run::Kv::F16 { return Err(format!("--kv {}: Muse keeps its keys and values as f16 only", opt.kv.name())); }
         if opt.kv_spill != 0 || opt.kv_window != 0 { return Err("--kv-spill and --kv-window: Muse keeps its whole context in VRAM and has no host spill".into()); }
+        let trim_long = draft.is_some() && match std::env::var("PYROCLAST_MUSE_LONG_DRAFT").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("0") => false,
+            Ok("1") => true,
+            _ => return Err("PYROCLAST_MUSE_LONG_DRAFT must be 0 or 1".into()),
+        };
         hip::bind_thread();
         #[cfg(target_os = "linux")]
         let hotspot = crate::thermal::Pacer::from_env(&hip::gpu().pci)?;
@@ -160,9 +176,15 @@ impl Engine {
         for (i, x) in kv.iter_mut().enumerate() { if !full(i) { *x = (get(ring * SLOT)?, get(ring * SLOT)?); } }
         let mut flash = None;
         if let Some(d) = draft {
+            if trim_long { eprintln!("  Muse DFlash: prune low-probability branches from {LONG_PREFIX} tokens"); }
             let mut kv = vec![];
             for _ in 0..d.layers.len() { kv.push((get(ring * DSLOT)?, get(ring * DSLOT)?)); }
-            flash = Some(Flash { d, kv, taps: get(chunk * TAPS.len() * H * 2)?, pad: get(1 << 18)?, seen: (0, 0), top: 0, ids: hip::try_host_alloc(4096, true)? as _, best: hip::try_host_alloc(4096, true)? as _, scores: hip::try_host_alloc(BLOCK * RANK * 4, true)? as _, flag: hip::try_host_alloc(4096, true)? as _, seq: 0 });
+            flash = Some(Flash {
+                d, kv, taps: get(chunk * TAPS.len() * H * 2)?, pad: get(1 << 18)?, seen: (0, 0), top: 0,
+                ids: hip::try_host_alloc(4096, true)? as _, best: hip::try_host_alloc(4096, true)? as _,
+                scores: hip::try_host_alloc(BLOCK * RANK * 4, true)? as _, flag: hip::try_host_alloc(4096, true)? as _,
+                seq: 0, trim_long,
+            });
         }
         let gib = |n: usize| n as f64 / (1u64 << 30) as f64;
         let room = opt.card.saturating_sub((opt.reserve * (1u64 << 30) as f64) as usize).saturating_sub(own.get()).min(hip::mem_info().0.saturating_sub(256 << 20));
@@ -405,6 +427,7 @@ impl Engine {
     /// where the draft model is sure, branches where it is not.
     fn grow(&self, deep: usize) -> Vec<(u32, usize)> {
         let f = self.flash.as_ref().unwrap();
+        let (flat, least) = draft_scores(f.trim_long, self.tokens.len());
         let flag = unsafe { AtomicU32::from_ptr(f.flag) };
         while flag.load(Acquire) != f.seq { std::hint::spin_loop(); }
         let (best, scores) = unsafe { (std::slice::from_raw_parts(f.best, BLOCK * 16), std::slice::from_raw_parts(f.scores, BLOCK * RANK)) };
@@ -415,9 +438,9 @@ impl Engine {
             if last.depth < deep.min(BLOCK - 1) {
                 let row = &scores[(last.depth + 1) * RANK + last.j * 16..][..16];
                 let top = row.iter().fold(f32::MIN, |a, &x| a.max(x));
-                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * FLAT).exp());
+                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * flat).exp());
                 let all = last.p / e.iter().sum::<f32>();
-                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= LEAST));
+                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= least));
             }
             let Some(i) = (0..open.len()).max_by(|&a, &b| open[a].p.total_cmp(&open[b].p)) else { break };
             took.push(open.swap_remove(i));
@@ -948,4 +971,13 @@ impl crate::run::Engine for Engine {
     fn verify_experts(&mut self) -> Result<String, String> { Ok("no experts in this model".into()) }
     fn profile(&mut self) { println!("not available for this model"); }
     fn timeline(&mut self) { Engine::timeline(self) }
+}
+
+#[test]
+fn long_draft_uses_live_prefix_only_when_enabled() {
+    assert_eq!(draft_scores(false, 262144), (FLAT, LEAST));
+    assert_eq!(draft_scores(true, 65535), (FLAT, LEAST));
+    assert_eq!(draft_scores(true, 65536), (0.6, 0.09));
+    assert_eq!(draft_scores(true, 131072), (0.6, 0.09));
+    assert_eq!(draft_scores(true, 1024), (FLAT, LEAST));
 }
