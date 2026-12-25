@@ -25,7 +25,8 @@ for option in "$@"; do
     case "$option" in
         --check) check=1 ;;
         --service-ports) ports=8083,8082 ;;
-        --256k) ctx=262144; reserve=1.25 ;;
+        # Full attention takes longer between temperature checks near 256K.
+        --256k) ctx=262144; reserve=1.25; chunk=512; pace=74 ;;
         --help) echo "$usage"; exit 0 ;;
         *) fail "$usage" ;;
     esac
