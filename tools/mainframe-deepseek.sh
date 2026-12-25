@@ -15,11 +15,14 @@ check=0
 dspark=0
 swaps=16
 slots=8
-usage="Usage: $0 [--check] [--test-ports] [--single] [--dspark] [--no-swaps]"
+ctx=262144
+budget=1179648
+usage="Usage: $0 [--check] [--test-ports] [--128k] [--single] [--dspark] [--no-swaps]"
 for option in "$@"; do
     case "$option" in
         --check) check=1 ;;
         --test-ports) ports=18083,18082 ;;
+        --128k) ctx=131072; budget=1048576 ;;
         --single) slots=1 ;;
         --dspark) dspark=1 ;;
         --no-swaps) swaps=0 ;;
@@ -46,11 +49,10 @@ require_weight "$model_dir/mmproj-$stem-BF16.gguf" 972208096
 # The model's own directory contains its table, vision projector and DSpark.
 ram=82
 args=(serve --model "$weights-00001-of-00005.gguf" --bind 127.0.0.1 --port "$ports"
-      --ctx 1048576 --parallel "$slots" --threads 8 --reserve 2 --ram "$ram" --park 1
+      --ctx "$ctx" --parallel "$slots" --threads 8 --reserve 2 --ram "$ram" --park 1
       --chunk 4096 --prefill-cpu-cost 5 --swaps "$swaps")
-# Keep another 32 pages beyond one maximal request. Without them a
-# client omitting max_tokens can exclude all seven other clients.
-if (( slots > 1 )); then args+=(--kv-budget 1179648); fi
+# Enough for eight 128K requests, or four full 256K requests plus 128K.
+if (( slots > 1 )); then args+=(--kv-budget "$budget"); fi
 if (( ! dspark )); then args+=(--draft off); fi
 
 # Use the same exclusive lock as other manual GPU trials on the host.
@@ -114,7 +116,7 @@ print("NemoChonk idle. GPU temperatures in C", temps)
 PY
 if (( check )); then
     echo "Eight weight files have the expected sizes. The service is unchanged."
-    echo "DeepSeek on loopback ports $ports, slots=$slots, DSpark=$dspark, swaps=$swaps"
+    echo "DeepSeek on loopback ports $ports, ctx=$ctx, slots=$slots, DSpark=$dspark, swaps=$swaps"
     exit 0
 fi
 
