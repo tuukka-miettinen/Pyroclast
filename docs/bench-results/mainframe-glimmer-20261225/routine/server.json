@@ -1,0 +1,197 @@
+{
+  "script": "tools/server_test.py",
+  "ports": [
+    18083,
+    18082
+  ],
+  "assertions": [
+    {
+      "test": "health on both ports",
+      "passed": true
+    },
+    {
+      "test": "models",
+      "passed": true
+    },
+    {
+      "test": "web pages refused, proxies served",
+      "passed": true
+    },
+    {
+      "test": "short answer without reasoning",
+      "passed": true
+    },
+    {
+      "test": "streamed answer with reasoning",
+      "passed": true
+    },
+    {
+      "test": "drafted tokens reported",
+      "passed": true
+    },
+    {
+      "test": "stats",
+      "passed": true
+    },
+    {
+      "test": "tool calls",
+      "passed": true
+    },
+    {
+      "test": "answer from the tool results",
+      "passed": true
+    },
+    {
+      "test": "earlier part of the chat reused",
+      "passed": true
+    },
+    {
+      "test": "an answer sent back with other spaces is not read again",
+      "passed": true
+    },
+    {
+      "test": "a new chat does not read the same instructions again",
+      "passed": true
+    },
+    {
+      "test": "a whole file as tool argument is valid Python",
+      "passed": true
+    },
+    {
+      "test": "forced tool",
+      "passed": true
+    },
+    {
+      "test": "required tool",
+      "passed": true
+    },
+    {
+      "test": "stop string",
+      "passed": true
+    },
+    {
+      "test": "length limit",
+      "passed": true
+    },
+    {
+      "test": "wrong requests get error 400",
+      "passed": true
+    },
+    {
+      "test": "web pages from elsewhere are refused",
+      "passed": true
+    },
+    {
+      "test": "too long a prompt",
+      "passed": true
+    },
+    {
+      "test": "a limit for the thoughts is refused",
+      "passed": true
+    },
+    {
+      "test": "responses: an answer",
+      "passed": true
+    },
+    {
+      "test": "responses: a streamed tool call",
+      "passed": true
+    },
+    {
+      "test": "responses: the answer from its result, the chat not read again",
+      "passed": true
+    },
+    {
+      "test": "responses: JSON by a schema",
+      "passed": true
+    },
+    {
+      "test": "responses: limits and errors",
+      "passed": true
+    },
+    {
+      "test": "model details",
+      "passed": true
+    },
+    {
+      "test": "JSON by a schema",
+      "passed": true
+    },
+    {
+      "test": "the schema holds even against the wish for a poem",
+      "passed": true
+    },
+    {
+      "test": "any JSON object",
+      "passed": true
+    },
+    {
+      "test": "a tool call is still possible instead",
+      "passed": true
+    },
+    {
+      "test": "penalties stop repetition, zero changes nothing",
+      "passed": true
+    },
+    {
+      "test": "sees a picture",
+      "passed": true
+    },
+    {
+      "test": "goes on talking about a picture without reading it again",
+      "passed": true
+    },
+    {
+      "test": "another picture of the same size is not mixed up with it",
+      "passed": true
+    },
+    {
+      "test": "two pictures in one message",
+      "passed": true
+    },
+    {
+      "test": "a picture from a tool",
+      "passed": true
+    },
+    {
+      "test": "damaged pictures and links get error 400",
+      "passed": true
+    },
+    {
+      "test": "client leaves while the answer is written",
+      "passed": true
+    },
+    {
+      "test": "client leaves while a long prompt is read",
+      "passed": true
+    },
+    {
+      "test": "the cancelled prompt sent again is read correctly",
+      "passed": true
+    },
+    {
+      "test": "context grows while writing",
+      "passed": true
+    },
+    {
+      "test": "switching between two long chats keeps both",
+      "passed": true
+    },
+    {
+      "test": "same text after a switch as without one",
+      "passed": true
+    },
+    {
+      "test": "the restored chat knows its own document",
+      "passed": true
+    },
+    {
+      "test": "four requests at once, answers not mixed up",
+      "passed": true
+    },
+    {
+      "test": "idle again",
+      "passed": true
+    }
+  ]
+}

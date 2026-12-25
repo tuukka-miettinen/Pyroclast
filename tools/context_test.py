@@ -1,4 +1,4 @@
-"""Test the configured NemoChonk or DeepSeek context limit on an idle HTTP server.
+"""Test the configured NemoChonk, DeepSeek or Muse context limit on an idle HTTP server.
 
 One long synthetic request reads three records at 1%, 50% and 99%.
 This can occupy the engine for over an hour. Only measurements are
@@ -80,21 +80,33 @@ def idle(client):
     return stats
 
 
+def probe_timeout(health, arch, seconds):
+    # Preserve unqualified NemoChonk and DeepSeek commands. A Muse probe
+    # on the separate Glimmer ports has always required --arch muse.
+    allowed = (arch,) if arch else ("nemochonk", "deepseek")
+    if health["status"] != "ok" or health["arch"] not in allowed or health["max_ctx"] < 65536:
+        raise ValueError(f"Use a ready {' or '.join(allowed)} server with a context of at least 65536")
+    if seconds is not None and seconds < 1:
+        raise ValueError("--timeout must be positive")
+    return seconds or (14400 if health["arch"] == "deepseek" else 2400)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8083")
+    parser.add_argument("--arch", choices=("nemochonk", "deepseek", "muse"),
+                        help="Require a specific model. With no flag, accept NemoChonk or DeepSeek.")
     parser.add_argument("--seed", type=int, default=1427)
-    parser.add_argument("--timeout", type=int, help="Seconds to wait for the full input (DeepSeek 14400, NemoChonk 2400)")
+    parser.add_argument("--timeout", type=int, help="Seconds to wait for the full input (DeepSeek 14400, others 2400)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--settings", required=True, help="Record hardware, build and server flags")
     args = parser.parse_args()
     client = Client(args.base)
     health = client.get("/health")
-    if health["status"] != "ok" or health["arch"] not in ("nemochonk", "deepseek") or health["max_ctx"] < 65536:
-        parser.error("Use a ready NemoChonk or DeepSeek server with a context of at least 65536")
-    if args.timeout is not None and args.timeout < 1:
-        parser.error("--timeout must be positive")
-    timeout = args.timeout or (14400 if health["arch"] == "deepseek" else 2400)
+    try:
+        timeout = probe_timeout(health, args.arch, args.timeout)
+    except ValueError as error:
+        parser.error(str(error))
     if args.out.exists():
         parser.error("Choose a new output file")
     args.out.parent.mkdir(parents=True, exist_ok=True)

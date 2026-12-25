@@ -109,6 +109,23 @@ class Measurements(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench_summary.coding(data)
 
+    def test_context_profiles(self):
+        for arch, limit in (("nemochonk", 2400), ("deepseek", 14400), ("muse", 2400)):
+            ready = dict(status="ok", arch=arch, max_ctx=131072)
+            self.assertEqual(context_test.probe_timeout(ready, arch, None), limit)
+            self.assertEqual(context_test.probe_timeout(ready, arch, 300), 300)
+            if arch != "muse":
+                self.assertEqual(context_test.probe_timeout(ready, None, None), limit)
+
+    def test_context_refuses_unintended_work(self):
+        ready = dict(status="ok", arch="muse", max_ctx=131072)
+        for health, arch, seconds in ((ready, None, None), (ready, "deepseek", None),
+                                      (ready, "muse", 0), (dict(ready, max_ctx=32768), "muse", None),
+                                      (dict(ready, status="loading"), "muse", None),
+                                      (dict(ready, arch="qwen4"), None, None)):
+            with self.assertRaises(ValueError):
+                context_test.probe_timeout(health, arch, seconds)
+
     def test_archive_sizing(self):
         def reject(client, prefix, padding, limit):
             tokens = prefix.count("\nrecord") * per_row + 230 + padding

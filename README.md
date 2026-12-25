@@ -9,15 +9,16 @@ See [how this fork differs from upstream](docs/FORK-DIFFERENCES.md) for the feat
 
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
-## DeepSeek on Mainframe
+## Alternate models on Mainframe
 
-The `perf/deepseek-mainframe` branch adds a [separate DeepSeek V4.1 Flash profile](LINUX.md#deepseek-v41-flash).
-Use `tools/mainframe-deepseek.sh --check` to check the files, GPU sensors
-and service. Run `tools/mainframe-deepseek.sh` for a foreground session
-on the usual ports with a 256K limit per request. Add `--128k` for the
-recommended everyday cap. Ctrl+C brings the original NemoChonk service back.
-See the [DeepSeek tests and measurements](docs/bench-results/mainframe-deepseek-20261225/README.md)
-for the settings used on the RX 7900 XTX.
+The same build supports both alternate models. Start one foreground session at a time. Each launcher checks that NemoChonk is idle, reserves the GPU and restores the original service on Ctrl+C. Append `--check` to inspect the setup without switching.
+
+| Profile | Start from the checkout | Slots | Loopback ports |
+| --- | --- | ---: | --- |
+| [DeepSeek V4.1 Flash](LINUX.md#using-deepseek-as-an-alternate-model) | `tools/mainframe-deepseek.sh --128k` | 8 | 8083 and 8082 |
+| [Muse Glimmer 1.5 30B Unbound](LINUX.md#glimmer-unbound-on-mainframe) | `tools/mainframe-glimmer.sh` | 1 | 18083 and 18082 |
+
+Use 128K for everyday work. For a longer session, omit `--128k` on DeepSeek or add `--256k` on Glimmer. The [DeepSeek measurements](docs/bench-results/mainframe-deepseek-20261225/README.md) include a `--single` option for one long document. The [Glimmer measurements](docs/bench-results/mainframe-glimmer-20261225/README.md) cover images, draft tuning, cache reuse and temperature limits. Each model has its own settings. The weights live outside Git.
 
 ## Concurrent NemoChonk chats
 

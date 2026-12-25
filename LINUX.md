@@ -107,6 +107,65 @@ a sibling `../rocm` directory before `/opt/rocm`. At runtime, `PYROCLAST_HIP`
 takes precedence over `PYROCLAST_HIP_LIBRARY` for an explicit library path.
 Use `LD_LIBRARY_PATH` for additional shared library directories.
 
+## Switching models on Mainframe
+
+Both launchers use `target/release/pyroclast` in this checkout and the same GPU lock. Each applies the settings for its own model. Use one session at a time. The [DeepSeek launcher](#using-deepseek-as-an-alternate-model) takes the usual agent ports by default. Glimmer starts on private ports. Both temporarily stop the idle NemoChonk service. Neither alters its configuration.
+
+## Glimmer Unbound on Mainframe
+
+The [Muse Glimmer 1.5 30B Unbound](https://huggingface.co/nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF/tree/219744f11c812a6c6db5e3afa82ae05d25859f98) profile runs on the RX 7900 XTX. It uses Q4_K_M weights, a Q4_0 DFlash draft model, the BF16 picture reader and FP16 keys and values. The [model guide](docs/MODELS.md#muse-glimmer-15-30b) covers the formats and the publisher's warning about exposing this Unbound model to other users.
+
+### Install the three pinned files
+
+Use the Linux build instructions above from a checkout alongside the `models` directory. These files occupy 23.81 GiB. Keep them outside Git. To install on a new host with the Hugging Face CLI, run the following from the root of the checkout.
+
+```bash
+folder="../models/Muse-Glimmer-1.5-30B-Unbound-GGUF"
+hf download nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF \
+  --revision 219744f11c812a6c6db5e3afa82ae05d25859f98 \
+  Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf \
+  dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf \
+  mmproj-Muse-Glimmer-1.5-30B-Unbound-BF16.gguf \
+  --local-dir "$folder"
+(
+  cd "$folder" || exit 1
+  sha256sum -c - <<'CHECKSUMS'
+60e3c87db3721bdd762b93b3bb891ba095f2a1e1423e9d131a648d91fe99f23e  Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf
+fb3fd9ce6d4e314b703a5f415d0f9cf74cd5bb791782b65e5744fbc5da123c15  dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf
+cdb80826afda09d77f294700e627a9e4198968eb517426a6c8f59e4387942bb1  mmproj-Muse-Glimmer-1.5-30B-Unbound-BF16.gguf
+CHECKSUMS
+)
+```
+
+### Switch models for one session
+
+From this checkout on Mainframe, start with the preflight. It checks the binary, file sizes, two GPU locks, temperatures, listeners and two idle samples of the NemoChonk service. It leaves the service running. The SHA-256 step above checks the contents.
+
+```bash
+tools/mainframe-glimmer.sh --check
+tools/mainframe-glimmer.sh
+```
+
+The foreground session stops the idle user unit and runs Glimmer on loopback ports 18083 and 18082. Point a local client at `http://127.0.0.1:18083/v1`. Both ports lead to the same engine. One request generates at a time and other callers wait. The model accepts `reasoning_effort`, but sending `reasoning_budget_tokens` returns HTTP 400. To avoid sending prompts from the usual clients to this model, the normal ports stay offline during this session.
+
+Use `--service-ports` only if you intend your clients on 8083 and 8082 to talk to Glimmer. This preserves the existing unit's `--tailscale on` hostname checks when present. An existing proxy on these ports could pass requests through. Restrict access to trusted users. The launcher starts no proxy.
+
+Press Ctrl+C to stop Glimmer and wait for NemoChonk to come back on 8083 and 8082. The wrapper also handles TERM, HUP and broken terminal pipes. No unit, weight, clock, fan setting or persistent client configuration changes. If the wrapper itself is killed abruptly, confirm no other engine is running with `pgrep -ax pyroclast` before using `systemctl --user start pyroclast`.
+
+The default profile uses `--parallel 1 --ctx 131072 --chunk 1024 --reserve 2 --park 24 --tail-checkpoint on` with DFlash enabled. For more room use `--256k`, which changes the context to 262144, the chunk to 512 tokens and the reserve to 1.25 GiB. Keep the card free of other GPU workloads. See the [measurements and context checks](docs/bench-results/mainframe-glimmer-20261225/README.md) before choosing.
+
+`--park 24` lets Glimmer use up to 24 GiB of system RAM for inactive chats. The engine allocates space as needed and reduces the cap if its available RAM budget is smaller than 48 GiB. Switching between long histories can then avoid repeating the prompt work. Stopping the process clears this cache.
+
+On Muse, `--tail-checkpoint on` retains one more point near the end of prompts of at least 65,536 tokens. It uses a chunk boundary about 4,096 tokens before the end. A new question after the same document can then reuse more of that document. The option uses the existing checkpoint pool. It stays off in ordinary Muse launches.
+
+The launcher sets `PYROCLAST_MUSE_LONG_DRAFT=1`. When the current prefix reaches 65,536 tokens, DFlash proposes fewer branches to reduce the attention work per pass. The main model verifies each token as before. Shorter prefixes keep their original settings, even after switching back from a longer chat. Set `PYROCLAST_MUSE_LONG_DRAFT=0` to turn this off. Ordinary launches leave it off by default.
+
+The launcher sets `PYROCLAST_HOTSPOT_C=77` at 128K and reduces it to 74 °C at 256K. Near the end of a long prompt, full attention keeps the card busy for longer between temperature checks. The smaller chunk shortens these intervals. An independent [GPU guard](tools/glimmer_guard.py) samples the card's edge, junction and memory temperatures about every 100 ms. It stops Glimmer if any reaches 90 °C or a sensor fails. The software samples are periodic and temperatures can overshoot. The guard requires one AMD GPU with all three sensors. These checks cover model loading, vision, prompt processing and generation.
+
+### Using tools and short replies
+
+With tools attached, `reasoning_effort: "none"` alone can still produce reasoning. A tight output cap can leave the visible reply empty. If your application is ready to give a final answer, send `"tool_choice": "none"` and `"reasoning_effort": "none"` together. With ongoing tool use, allow enough output tokens and inspect every proposed call before acting. Avoid attaching privileged tools to an unattended Unbound session.
+
 ## DeepSeek V4.1 Flash
 
 The [supported 2-bit release](docs/MODELS.md#deepseek-v41-flash) uses five
@@ -127,8 +186,8 @@ hf download "ISTA-DASLab/$model" \
 
 ### Using DeepSeek as an alternate model
 
-Build this branch in its own worktree. On Mainframe the original user
-service runs NemoChonk. The [foreground launcher](tools/mainframe-deepseek.sh)
+Use the same release build as for Glimmer. On Mainframe the original
+user service runs NemoChonk. The [foreground launcher](tools/mainframe-deepseek.sh)
 leaves that service definition and its tuning files intact.
 
 ```bash
@@ -906,8 +965,9 @@ systemd and restart the service to restore the stock settings.
 ## Optional Radeon hotspot pacing
 
 On Linux, set `PYROCLAST_HOTSPOT_C` to an integer from 70 to 90 to enable
-temperature feedback in the shared NemoChonk, Qwen4 and DeepSeek engine. Leave it
-unset to disable pacing. The example service drop-in targets 81 °C.
+temperature feedback for NemoChonk, Qwen4 and DeepSeek, as well as Muse
+text and image processing. Leave it unset to disable pacing. The example
+service drop-in targets 81 °C.
 
 The engine reads the selected GPU's amdgpu `junction` sensor through hwmon.
 It checks at layer and generation pass boundaries, at most once every 20 ms,

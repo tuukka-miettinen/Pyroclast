@@ -1,4 +1,4 @@
-//! Optional Linux temperature feedback for the single-card MoE engines.
+//! Optional Linux temperature feedback for single-card engines.
 //! Only reads hwmon. The driver remains responsible for fans, clocks and protection.
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
