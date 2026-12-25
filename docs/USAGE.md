@@ -116,11 +116,11 @@ are left out on purpose: they are only for the command line.
 | `--threads` | the processor's cores, at most 16 | processor threads for the experts |
 | `--simd` | the best there is | `avx2` or `avx512`: instructions for the experts on the processor |
 | `--card` | all there is | use no more graphics memory than a card with this many GiB has |
-| `--parallel` | 1 | NemoChonk only. One to eight active chats on one server. See [concurrent agents](../LINUX.md#concurrent-agents-on-one-radeon). |
+| `--parallel` | 1 | One to eight active chats on one server for [NemoChonk](../LINUX.md#concurrent-agents-on-one-radeon) or [DeepSeek](../LINUX.md#deepseek-v41-flash). Both use a shared pool of context pages. |
 | `--kv-budget` | available space | Optional total KV capacity in tokens with multiple slots. Use multiples of 4096 and allow at least one full context. |
 | `--park` | 8 | GiB of RAM for keeping other chats ready (0 = off) |
 | `--ram` | what is free | GiB of RAM Pyroclast may use. If the experts do not fit, some are kept in graphics memory only, and the rarest on the SSD |
-| `--ssd` | auto | whether the experts that are needed least may stay on the SSD (NemoChonk and Qwen4). `auto`: only if the model would not start otherwise. `on`: also if the longest chat would be under 65,536 tokens otherwise. `off`: never. The answers are as good either way, but prompts are read slower. [More](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) |
+| `--ssd` | auto | Allow seldom-used experts to stay on the SSD. `auto` permits this if the model would otherwise fail to load. `on` also permits it to keep a longer context. `off` requires the experts to fit in RAM and VRAM. SSD reads slow prompt processing. See [NemoChonk and Qwen4](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) and [DeepSeek](MODELS.md#deepseek-v41-flash). |
 | `--table` | auto | Qwen4 only: where its word table for the layers is (4-bit file 10.7 GiB, 8-bit 20.3). `ram`, or `disk`: it stays on the SSD, and only the rows that are needed get read. The answers are the same. `auto` takes the SSD if RAM is so short that Pyroclast would not start or the longest chat would be under 65,536 tokens. [More](HARDWARE.md#qwen4-with-32-gb-of-ram) |
 | `--belt` | auto | how many batches of experts move between RAM and the graphics card at once. More than 1 also lets the card calculate some experts straight from RAM (Qwen4 only). `auto` is 4 where few experts fit on the card, otherwise 1. The answers are as good either way |
 | `--port` | 8083,8082 | ports to listen on |

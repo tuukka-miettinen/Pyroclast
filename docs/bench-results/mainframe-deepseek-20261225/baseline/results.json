@@ -1,0 +1,306 @@
+{
+  "format": "pyroclast-benchmark",
+  "schema_version": 1,
+  "protocol": {
+    "id": "pyroclast-bench-v1",
+    "corpus": "synthetic records (289 records ~4K tokens, 1165 records ~16K tokens; actual counts in each request record)"
+  },
+  "run": {
+    "id": "xtx-012706",
+    "started_at": "2026-12-25T01:27:06.130611+00:00",
+    "status": "complete",
+    "duration_s": 132.1,
+    "base_url": "loopback",
+    "timings_source": "server timings (prompt_n/prompt_ms, predicted_n/predicted_ms)"
+  },
+  "hardware": {
+    "gpu": "AMD Radeon RX 7900 XTX",
+    "cpu": "AMD Ryzen 7 5700X",
+    "ram_gib": 96.0,
+    "os": "Linux 7.0.0-48-generic",
+    "background": "server already running (warm expert cache); no other inference client"
+  },
+  "software": {
+    "server": {
+      "status": "ok",
+      "engine": "pyroclast",
+      "version": "0.5.9",
+      "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "arch": "deepseek",
+      "shim": "deepseek-tools",
+      "tools": true,
+      "vision": true,
+      "max_ctx": 1048576,
+      "vram_experts": 1722,
+      "total_experts": 15360
+    },
+    "python": "3.14.4"
+  },
+  "model": {
+    "id": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "context_tokens": 1048576,
+    "files": null,
+    "files_note": "model file paths and hashes are not reported by the server; record them with the run if you publish it"
+  },
+  "configuration": {
+    "track": "local-default",
+    "concurrency": 1,
+    "performance": {
+      "temperature": 0,
+      "top_p": 0.95,
+      "min_p": 0.005,
+      "seed": 1,
+      "reasoning_effort": "low",
+      "max_tokens": 512
+    },
+    "sanity": {
+      "temperature": 0,
+      "seed": 1,
+      "reasoning_effort": "none"
+    }
+  },
+  "quality": {
+    "passed": 0,
+    "total": 0,
+    "instruction": {
+      "passed": 0,
+      "total": 0
+    },
+    "retrieval": {
+      "passed": 0,
+      "total": 0
+    },
+    "tool_call": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "summaries": [
+    {
+      "case_id": "short",
+      "capped": 1,
+      "prompt_tokens": 60,
+      "prompt_tps": {
+        "median": 23.174971031286212,
+        "min": 23.174971031286212,
+        "max": 23.174971031286212,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 13.134929917052018,
+        "min": 13.134929917052018,
+        "max": 13.134929917052018,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 2.651118472975213,
+        "min": 2.651118472975213,
+        "max": 2.651118472975213,
+        "n": 1
+      },
+      "total_s": {
+        "median": 41.55500700097764,
+        "min": 41.55500700097764,
+        "max": 41.55500700097764,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-4k",
+      "capped": 0,
+      "prompt_tokens": 4112,
+      "prompt_tps": {
+        "median": 479.4999766780167,
+        "min": 479.4999766780167,
+        "max": 479.4999766780167,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 14.052755304080861,
+        "min": 14.052755304080861,
+        "max": 14.052755304080861,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 8.663410491019022,
+        "min": 8.663410491019022,
+        "max": 8.663410491019022,
+        "n": 1
+      },
+      "total_s": {
+        "median": 35.63322487403639,
+        "min": 35.63322487403639,
+        "max": 35.63322487403639,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-16k",
+      "capped": 1,
+      "prompt_tokens": 16376,
+      "prompt_tps": {
+        "median": 810.3280205451999,
+        "min": 810.3280205451999,
+        "max": 810.3280205451999,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 15.261886201881007,
+        "min": 15.261886201881007,
+        "max": 15.261886201881007,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 20.367102636024356,
+        "min": 20.367102636024356,
+        "max": 20.367102636024356,
+        "n": 1
+      },
+      "total_s": {
+        "median": 53.84926412400091,
+        "min": 53.84926412400091,
+        "max": 53.84926412400091,
+        "n": 1
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "warmup",
+      "phase": "warmup",
+      "case_id": "warmup",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 128,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 14,
+        "cached_tokens": 0,
+        "read_tokens": 14,
+        "output_tokens": 3,
+        "decode_tokens": 3
+      },
+      "timings": {
+        "prompt_s": 0.7938999999999999,
+        "decode_s": 0.16019999999999998,
+        "ttft_s": 0.8602930909837596,
+        "first_answer_s": 0.8602930909837596,
+        "total_s": 1.0205556399887428
+      },
+      "metrics": {
+        "prompt_tps": 17.634462778687492,
+        "decode_tps": 12.484394506866419,
+        "ttft_s": 0.8602930909837596,
+        "total_s": 1.0205556399887428
+      },
+      "prompt_chars": 43,
+      "evaluation": null
+    },
+    {
+      "id": "performance-short-r1",
+      "phase": "performance",
+      "case_id": "short",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "truncated",
+      "finish_reason": "length",
+      "error": null,
+      "tokens": {
+        "input_tokens": 60,
+        "cached_tokens": 0,
+        "read_tokens": 60,
+        "output_tokens": 512,
+        "decode_tokens": 512
+      },
+      "timings": {
+        "prompt_s": 2.589,
+        "decode_s": 38.9039,
+        "ttft_s": 2.651118472975213,
+        "first_answer_s": 25.335195401974488,
+        "total_s": 41.55500700097764
+      },
+      "metrics": {
+        "prompt_tps": 23.174971031286212,
+        "decode_tps": 13.134929917052018,
+        "ttft_s": 2.651118472975213,
+        "total_s": 41.55500700097764
+      },
+      "prompt_chars": 120,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-4k-r1",
+      "phase": "performance",
+      "case_id": "prompt-4k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 4112,
+        "cached_tokens": 0,
+        "read_tokens": 4112,
+        "output_tokens": 380,
+        "decode_tokens": 380
+      },
+      "timings": {
+        "prompt_s": 8.5756,
+        "decode_s": 26.9698,
+        "ttft_s": 8.663410491019022,
+        "first_answer_s": 22.11494312499417,
+        "total_s": 35.63322487403639
+      },
+      "metrics": {
+        "prompt_tps": 479.4999766780167,
+        "decode_tps": 14.052755304080861,
+        "ttft_s": 8.663410491019022,
+        "total_s": 35.63322487403639
+      },
+      "prompt_chars": 17758,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-16k-r1",
+      "phase": "performance",
+      "case_id": "prompt-16k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "truncated",
+      "finish_reason": "length",
+      "error": null,
+      "tokens": {
+        "input_tokens": 16376,
+        "cached_tokens": 0,
+        "read_tokens": 16376,
+        "output_tokens": 512,
+        "decode_tokens": 512
+      },
+      "timings": {
+        "prompt_s": 20.2091,
+        "decode_s": 33.482099999999996,
+        "ttft_s": 20.367102636024356,
+        "first_answer_s": 36.97165365301771,
+        "total_s": 53.84926412400091
+      },
+      "metrics": {
+        "prompt_tps": 810.3280205451999,
+        "decode_tps": 15.261886201881007,
+        "ttft_s": 20.367102636024356,
+        "total_s": 53.84926412400091
+      },
+      "prompt_chars": 71195,
+      "evaluation": null
+    }
+  ],
+  "notes": [
+    "decode_tps uses (predicted_n - 1) / (predicted_ms/1000), matching the server's own predicted_per_second",
+    "prompt_tps uses freshly read tokens only (prompt_n); cached_tokens are reported per request",
+    "warm expert cache: the server had already answered requests before this run"
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+  "ds128live": {
+    "flags": [
+      "--test-ports",
+      "--128k"
+    ],
+    "ports": [
+      18083,
+      18082
+    ],
+    "settings": {
+      "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "total_slots": 8,
+      "default_generation_settings": {
+        "n_ctx": 131072
+      },
+      "modalities": {
+        "vision": true,
+        "audio": false
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 47.38,
+      "error": null,
+      "peak_c": {
+        "edge": 53,
+        "junction": 67,
+        "mem": 70
+      },
+      "samples": 421,
+      "signal": 15,
+      "target_c": 77
+    },
+    "ready": 43.15,
+    "restore": 33.05,
+    "exit": 130,
+    "kv_capacity_tokens": 1048576,
+    "first_rejected": 131009
+  },
+  "ds256live": {
+    "flags": [],
+    "ports": [
+      8083,
+      8082
+    ],
+    "settings": {
+      "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "total_slots": 8,
+      "default_generation_settings": {
+        "n_ctx": 262144
+      },
+      "modalities": {
+        "vision": true,
+        "audio": false
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 47.606,
+      "error": null,
+      "peak_c": {
+        "edge": 53,
+        "junction": 66,
+        "mem": 68
+      },
+      "samples": 423,
+      "signal": 15,
+      "target_c": 77
+    },
+    "ready": 43.25,
+    "restore": 32.8,
+    "exit": 130,
+    "kv_capacity_tokens": 1179648,
+    "first_rejected": 262081
+  },
+  "dssingle128": {
+    "flags": [
+      "--test-ports",
+      "--128k",
+      "--single"
+    ],
+    "ports": [
+      18083,
+      18082
+    ],
+    "settings": {
+      "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "total_slots": 1,
+      "default_generation_settings": {
+        "n_ctx": 131072
+      },
+      "modalities": {
+        "vision": true,
+        "audio": false
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 47.497,
+      "error": null,
+      "peak_c": {
+        "edge": 52,
+        "junction": 66,
+        "mem": 66
+      },
+      "samples": 422,
+      "signal": 15,
+      "target_c": 77
+    },
+    "ready": 43.26,
+    "restore": 33.05,
+    "exit": 130,
+    "kv_capacity_tokens": 0,
+    "first_rejected": 131009
+  }
+}

@@ -1,0 +1,167 @@
+{
+  "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+  "previous": {
+    "model": "NemoChonk",
+    "version": "0.5.5",
+    "slots": 8,
+    "max_ctx": 524288,
+    "ports": [
+      8083,
+      8082
+    ]
+  },
+  "foreground": {
+    "start_end": "seconds from launching foreground session to both DeepSeek health checks",
+    "restore_end": "seconds from terminal event to launcher exit and both NemoChonk health checks",
+    "ctrl_c": {
+      "flags": [],
+      "ports": [
+        8083,
+        8082
+      ],
+      "settings": {
+        "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+        "total_slots": 8,
+        "default_generation_settings": {
+          "n_ctx": 1048576
+        },
+        "modalities": {
+          "vision": true,
+          "audio": false
+        }
+      },
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 47.483,
+        "error": null,
+        "peak_c": {
+          "edge": 51,
+          "junction": 65,
+          "mem": 64
+        },
+        "samples": 422,
+        "signal": 15,
+        "target_c": 77
+      },
+      "ready": 43.23,
+      "restore": 33.3,
+      "exit": 130
+    },
+    "ctrl_c_single": {
+      "flags": [
+        "--test-ports",
+        "--single"
+      ],
+      "ports": [
+        18083,
+        18082
+      ],
+      "settings": {
+        "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+        "total_slots": 1,
+        "default_generation_settings": {
+          "n_ctx": 1048576
+        },
+        "modalities": {
+          "vision": true,
+          "audio": false
+        }
+      },
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 47.46,
+        "error": null,
+        "peak_c": {
+          "edge": 51,
+          "junction": 65,
+          "mem": 66
+        },
+        "samples": 422,
+        "signal": 15,
+        "target_c": 77
+      },
+      "ready": 43.31,
+      "restore": 32.8,
+      "exit": 130
+    },
+    "terminal_close": {
+      "flags": [
+        "--test-ports"
+      ],
+      "ports": [
+        18083,
+        18082
+      ],
+      "settings": {
+        "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+        "total_slots": 8,
+        "default_generation_settings": {
+          "n_ctx": 1048576
+        },
+        "modalities": {
+          "vision": true,
+          "audio": false
+        }
+      },
+      "ready": 43.25,
+      "restore": 33.2,
+      "exit": 129
+    }
+  },
+  "signals": [
+    {
+      "signal": "TERM",
+      "flags": [
+        "--test-ports"
+      ],
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 81.859,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 72,
+          "mem": 70
+        },
+        "samples": 763,
+        "signal": 15,
+        "target_c": 77
+      },
+      "health_after": "nemochonk",
+      "ports": [
+        8083,
+        8082
+      ]
+    },
+    {
+      "signal": "HUP",
+      "flags": [
+        "--test-ports",
+        "--dspark",
+        "--no-swaps"
+      ],
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 82.506,
+        "error": null,
+        "peak_c": {
+          "edge": 54,
+          "junction": 69,
+          "mem": 68
+        },
+        "samples": 769,
+        "signal": 15,
+        "target_c": 77
+      },
+      "health_after": "nemochonk",
+      "ports": [
+        8083,
+        8082
+      ]
+    }
+  ]
+}
