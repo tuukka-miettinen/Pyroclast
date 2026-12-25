@@ -492,9 +492,15 @@ KERNEL WG(128) void a_prep(AttnArgs a) {
 // Both kinds of kernels must round alike, so nothing here is left to the compiler. chance(x) = e^x for x <= 0: what it is off by, |x| e^x
 // of a unit in the last place of 1, is less than the sum of all chances is rounded by.
 DEV f32 chance(f32 x) { return __builtin_amdgcn_exp2f(x * 1.4426950408889634f); }
-DEV f32 whole_score(f32 parts, f32 down) {
+template <bool FAR = false> DEV f32 whole_score(f32 parts, f32 down) {
 #pragma clang fp contract(off)
-    return parts * down;
+    f32 score = parts * down;
+#if defined(__linux__) && defined(__gfx1100__) && !RDNA2 && !RDNA4
+    // Clang 21 can fold this scale into the softmax subtraction for whole
+    // units only. Keep the rounded score that the partial unit uses too.
+    if constexpr (FAR) __asm__("" : "+v"(score));
+#endif
+    return score;
 }
 DEV f32 lane_f32(f32 v, int lane) { return as_f32(__builtin_amdgcn_readlane(as_u32(v), lane)); }
 #define FA_SPLIT 8
@@ -815,7 +821,7 @@ template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours
 #pragma unroll
             for (int v = 1; v < PA; ++v) s += ex[w][v][n];
 #pragma unroll
-            for (int i = 0; i < 8; ++i) s[i] = whole_score(s[i] + as_f32(xmask<8>(as_u32(s[i]))), down[w]);  // the two parts of the query
+            for (int i = 0; i < 8; ++i) s[i] = whole_score<FAR>(s[i] + as_f32(xmask<8>(as_u32(s[i]))), down[w]);  // the two parts of the query
             if (!FAR && (i0 < lo || i0 + 15 > top))
 #pragma unroll
                 for (int i = 0; i < 8; ++i) if (i0 + fa_row(n, i) < lo || i0 + fa_row(n, i) > top) s[i] = -__builtin_inff();  // no chance, even if there is no other
