@@ -44,9 +44,18 @@ speed of each stream on the December 23 Mainframe build.
 
 The [Mainframe RAM and CPU guide](docs/bench-results/mainframe-ddr4-20261225/README.md) shows how to test the mixed 96 GiB DDR4 setup, repeat the NemoChonk benchmark and decide whether a Ryzen 9 5950X would help.
 
+## NemoChonk after 0.5.11
+
+The fork includes [upstream through `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e),
+including [PR #68](https://github.com/AlienTekOrigin/Pyroclast/pull/68).
+NemoChonk now starts with a built-in ranking of frequently used experts.
+A [custom expert profile](LINUX.md#expert-placement-and-repeatability) still takes precedence.
+With more than 18 GiB of VRAM, MTP can search 131,072 tokens per single
+guess. The target model verifies each guess. See the [Mainframe comparison](docs/bench-results/mainframe-nemochonk-68-20261225/README.md)
+for results on the 7900 XTX.
+
 ## Upstream 0.5.11
 
-The Linux fork includes [AlienTekOrigin/Pyroclast at `19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892).
 On RDNA 3, DeepSeek uses matrix instructions for prompt attention.
 The [experimental RDNA 4 path](docs/HARDWARE.md#deepseek-on-an-rx-9000-card-testers-wanted)
 requires `PYROCLAST_MATRIX_ATTN=1` on those cards.

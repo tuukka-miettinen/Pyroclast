@@ -23,12 +23,12 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 
 | Area | Changes maintained here |
 | --- | --- |
-| Expert placement | [Offline calibration](../LINUX.md#expert-placement-and-repeatability) counts expert use on a separate prompt set. The optional profile guides initial placement. Multiple slots share an adaptive expert cache. A long prompt has limited influence on that cache. |
+| Expert placement | [Offline calibration](../LINUX.md#expert-placement-and-repeatability) counts expert use on a separate prompt set. A supplied profile overrides the built-in NemoChonk ranking at startup. Multiple slots share an adaptive expert cache. A long prompt has limited influence on that cache. |
 | Short tool turns | An idle slot can process a small prompt suffix through the target model's decode passes. On Mainframe, several agents can also finish short text prompts together. The engine saves the correct hidden rows and recurrent states for each slot. With another agent decoding, the shorter limit still applies. |
 | Text processing | The [tokenizer](../src/tok.rs) reads ASCII directly, merges short pieces on the stack, scans decimal runs once and reuses exact token IDs within a call. The [JSON reader and writer](../src/json.rs) scan eight bytes at a time for escapes. Concurrent requests share read-only snapshots of earlier answers and opt-in tool blocks. [Copy candidates](../src/source.rs) reuse the unchanged part of a slot’s tool history. The [copy index](../src/engine.rs) can rewind a changed tail and follow a verified run through repeated code. |
 | CPU expert work | The [AVX2](../src/nemochonk/avx2.rs) and [AVX-512](../src/nemochonk/avx512.rs) paths record the ends of weight scale blocks while finding nonzero inputs to NemoChonk's second expert matrix. Eight AVX2 workers share the first matrix in 32-row pieces during decode. Prompt processing expands only rows needed by CPU experts when few rows leave the GPU. |
 | RX 7900 XTX | Native gfx1100 uses eight waves for Q8 projections and adapts MXFP4 expert tiles to the number of routed tokens. During attention, two waves split independent heads. Shorter groups of index keys expose more parallel work during decode. The [position selector](../kernels/sample.h) retains candidates from its final radix pass, with a full rescan for crowded lanes. Single-token decode loads 16 columns at a time. On Linux, the [Muse](../kernels/muse.cpp) and [mixed-format](../kernels/mix.h) prompt kernels limit how many inputs Clang schedules together to avoid spilling registers. The products and their order stay the same. During decoding, the long attention kernel rounds each scaled score before subtracting the maximum. Whole and partial groups of keys then use the same arithmetic when a pass crosses a group boundary. |
-| Prefill and decode | The fork adds configurable CPU cost, staging depth, event flushing and prefetching for missing experts. The [AVX2 implementation](../src/nemochonk/avx2.rs) shares work across tokens routed to the same expert. [Radeon kernels](../kernels/nemochonk.cpp) handle packed requests, per-lane state and batched sampling. |
+| Prefill and decode | The fork adds configurable CPU cost, staging depth, event flushing and prefetching for missing experts. The [AVX2 implementation](../src/nemochonk/avx2.rs) shares work across tokens routed to the same expert. [Radeon kernels](../kernels/nemochonk.cpp) handle packed requests, per-lane state and batched sampling. Multiple MTP rows share the Q8 projection. A single row can use the wider upstream draft head. |
 | Linux runtime | [Linux setup](../LINUX.md) covers the toolchain pin, local ROCm and compiler overrides, CPU affinity, explicit SIMD selection, memory mapping and optional huge pages. On RDNA 2, the [DeepSeek weight reader](../kernels/raw.h) combines aligned words with shifts to work around a Clang 21 compiler crash. The fork adjusts HIP event handling, checks split GGUF selection and supports buffered weight reads with cache eviction. |
 | Images and deployment | The fork includes native GdkPixbuf image decoding, optional upstream Pillow decoding, launch scripts and [systemd examples](../packaging). Proxy settings include an explicit allowed hostname and Tailscale host discovery. [Hotspot pacing](../src/thermal.rs) is optional. |
 | Validation | The DeepSeek attention check compares paged and contiguous storage bit for bit in both prompt kernels. The original kernel also checks rounded decode values and reports signed zeros separately. The fork adds packed-versus-solo comparisons including uneven prompt suffixes (`same --tails on`), concurrent API tests, KV pressure and interruption tests, [agent benchmarks](../tools/bench_agents.py), [coding](../tools/bench_coder.py) and [tool replays](../tools/bench_turns.py), [uncached prefill](../tools/bench_prefill.py), a [context limit test](../tools/context_test.py) and [Mainframe measurements](bench-results/mainframe-agent-20261224/README.md). |
@@ -36,6 +36,8 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 ## What comes from upstream
 
 Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. Upstream 0.5.11 adds [3-bit Muse](MODELS.md#the-3-bit-file), adaptive draft widths for Muse, RDNA 3 matrix attention for DeepSeek prompts and sampling support in DSpark. The multi-slot scheduler supports NemoChonk and DeepSeek. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
+
+After 0.5.11, [PR #68](https://github.com/AlienTekOrigin/Pyroclast/pull/68) and its follow-up added a built-in expert ranking, changes to attention and expert reduction, and a wider MXFP4 draft search on cards with more than 18 GiB. See [the upstream measurements](bench-results/2026-12-25-nemochonk-first-words/README.md) and [the Mainframe comparison](bench-results/mainframe-nemochonk-68-20261225/README.md).
 
 ## Mainframe settings
 
@@ -69,8 +71,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory 19f313592450b6d4a5fc703ce1decfa5a996d892 -->
-Compared with [AlienTekOrigin at `19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/19f313592450b6d4a5fc703ce1decfa5a996d892...linux-avx2).
+<!-- fork-inventory 8984cd66852922b986c9b7e92bc5549cfc101f8e -->
+Compared with [AlienTekOrigin at `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/8984cd66852922b986c9b7e92bc5549cfc101f8e...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -78,7 +80,7 @@ Compared with [AlienTekOrigin at `19f3135`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 453 benchmark and report files |
+| `docs/bench-results` | new | 457 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
 | `kernels` | changed | `deepseek.cpp`, `eyes.h`, `gemm.h`, `mix.h`, `muse.cpp`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |

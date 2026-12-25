@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast 0.5.11 through [`19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892).
+This fork includes AlienTekOrigin/Pyroclast 0.5.11 and the subsequent [NemoChonk changes through `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 96 GiB RAM installed (about 92 GiB visible to Linux).
 
@@ -556,8 +556,11 @@ describe what was tested on Mainframe.
 
 ### Expert placement and repeatability
 
-An optional profile ranks experts for initial placement. Build one offline
-from a UTF-8 file of example requests, one per line. Stop the server first.
+NemoChonk uses a built-in ranking to place frequently used experts in VRAM
+at startup. An explicit `--expert-profile FILE` takes priority over
+`PYROCLAST_EXPERT_PROFILE`, which takes priority over that ranking. Build a
+profile offline from a UTF-8 file of example requests, one per line. Stop
+the server first.
 
 ```bash
 tools/run-linux.sh expert-profile --prompts tools/calibration-prompts.txt --n 160 --out agents.eprof
@@ -566,8 +569,15 @@ tools/run-linux.sh serve --parallel 8 --expert-profile agents.eprof
 
 The command creates a new file containing aggregate counts. It refuses to
 overwrite an existing file. Only the standalone command records a profile.
-Use `--text FILE` for a single document or set `PYROCLAST_EXPERT_PROFILE`
-to load a profile at startup. The model's original profile stays in place.
+Use `--text FILE` for a single document.
+
+When the card limit exceeds 18 GiB, NemoChonk builds a 204 MiB MXFP4 copy
+of the first 131,072 output rows for single MTP guesses. This includes a
+batch with just one row left to draft. Multiple rows share a read of the
+first 32,768 Q8 rows, which are also used on smaller cards. The target
+model verifies every proposal with its original weights. DFlash2 loads
+its own draft. The [Mainframe comparison](docs/bench-results/mainframe-nemochonk-68-20261225/README.md)
+shows the effect on expert capacity and request timings.
 
 A seed controls the sampling draws. Separate HTTP calls can still diverge
 when batching or expert placement changes the floating-point reductions.
