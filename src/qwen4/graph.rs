@@ -121,6 +121,7 @@ const RING: usize = VT + 1; // recurrent states: one before and one after every 
 const FEW_STATES: usize = 5; // on cards under ROOMY: four tokens per pass, for 130 MB more of experts and context
 const ROOMY: usize = 22 << 30;
 const ONE_STATE: bool = false;
+const DRAFT_TAPS: usize = 0;
 const GDNS: usize = BLOCKS - ATTN;
 const PREP: usize = 4096 + 2 * HV; // floats per token from p_gdn_prep; kernels know this number too
 const BLOCK: usize = (98304 + HV * 3200) * 2; // bytes per 16 tokens from p_gdn_blocks; kernels know this number too

@@ -125,15 +125,111 @@ hf download "ISTA-DASLab/$model" \
   --local-dir "../models/$model"
 ```
 
-With the existing engine stopped, run
-`tools/run-linux.sh serve --model deepseek --parallel 1`.
-Leave out NemoChonk's expert profile and multi-slot options. The built-in
+### Using DeepSeek as an alternate model
+
+Build this branch in its own worktree. On Mainframe the original user
+service runs NemoChonk. The [foreground launcher](tools/mainframe-deepseek.sh)
+leaves that service definition and its tuning files intact.
+
+```bash
+tools/mainframe-deepseek.sh --check
+tools/mainframe-deepseek.sh --128k
+```
+
+The first command checks file sizes, temperature sensors and both NemoChonk
+endpoints. The second stops the idle service, loads DeepSeek on loopback
+ports 8083 and 8082 and stays in the foreground. Stop it with Ctrl+C to
+restore NemoChonk. Both switches take time to load the new weights. Use
+`--test-ports` to listen on 18083 and 18082 during a trial. The trial
+also pauses NemoChonk, so callers should allow for a temporary outage.
+The launcher exits early if the server is busy. Check the current model
+with `curl -fsS http://127.0.0.1:8083/health`.
+
+The built-in model ID is `DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS`.
+The switch applies to both ports and every caller. Sending a different
+`model` field in a request does not load a model. The response can echo
+that field, so use `/health` or `/v1/models` to identify the loaded weights.
+Clients using the existing proxy can keep the same base URL. On the normal
+ports, the launcher preserves `--tailscale on` when the running service
+uses it. It makes no changes to the proxy or the client configuration.
+It binds only to loopback. Keep the SSH terminal open for the session.
+
+The [Mainframe measurements](docs/bench-results/mainframe-deepseek-20261225/README.md)
+use a shared pool for eight active requests. By default the target model
+gets the space that DSpark would otherwise occupy. It can still verify
+exact copy candidates. Add `--dspark` to enable the optional drafter.
+The switch takes effect at startup. Both modes use the same target
+weights and the same attention precision.
+
+For routine work use `--128k` to cap each chat at 131,072 tokens.
+Omit it for a ceiling of 262,144 tokens. Both limits include the answer.
+On Mainframe, a fresh synthetic 128K input took 3 minutes 17 seconds with
+eight slots available, including the answer. A 256K input took 7 minutes
+36 seconds. Cached prefixes can save much of that work. A higher limit
+does not cause a short prompt to read extra input.
+
+For one long document at a time, use `tools/mainframe-deepseek.sh --128k --single`.
+The same 128K test finished in 2 minutes 25 seconds with this setting.
+With `--single` alone, the 256K test took 5 minutes 35 seconds.
+Other requests then queue. You can combine the context, draft, slot
+and port options.
+
+For comparisons within one session, add `--no-swaps` to disable new
+expert swaps during generation. This works with either draft setting
+and costs throughput. The CPU and GPU can round experts differently.
+Even with this option, the prompt can assign different work to the CPU
+and GPU on different launches. See the [score comparison](docs/bench-results/mainframe-deepseek-20261225/README.md#comparing-separate-launches)
+for a controlled test.
+
+The launcher targets a 77°C hotspot. During DeepSeek prompt processing on
+Linux, a chunk of at least 512 rows that reaches past position 65,536
+lowers the target to 70°C for that chunk. Custom runs above the launcher's
+262,144-position limit also allow extra cooling time during attention
+searches. The measured temperature can exceed the target.
+The [guard](tools/deepseek_guard.py)
+samples edge, junction and memory temperatures every 100 ms. It stops
+the DeepSeek process at 90°C on any sensor or if telemetry fails.
+The guard runs only for that session. It does not change the card's fan
+curve, power limit or clocks. After an abrupt machine or process failure,
+check for a running engine before using `systemctl --user start pyroclast`.
+
+The launcher sets `PYROCLAST_HUGEPAGES=0` and
+`PYROCLAST_DEEPSEEK_PREFAULT=1` for this process. On Linux, up to eight
+CPU workers touch the empty expert allocation before HIP registers it.
+This avoids waiting for one thread to fault in the entire mapping.
+Neither the system's huge page policy nor the NemoChonk unit changes.
+The host must have at least 87 GiB available after unloading NemoChonk
+for this 82 GiB profile. On a smaller machine, use a lower `--ram` cap.
+
+For a standalone run with the existing engine stopped, use
+`tools/run-linux.sh serve --model deepseek --parallel 1 --ctx 131072`. Omit NemoChonk's
+expert profile, DFlash2 and prefill flags. The built-in
 `tools/run-linux.sh deepseek-test` uses synthetic inputs and needs the GPU
 but no model files.
 
+DeepSeek can share one server across up to eight requests. Each request
+keeps its own attention windows, Engram word history and DSpark inputs.
+One forward pass verifies up to six target rows. The scheduler splits
+larger groups at request boundaries. Image prompts run individually
+before joining text generation. With experts on the SSD the scheduler
+switches between prompt chunks. While another answer streams, DeepSeek
+processes at most 2,048 prompt tokens per turn. It reduces this to 512
+if a higher-priority answer is streaming. Expect pauses of several seconds
+when a new long prompt arrives. See the [mid-answer tests](docs/bench-results/mainframe-deepseek-20261225/README.md#when-a-prompt-arrives-mid-answer).
+
+An explicit `--kv-budget` reserves a shared total for DeepSeek at load time.
+The launcher uses `--ctx 262144 --kv-budget 1179648 --parallel 8`.
+This covers four full slots plus 131,072 positions for shorter chats.
+With `--128k`, the shared budget is 1,048,576, enough for all eight slots.
+Requests queue when the pool cannot cover them. Each
+slot can keep a checkpoint for the system instructions and another
+for the end of the prompt. Check `/stats` for the actual capacity and
+reservations.
+
 ## Concurrent agents on one Radeon
 
-Use one NemoChonk process. Every agent sends its normal chat requests to
+The settings below are for one NemoChonk process. For DeepSeek use the
+[separate profile](#deepseek-v41-flash). Every agent sends its normal chat requests to
 `http://127.0.0.1:8083/v1/chat/completions`. Port 8082, if enabled, reaches
 the same process and queue. A second model process would compete for its memory.
 
@@ -157,7 +253,7 @@ about 1.4 GiB more. These buffers hold recurrent state. They leave the
 GPU page limit and KV precision unchanged.
 
 Choose one through eight slots with `--parallel` or `PYROCLAST_PARALLEL`.
-The flag takes precedence. The default is one. Only NemoChonk supports multiple slots.
+The flag takes precedence. The default is one. NemoChonk and DeepSeek support multiple slots.
 [packaging/concurrent.conf](packaging/concurrent.conf) is an example user
 service drop-in. Install it in `pyroclast.service.d` only for NemoChonk.
 The [Mainframe measurements](docs/bench-results/mainframe-optimization-20261223/README.md)
@@ -624,8 +720,10 @@ chunk. Interruptions and mixed batches may skip this optimization.
 On the RX 7900 XTX, when several agents finish short text prompts together,
 the engine can process their remaining tokens in the same verification
 pass. Each agent keeps its own attention history and draft state. An
-explicit `"tool_choice": "none"` blocks the tool-call token in both
-NemoChonk and Qwen4, even after tools appeared in previous messages.
+explicit `"tool_choice": "none"` blocks the token required for a call in
+NemoChonk, Qwen4 and DeepSeek, even after earlier tool results. DeepSeek
+uses a separate DSML control token inside a tag. Normal less-than signs
+in code remain available.
 
 On an idle NemoChonk service with `--parallel 8 --tail-checkpoint on`,
 verify the checkpoint and concurrent file copies with
@@ -808,7 +906,7 @@ systemd and restart the service to restore the stock settings.
 ## Optional Radeon hotspot pacing
 
 On Linux, set `PYROCLAST_HOTSPOT_C` to an integer from 70 to 90 to enable
-temperature feedback in the shared NemoChonk and Qwen4 engine. Leave it
+temperature feedback in the shared NemoChonk, Qwen4 and DeepSeek engine. Leave it
 unset to disable pacing. The example service drop-in targets 81 °C.
 
 The engine reads the selected GPU's amdgpu `junction` sensor through hwmon.

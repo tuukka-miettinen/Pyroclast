@@ -1013,7 +1013,7 @@ mod tests {
         while n < 300 { if let Some(t) = random(&mut m, &mut d) { assert!(valid(&J::parse(&t).unwrap_or_else(|e| panic!("{t}: {e}"))), "{t}"); n += 1; } }
     }
     #[test] fn no_calls_blocks_only_the_control_token() {
-        for call in [tok::CALLS, tok::qwen::CALL] {
+        for call in [tok::CALLS, tok::qwen::CALL, tok::deepseek::DSML] {
             let mut r = Rules::no_calls(call);
             assert!(!r.allows(call));
             for id in [tok::THINK, tok::THINK_END, call - 1, call + 1, tok::EOS] {

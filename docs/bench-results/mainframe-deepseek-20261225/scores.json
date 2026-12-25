@@ -1,0 +1,199 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10, PYROCLAST_HOTSPOT_C=74 PYROCLAST_HUGEPAGES=0, --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --chunk 4096 --ctx 262144 --swaps 0 --from 5000 --mode decode",
+  "input_file_sha256": "d1bf2355eb49d33e4b673a85c7f4d7ce369e5a432e5dd92c4648fd2d00c7f717",
+  "runs": {
+    "base1": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "prefill_cpu_cost": 5,
+      "parallel_prefault": false,
+      "score_bytes_sha256": "7368f79a89c49c35c760891ba43c4e9b8402949853eab2c46cb206fa0294e090",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 69.648,
+        "error": null,
+        "peak_c": {
+          "edge": 54,
+          "junction": 78,
+          "mem": 68
+        },
+        "samples": 691,
+        "signal": null,
+        "target_c": 74
+      }
+    },
+    "topic1": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "prefill_cpu_cost": 5,
+      "parallel_prefault": true,
+      "score_bytes_sha256": "1c5b324d298f4c644e5577cb78f88ebd0e422670832f90921427c5b7f5118813",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 58.482,
+        "error": null,
+        "peak_c": {
+          "edge": 54,
+          "junction": 76,
+          "mem": 68
+        },
+        "samples": 579,
+        "signal": null,
+        "target_c": 74
+      }
+    },
+    "topic2": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "prefill_cpu_cost": 5,
+      "parallel_prefault": true,
+      "score_bytes_sha256": "d25b0e57f8242af6bff2ecaf033c381cf87b00ef98e0c129ead1f3329a7d3ad3",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 58.468,
+        "error": null,
+        "peak_c": {
+          "edge": 55,
+          "junction": 78,
+          "mem": 68
+        },
+        "samples": 579,
+        "signal": null,
+        "target_c": 74
+      }
+    },
+    "base2": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "prefill_cpu_cost": 5,
+      "parallel_prefault": false,
+      "score_bytes_sha256": "4597d43a1c43ec5e6ab1db57f4bcce85608f0dfc3a7c5196b8035bae648f41fd",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 69.883,
+        "error": null,
+        "peak_c": {
+          "edge": 54,
+          "junction": 78,
+          "mem": 68
+        },
+        "samples": 694,
+        "signal": null,
+        "target_c": 74
+      }
+    },
+    "basegpu": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "prefill_cpu_cost": 65536,
+      "parallel_prefault": false,
+      "score_bytes_sha256": "07a63a53629494fe5d162b26adb8772f0f446bbbc454fbb01a7a59fc4bc8925c",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 69.169,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 79,
+          "mem": 68
+        },
+        "samples": 686,
+        "signal": null,
+        "target_c": 74
+      }
+    },
+    "topicgpu": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "prefill_cpu_cost": 65536,
+      "parallel_prefault": true,
+      "score_bytes_sha256": "07a63a53629494fe5d162b26adb8772f0f446bbbc454fbb01a7a59fc4bc8925c",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 58.103,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 79,
+          "mem": 68
+        },
+        "samples": 576,
+        "signal": null,
+        "target_c": 74
+      }
+    }
+  },
+  "comparison": {
+    "base1_base2": {
+      "same_best": 16,
+      "divergent_rows": [],
+      "identical_rows": 0,
+      "mean_kl": 0.0000381275,
+      "max_kl": 0.0003815377,
+      "max_absolute_delta": 2.162785769,
+      "same_bytes": false
+    },
+    "topic1_topic2": {
+      "same_best": 15,
+      "divergent_rows": [
+        11
+      ],
+      "identical_rows": 0,
+      "mean_kl": 0.0017942299,
+      "max_kl": 0.0221304378,
+      "max_absolute_delta": 5.242214203,
+      "same_bytes": false
+    },
+    "base1_topic1": {
+      "same_best": 16,
+      "divergent_rows": [],
+      "identical_rows": 0,
+      "mean_kl": 0.0013165092,
+      "max_kl": 0.0118769019,
+      "max_absolute_delta": 5.174625397,
+      "same_bytes": false
+    },
+    "base2_topic2": {
+      "same_best": 15,
+      "divergent_rows": [
+        11
+      ],
+      "identical_rows": 0,
+      "mean_kl": 0.0036936178,
+      "max_kl": 0.0545538496,
+      "max_absolute_delta": 9.222557068,
+      "same_bytes": false
+    },
+    "base1_topic2": {
+      "same_best": 15,
+      "divergent_rows": [
+        11
+      ],
+      "identical_rows": 0,
+      "mean_kl": 0.0035345345,
+      "max_kl": 0.0516881468,
+      "max_absolute_delta": 9.691144943,
+      "same_bytes": false
+    },
+    "base2_topic1": {
+      "same_best": 16,
+      "divergent_rows": [],
+      "identical_rows": 0,
+      "mean_kl": 0.0014512961,
+      "max_kl": 0.0130858514,
+      "max_absolute_delta": 4.713363647,
+      "same_bytes": false
+    },
+    "basegpu_topicgpu": {
+      "same_best": 16,
+      "divergent_rows": [],
+      "identical_rows": 16,
+      "mean_kl": 0,
+      "max_kl": 0,
+      "max_absolute_delta": 0,
+      "same_bytes": true
+    }
+  },
+  "vocabulary": 129280,
+  "rows": 16
+}

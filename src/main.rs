@@ -36,7 +36,7 @@ use std::time::Instant;
 
 /// From Cargo.toml. CHANGELOG.md says what each version brought.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimmer 1.5 30B on this PC, with one Radeon (RDNA 2, 3 or 4)
+const USAGE: &str = "Pyroclast - NemoChonk, Qwen4, Qwen3.8-Flash-Next, Muse Glimmer or DeepSeek V4.1 Flash on one Radeon (RDNA 2, 3 or 4)
 
   pyroclast serve [--port 8083,8082] [--park 8] [--parallel 1..8]                      OpenAI-compatible server (--park: GiB of RAM for conversations set aside)
                   [--kv-budget TOKENS]                               total KV pool limit for all slots (multiples of 4096)
@@ -49,7 +49,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B or Muse Glimm
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
   pyroclast same [--at 900,5000] [--n 200] [--parallel 1..8]                           does guessing ahead leave the text unchanged?
-          [--tails on]                                                               also pack unequal prompt suffixes (NemoChonk, multiple slots)
+          [--tails on]                                                               also pack unequal prompt suffixes (NemoChonk or DeepSeek, multiple slots)
   pyroclast tune --set bar|memory|swaps|guess --to 0.2,0.3           writing speed in chats for several settings
   pyroclast profile                                                  time of every decode kernel
   pyroclast expert-profile --prompts FILE --out NEW_FILE [--n 160]   count expert usage on one chat per line
@@ -225,7 +225,9 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
             Some(n) => {
                 let n = n.parse::<usize>().ok().filter(|n| (1..=run::MAX_SLOTS).contains(n))
                     .ok_or_else(|| format!("--parallel expects 1 to {}", run::MAX_SLOTS))?;
-                if n > 1 && tk.family != tok::Family::Tekken { return Err("--parallel > 1 requires NemoChonk".into()); }
+                if n > 1 && !matches!(tk.family, tok::Family::Tekken | tok::Family::DeepSeek) {
+                    return Err("--parallel > 1 requires NemoChonk or DeepSeek".into());
+                }
                 n
             }
         }
@@ -330,6 +332,9 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", LONGEST)?, ctx_asked: a.str("ctx").is_some() || deepseek /* its context is small: a million tokens cost 0.5% of the places for experts */,
         swaps: a.num("swaps", busy)?, belt: a.str("belt").map(|_| a.num("belt", 1)).transpose()?, guess: a.num("guess", if deepseek { deepseek::args::GT } else { 3 })?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", if deepseek || matches!(m, Loaded::F(_)) { 0.45 } else { 0.35 })?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(calibration.unwrap_or_else(|| g.dir.join(if qwen { "qwen4.eprof" } else if deepseek { "deepseek.eprof" } else { "nemochonk.eprof" }))),
         kv_spill: (kv_spill_gib * (1u64 << 30) as f64) as usize, kv_window: a.num("kv-window", 0usize)?,
+        kv_budget: if a.pos.first().is_some_and(|s| s == "serve") {
+            a.str("kv-budget").map(|_| a.num::<usize>("kv-budget", 0)).transpose()?
+        } else { None },
     };
     let chunk = opt.chunk;
     let mut e: Box<dyn Engine> = match m { Loaded::N(m) => Box::new(nemochonk::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, dg.as_ref(), 16, n, d, k))?), Loaded::Q(m) => Box::new(qwen4::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, dg.as_ref(), 16, n, d, k))?), Loaded::F(m) => Box::new(flash::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, dg.as_ref(), 16, n, d, k))?), Loaded::M(m, d) => Box::new(muse::engine::Engine::new(m, d, opt)?), Loaded::D(m) => Box::new(deepseek::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, 16, n, d, k))?) };
@@ -895,7 +900,7 @@ fn serve(a: &Args) -> Result<(), String> {
     let address = std::net::SocketAddr::new(bind.parse().unwrap(), ports[0]);
     println!("listening on http://{address}/v1");
     let eyes = eyes_file(a).filter(|f| match picture::usable(f, picture::Kind::for_model(tk.family), e.width()) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
-    let kv_budget = a.str("kv-budget").map(|_| a.num::<usize>("kv-budget", 0)).transpose()?;
+    let kv_budget = e.opt().kv_budget;
     if let Some(tokens) = kv_budget {
         if e.opt().parallel == 1 { return Err("--kv-budget requires --parallel 2 or more".into()); }
         let (_, page) = e.slots().unwrap().capacity();

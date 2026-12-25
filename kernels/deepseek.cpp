@@ -398,7 +398,10 @@ DEV int per_block(int src) { return src < 3 ? 2048 : 4096; }
 struct KeyAt { u8* key; u8* scale; u8* find; u8* fscale; };
 DEV KeyAt key_at(const u8* end, int src, int j) {
     const int n = per_block(src), b = j / n, i = j - b * n;
-    u8* p = (u8*)end - (i64)(b + 1) * KV_BLOCK + (i64)src * 2048 * KEY_BYTES;
+    // The slot page table stores starts of physical pages. Aligned ends
+    // retain the contiguous single-request layout (see src/kv_pages.rs).
+    u8* base = (u64)end & 1 ? ((u8* const*)(end - 1))[b] : (u8*)end - (i64)(b + 1) * KV_BLOCK;
+    u8* p = base + (i64)src * 2048 * KEY_BYTES;
     return {p + i * 256, p + n * 256 + i * 32, p + n * 288 + i * 64, p + n * 352 + i * 4};
 }
 // Normalizes the squeezed query and the window's key, turns the key and puts it, rounded, into the ring. One group per token.

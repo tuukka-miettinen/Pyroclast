@@ -227,6 +227,14 @@ fn attention(l: &mut Lab) {
     } }
     let pm = l.up(&mem);
     let end = pm + mem.len() as u64;
+    // Two logical pages in the opposite physical order with an unrelated
+    // zero page between them. Exercise the same cases with both layouts.
+    let first = l.room(3 * KV_BLOCK);
+    let second = first + (2 * KV_BLOCK) as Ptr;
+    l.s.copy_d2d(first, pm + KV_BLOCK as Ptr, KV_BLOCK);
+    l.s.copy_d2d(second, pm, KV_BLOCK);
+    let pages = l.up(&[first, second]);
+    let mapped = pages | 1;
     let (win, pairs, qr) = (l.room(256 * HD * 2), l.room(16 * 1024 * 4), l.room(6 * QR * 4));
     let y = l.nums(N * STRIDE, 1.0);
     let py = l.up(&y);
@@ -242,7 +250,9 @@ fn attention(l: &mut Lab) {
             l.run("d_prep", (t, 1), 256, &PrepArgs { y: yy, qn: pqn, kn: pkn, turns: pt, qr, win, pairs: if src < 3 { pairs } else { 0 }, pos: pos as i32, stride: STRIDE as i32, ring: 255, pring: 15 });
             squeezed.extend(l.get::<f32>(qr, t * QR));
             let (j0, j1) = (pos / ratio, (pos + t) / ratio);
-            l.run("d_latent", (j1 - j0, 1), 256, &LatentArgs { y: yy, pairs, norm: pcn, find: pfind, fnorm: pfn, turns: pt, end, src: src as i32, first: j0 as i32, pos: pos as i32, stride: STRIDE as i32, pring: 15, pad: 0 });
+            for end in [end, mapped] {
+                l.run("d_latent", (j1 - j0, 1), 256, &LatentArgs { y: yy, pairs, norm: pcn, find: pfind, fnorm: pfn, turns: pt, end, src: src as i32, first: j0 as i32, pos: pos as i32, stride: STRIDE as i32, pring: 15, pad: 0 });
+            }
             at += t;
         }
         let of = |p: usize, a: usize, n: usize| wide(&y[(p - first) * STRIDE + a..(p - first) * STRIDE + a + n]);
@@ -263,6 +273,10 @@ fn attention(l: &mut Lab) {
         l.few(&format!("source {src}: the keys that stay"), &g.0, &w.0, 5e-4);
         l.few(&format!("source {src}: the keys to find them by"), &g.1, &w.1, 5e-4);
     }
+    let written = l.get::<u8>(first, 3 * KV_BLOCK);
+    l.told("paged keys and guard page", written[..KV_BLOCK] == mem[KV_BLOCK..]
+        && written[KV_BLOCK..2 * KV_BLOCK].iter().all(|&x| x == 0)
+        && written[2 * KV_BLOCK..] == mem[..KV_BLOCK], String::new());
     // the search: three tokens; source 1 as it is, source 3 with the blocks it offers to later layers
     const T: usize = 3;
     let (iq_, iw) = (l.nums(T * IH * ID, 1.0), l.nums(T * IH, 1.0));
@@ -287,6 +301,9 @@ fn attention(l: &mut Lab) {
             let a = ScoreArgs { end, q: fq, blocks: if later { blocks } else { 0 }, score, src: src as i32, n0: pos as i32 + 1, div: div as i32, stride: stride as i32 };
             l.run("d_score", (stride.div_ceil(256), T), 64, &a);
             let got = l.get::<f32>(score, T * stride);
+            l.s.zero(score, T * stride * 4);
+            l.run("d_score", (stride.div_ceil(256), T), 64, &ScoreArgs { end: mapped, ..a });
+            l.told(&format!("{what}: paged scores"), l.get::<f32>(score, T * stride) == got, String::new());
             let keys: Vec<Vec<f64>> = each(n(T - 1), |j| kept(&mem, src, j).1);
             let want: Vec<Vec<f64>> = (0..T).map(|t| { let q = find_query(wide(&iq_[t * IH * ID..(t + 1) * IH * ID]), &t2, pos + t); let w = wide(&iw[t * IH..(t + 1) * IH]); each(n(t), |j| find_score(&q, &w, &keys[j])) }).collect();
             let g: Vec<f32> = (0..T).flat_map(|t| got[t * stride..t * stride + n(t)].to_vec()).collect();
@@ -314,8 +331,12 @@ fn attention(l: &mut Lab) {
             }
             hip::free(score);
         }
-        l.run("d_attn", (16, T), 160, &AttnArgs { q: dq, win, end, list: if search { lists } else { 0 }, blocks: if later { blocks } else { 0 }, sink: ds, turns: pt, o, src: if src > 3 { -1 } else { src as i32 }, pos: pos as i32, n0: pos as i32 + 1, div: div as i32, stride: (HEADS * HD) as i32, ring: 255 });
+        let args = AttnArgs { q: dq, win, end, list: if search { lists } else { 0 }, blocks: if later { blocks } else { 0 }, sink: ds, turns: pt, o, src: if src > 3 { -1 } else { src as i32 }, pos: pos as i32, n0: pos as i32 + 1, div: div as i32, stride: (HEADS * HD) as i32, ring: 255 };
+        l.run("d_attn", (16, T), 160, &args);
         let got: Vec<f64> = l.get::<f32>(o, T * HEADS * HD).iter().map(|v| *v as f64).collect();
+        l.s.zero(o, T * HEADS * HD * 4);
+        l.run("d_attn", (16, T), 160, &AttnArgs { end: mapped, ..args });
+        l.told(&format!("{what}: paged attention"), wide(&l.get::<f32>(o, got.len())) == got, String::new());
         let want: Vec<f64> = each(T, |t| {
             let p = pos + t;
             let mut keys: Vec<Vec<f64>> = ((p + 1).saturating_sub(WIN)..=p).map(|i| w[i % 256 * HD..(i % 256 + 1) * HD].iter().map(|h| f16_to_f32(*h) as f64).collect()).collect();
@@ -325,12 +346,16 @@ fn attention(l: &mut Lab) {
         l.few(&format!("{what}: attention"), &got, &want, 5e-4);
         // for prompts: the same with f16 results
         let half = l.room(T * HEADS * HD * 2);
-        l.run("p_attn", (16, T), 160, &AttnArgs { q: dq, win, end, list: if search { lists } else { 0 }, blocks: if later { blocks } else { 0 }, sink: ds, turns: pt, o: half, src: if src > 3 { -1 } else { src as i32 }, pos: pos as i32, n0: pos as i32 + 1, div: div as i32, stride: (HEADS * HD) as i32, ring: 255 });
+        l.run("p_attn", (16, T), 160, &AttnArgs { o: half, ..args });
+        let reference = l.get::<u16>(half, T * HEADS * HD);
+        l.s.zero(half, T * HEADS * HD * 2);
+        l.run("p_attn", (16, T), 160, &AttnArgs { o: half, end: mapped, ..args });
+        l.told(&format!("{what}: paged prompt attention"), l.get::<u16>(half, reference.len()) == reference, String::new());
         let (different, zero_signs) = prompt_attention_diff(&l.get::<u16>(half, T * HEADS * HD), &got);
         l.told(&format!("{what}: attention for prompts"), different == 0, format!("{different} unequal, {zero_signs} zero signs differ"));
         hip::free(half);
     }
-    for p in [pqn, pkn, pcn, pfn, pfind, pt, pm, win, pairs, qr, py, pq, pw, fq, dq, ds, o, lists, blocks] { hip::free(p); }
+    for p in [pqn, pkn, pcn, pfn, pfind, pt, pm, first, pages, win, pairs, qr, py, pq, pw, fq, dq, ds, o, lists, blocks] { hip::free(p); }
 }
 #[repr(C)] #[derive(Clone, Copy)] struct Top { v: Ptr, hist: Ptr, meta: Ptr, cnt: Ptr, out: Ptr, stride: i32, n0: i32, inc: i32, level: i32 }
 

@@ -1,19 +1,20 @@
 # Mainframe fork differences
 
-This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in my home server. The default branch is `linux-avx2`. The [file inventory](#file-inventory) pins the upstream revision used for this comparison.
+This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in my home server. The default branch is `linux-avx2`. This page describes `perf/deepseek-mainframe`. The [file inventory](#file-inventory) pins the upstream revision used for this comparison.
 
 ## What changes for an agent
 
 | Area | How the fork differs from upstream | Implementation |
 | --- | --- | --- |
-| Concurrent requests | One NemoChonk process accepts up to eight slots with `--parallel`. Agents can all use the same OpenAI-compatible URL. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
-| Prompt processing | Independent prompts can share a prefill batch. A long prompt can yield between layers while other slots decode. An interrupted read can resume from GPU scratch or spill to RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
+| Concurrent requests | One NemoChonk or DeepSeek process accepts up to eight slots with `--parallel`. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
+| DeepSeek | Shared target passes use private attention windows, Engram histories and DSpark inputs. The AVX2 path batches two to six inputs per expert. The foreground launcher switches models only when NemoChonk is idle and restores its service on exit. | [DeepSeek graph](../src/deepseek/graph.rs), [GPU kernels](../kernels/deepseek.cpp), [launcher](../tools/mainframe-deepseek.sh), [temperature guard](../tools/deepseek_guard.py) and [measurements](bench-results/mainframe-deepseek-20261225/README.md) |
+| Prompt processing | Independent prompts can share a prefill batch. DeepSeek yields between chunks. NemoChonk can yield between layers and resume from GPU scratch or RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
 | Agent priority | Both chat completions and the Responses API accept integer `priority` from −100 to 100. Higher values enter first. A foreground job can displace an eligible background job when the RAM parking budget allows. | [Scheduling rules](../LINUX.md#scheduling) |
 | Context memory | Slots draw from a shared pool of 4,096-token pages. The scheduler reserves room as each answer grows. `--kv-budget` can cap the pool. Identical full pages can be shared until a branch writes to them. | [Pages](../src/kv_pages.rs), [admission](../src/kv_budget.rs) and [checkpoints](../src/checkpoints.rs) |
-| Prefix reuse | Slots can reuse another slot’s matching prefix. `--tail-checkpoint on` saves intermediate recurrent states so a revised question can reuse most of a long document. Short tool lists can get an aligned checkpoint. A long tool list and the first question can share one pass. For long chats the engine can keep a checkpoint before the last instruction following a tool result. | [Graph](../src/nemochonk/graph.rs) and [branch tests](../tools/branch_test.py) |
+| Prefix reuse | Slots can reuse another slot’s matching prefix. On NemoChonk, `--tail-checkpoint on` saves intermediate recurrent states so a revised question can reuse most of a long document. Short tool lists can get an aligned checkpoint. A long tool list and the first question can share one pass. For long chats the engine can keep a checkpoint before the last instruction following a tool result. | [Graph](../src/nemochonk/graph.rs) and [branch tests](../tools/branch_test.py) |
 | Speculative decoding | The target verifies proposals for several agents together. Unused rows go to draft tokens, with priority and rotating ties. The fork adds optional NemoChonk DFlash2 support and separate copy candidates per slot. | [Drafts](../src/nemochonk/dflash.rs) and [GPU verification](../kernels/nemo_dflash.h) |
 | Hermes and code | The fork recognizes escaped multiline `content` and `output` tool results. It preserves source indentation when preparing guesses from compact numbered lines. `pyroclast_cache_tools` can reuse exact tokenizations of whole tool blocks. | [Source preparation](../src/source.rs), [prompt](../src/prompt.rs) and [tokenizer](../src/tok.rs) |
-| Tool choice | For NemoChonk and Qwen4, explicit `"tool_choice": "none"` excludes the control token that starts a call. Each slot applies its own output rules and reasoning budget when verifying proposals. | [Request planning](../src/server.rs), [constraints](../src/grammar.rs) and [mixed tool modes](../tools/agent_modes_test.py) |
+| Tool choice | For NemoChonk, Qwen4 and DeepSeek, explicit `"tool_choice": "none"` blocks the control token required to invoke a tool. DeepSeek can still write the ordinary `<` character. Each slot applies its own output rules and reasoning budget when verifying proposals. | [Request planning](../src/server.rs), [constraints](../src/grammar.rs) and [mixed tool modes](../tools/agent_modes_test.py) |
 | Monitoring | `/props` reports the number of slots. `/stats` exposes simultaneous decoders, shared KV bytes, reservations, yields, interruptions and preemptions. A read-only mode samples GPU hotspot, fan speed and power without sending prompts. | [Counters and memory limits](../LINUX.md#memory-and-diagnostics) and [sensor checks](../LINUX.md#linux-memory-and-gpu-measurements) |
 | Large jobs | An optional terminal command switches the idle Mainframe service from 524,288 to 1,048,576 tokens on the same ports. It restores the normal service on exit. | [Usage](../LINUX.md#occasional-1m-context-jobs) and [helper](../tools/mainframe_1m.py) |
 
@@ -33,11 +34,13 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 
 ## What comes from upstream
 
-Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. The fork keeps these features. Its multi-slot scheduler is specific to NemoChonk. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
+Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. The fork keeps these features. On the `perf/deepseek-mainframe` branch the multi-slot scheduler supports NemoChonk and DeepSeek. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
 
 ## Mainframe settings
 
 The [normal Mainframe configuration](../LINUX.md#concurrent-agents-on-one-radeon) uses a 524,288-token per-request limit, eight slots and one model instance. The listeners on ports 8083 and 8082 share that instance. Slots share physical capacity, so eight slots do not guarantee eight full-length contexts. The service uses MTP and [64 host checkpoints](bench-results/mainframe-agent-20261224/README.md#eight-independent-tool-histories). Local model files, expert profiles and systemd overrides live on the server. Installing the source alone leaves those deployment choices to the operator.
+
+The [alternate DeepSeek profile](../LINUX.md#using-deepseek-as-an-alternate-model) uses an independent executable, eight slots, an 82 GiB RAM limit and 4,096-token chunks. The launcher caps requests at 262,144 positions with 1,179,648 shared. The `--128k` option caps requests at 131,072 with 1,048,576 shared. DSpark is optional. The launcher leaves the NemoChonk unit and its expert profile in place.
 
 The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
 
@@ -62,7 +65,7 @@ git diff -- docs/FORK-DIFFERENCES.md
 ## File inventory
 
 <!-- fork-inventory 2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d -->
-Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d...linux-avx2).
+Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d...perf/deepseek-mainframe).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -70,19 +73,19 @@ Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 262 benchmark and report files |
+| `docs/bench-results` | new | 334 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
-| `kernels` | changed | `gemm.h`, `nemochonk.cpp`, `raw.h`, `sample.h` |
+| `kernels` | changed | `deepseek.cpp`, `gemm.h`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
 | `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
-| `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `grammar.rs`, `hip.rs`, `json.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `responses.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `tok.rs`, `win.rs` |
+| `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `grammar.rs`, `hip.rs`, `json.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `responses.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `store.rs`, `tok.rs`, `win.rs` |
 | `src/cpu` | new | `tests.rs` |
-| `src/deepseek` | changed | `experts.rs`, `graph.rs`, `test.rs` |
+| `src/deepseek` | changed | `chat.rs`, `experts.rs`, `graph.rs`, `model.rs`, `raw.rs`, `test.rs` |
 | `src/muse` | changed | `engine.rs` |
 | `src/nemochonk` | new | `dflash.rs` |
 | `src/nemochonk` | changed | `avx2.rs`, `avx512.rs`, `experts.rs`, `graph.rs`, `model.rs` |
 | `src/nemochonk/experts` | new | `tests.rs` |
 | `src/qwen4` | changed | `graph.rs`, `maths.rs` |
-| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
+| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `deepseek_guard.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe-deepseek.sh`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `test_deepseek_guard.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
 | `tools` | changed | `bench.py`, `server_test.py` |
 <!-- /fork-inventory -->

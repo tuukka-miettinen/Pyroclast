@@ -9,6 +9,16 @@ See [how this fork differs from upstream](docs/FORK-DIFFERENCES.md) for the feat
 
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
+## DeepSeek on Mainframe
+
+The `perf/deepseek-mainframe` branch adds a [separate DeepSeek V4.1 Flash profile](LINUX.md#deepseek-v41-flash).
+Use `tools/mainframe-deepseek.sh --check` to check the files, GPU sensors
+and service. Run `tools/mainframe-deepseek.sh` for a foreground session
+on the usual ports with a 256K limit per request. Add `--128k` for the
+recommended everyday cap. Ctrl+C brings the original NemoChonk service back.
+See the [DeepSeek tests and measurements](docs/bench-results/mainframe-deepseek-20261225/README.md)
+for the settings used on the RX 7900 XTX.
+
 ## Concurrent NemoChonk chats
 
 Run one server with `tools/run-linux.sh serve --parallel 8 --ctx 524288`.
@@ -38,7 +48,7 @@ The [Responses API](docs/USAGE.md#api) now uses the same scheduler as chat
 completions. Each request can set its own reasoning budget and priority.
 This update also includes [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
 and [Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next), both with image support.
-Use a single slot for either model. If you omit `--ctx`, Pyroclast now aims
+Use a single slot for Qwen3.8. If you omit `--ctx`, Pyroclast now aims
 for the model's longest context that fits. The Mainframe service sets its
 NemoChonk limit explicitly.
 
@@ -198,7 +208,7 @@ model it supports. Chat apps and coding tools connect to it as they would to Ope
 | **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** 🆕 | 19 GiB | a 24 GB card | 80,000 tokens or more | `--model muse` |
 | **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 378,880 tokens, about 56,000 with 20 GB | `--model muse-int4` |
 | **[Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next)** 🆕 | 107 GiB | 96 GB of RAM, a 24 GB card and an SSD | 262,144 tokens | `--model flash-next` |
-| **[DeepSeek V4.1 Flash, 2-bit](docs/MODELS.md#deepseek-v41-flash)** 🆕 | 241 GiB | 96 GB of RAM, a 24 GB card and a fast SSD | 1,048,576 tokens | `--model deepseek` |
+| **[DeepSeek V4.1 Flash, 2-bit](docs/MODELS.md#deepseek-v41-flash)** 🆕 | 241 GiB | 96 GB of RAM, a 24 GB card and a fast SSD | 262,144 tokens in the Mainframe launcher | `--model deepseek` |
 
 All of them read pictures, call tools, answer in JSON and think before they answer, if you want. Only these files work;
 [the models page](docs/MODELS.md) has the download commands. The longest chat is what fitted on a card with 24 GB; `--ctx` sets another length.
@@ -267,7 +277,7 @@ $body = @{ messages = @(@{ role = "user"; content = "Hello! Who are you?" }) } |
   [the numbers](docs/QUALITY.md). It guesses ahead, but keeps only what the model would have written anyway.
 - **Long chats continue at once.** Only what is new gets read, and several chats stay ready in RAM.
 - **Private.** Only programs on your own PC can connect, unless you [open it to your network](docs/USAGE.md#start-options).
-- **Concurrent agents.** NemoChonk can serve up to eight independent chats on one graphics card and one port with [`--parallel 8`](LINUX.md#concurrent-agents-on-one-radeon).
+- **Concurrent agents.** NemoChonk and DeepSeek can each serve up to eight independent chats on one graphics card and one port with [`--parallel 8`](LINUX.md#concurrent-agents-on-one-radeon). Run one model at a time.
 - **Not offered:** video, sound, embeddings, links to pictures, passwords.
 
 ## Documentation
