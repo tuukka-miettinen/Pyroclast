@@ -175,11 +175,15 @@ def main():
     ap.add_argument("--base", default="http://127.0.0.1:8083")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--skip-sanity", action="store_true")
+    ap.add_argument("--pause-seconds", type=int, default=0,
+                    help="Idle time between requests, excluded from each request's timing")
     ap.add_argument("--gpu", default="not recorded")
     ap.add_argument("--cpu", default=platform.processor() or "not recorded")
     ap.add_argument("--ram-gib", type=float, default=0)
     ap.add_argument("--out", default=str(ROOT / "docs" / "bench-results"))
     a = ap.parse_args()
+    if a.pause_seconds < 0:
+        ap.error("--pause-seconds must be nonnegative")
 
     client = Client(a.base)
     try:
@@ -219,6 +223,8 @@ def main():
     print(f"Pyroclast at {a.base}: {health.get('vram_experts')} of {health.get('total_experts')} experts in VRAM, context {health['max_ctx']:,}", flush=True)
     for phase, case, rep, body in plan:
         rid = "warmup" if phase == "warmup" else f"{phase}-{case}-r{rep}" if phase == "performance" else f"sanity-{case}"
+        if requests and a.pause_seconds:
+            time.sleep(a.pause_seconds)
         out = client.stream(body)
         r = rates(out)
         status = "failed" if out["error"] or out["finish"] is None else "truncated" if out["finish"] == "length" else "completed"
@@ -269,6 +275,9 @@ def main():
                   "prompt_tps uses freshly read tokens only (prompt_n); cached_tokens are reported per request",
                   "warm expert cache: the server had already answered requests before this run"],
     }
+    if a.pause_seconds:
+        result["configuration"]["pause_seconds"] = a.pause_seconds
+        result["notes"].append("duration_s is the sum of request times and excludes inter-request pauses.")
     outdir = Path(a.out) / f"{started:%Y-%m-%d}-pyroclast-{run_id}"
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "results.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
@@ -281,6 +290,8 @@ def main():
              "Server already warm (expert cache enabled); loopback, concurrency 1, greedy (temperature 0), seeds 1-3, 512-token cap.", "",
              "| Case | Prompt tokens | Read tok/s (median, min-max) | Decode tok/s (median, min-max) | TTFT s (median) | Capped | n |",
              "| --- | ---: | --- | --- | ---: | ---: | ---: |"]
+    if a.pause_seconds:
+        lines[4:4] = [f"The client paused {a.pause_seconds} seconds between requests. Timings exclude these pauses.", ""]
     for s in summaries:
         lines.append(f"| {s['case_id']} | {s['prompt_tokens']} | {fmt(s['prompt_tps'])} | {fmt(s['decode_tps'])} | "
                      f"{fmt(s['ttft_s'], digits=2)} | {s['capped']} | {s['decode_tps']['n']} |")

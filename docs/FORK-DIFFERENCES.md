@@ -47,6 +47,8 @@ The [Glimmer launcher](../tools/mainframe-glimmer.sh) uses a separate foreground
 
 Both launchers use the same release binary and reserve the GPU with the same lock. The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
 
+The [RAM test guide](bench-results/mainframe-ddr4-20261225/README.md) records the DDR4-2133 baseline and explains how to distinguish CPU wait time from memory throughput when considering an upgrade.
+
 ## Keeping this page current
 
 Review the two tables whenever a feature lands or an upstream merge changes ownership. Stage new files first. The helper compares tracked files, including working-tree edits, with the recorded upstream commit. It never fetches or merges anything.
@@ -76,7 +78,7 @@ Compared with [AlienTekOrigin at `19f3135`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 444 benchmark and report files |
+| `docs/bench-results` | new | 453 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
 | `kernels` | changed | `deepseek.cpp`, `eyes.h`, `gemm.h`, `mix.h`, `muse.cpp`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
@@ -89,6 +91,6 @@ Compared with [AlienTekOrigin at `19f3135`](https://github.com/AlienTekOrigin/Py
 | `src/nemochonk` | changed | `avx2.rs`, `avx512.rs`, `experts.rs`, `graph.rs`, `model.rs` |
 | `src/nemochonk/experts` | new | `tests.rs` |
 | `src/qwen4` | changed | `graph.rs`, `maths.rs` |
-| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `deepseek_guard.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `glimmer_guard.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe-deepseek.sh`, `mainframe-glimmer.sh`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `test_deepseek_guard.py`, `test_glimmer_guard.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
+| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_test.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `deepseek_guard.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `glimmer_guard.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe-deepseek.sh`, `mainframe-glimmer.sh`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `test_deepseek_guard.py`, `test_glimmer_guard.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
 | `tools` | changed | `bench.py`, `server_test.py` |
 <!-- /fork-inventory -->

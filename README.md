@@ -42,6 +42,8 @@ The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/RE
 measures how the number of active clients affects total throughput and the
 speed of each stream on the December 23 Mainframe build.
 
+The [Mainframe RAM and CPU guide](docs/bench-results/mainframe-ddr4-20261225/README.md) shows how to test the mixed 96 GiB DDR4 setup, repeat the NemoChonk benchmark and decide whether a Ryzen 9 5950X would help.
+
 ## Upstream 0.5.11
 
 The Linux fork includes [AlienTekOrigin/Pyroclast at `19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892).

@@ -2,7 +2,9 @@
 
 This fork includes AlienTekOrigin/Pyroclast 0.5.11 through [`19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
-Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
+Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 96 GiB RAM installed (about 92 GiB visible to Linux).
+
+For the 96 GiB installed on Mainframe, see [testing DDR4 speed and evaluating a CPU upgrade](docs/bench-results/mainframe-ddr4-20261225/README.md). The guide includes an idle check and a repeatable comparison on the existing server.
 
 ## Build and run on Linux
 
