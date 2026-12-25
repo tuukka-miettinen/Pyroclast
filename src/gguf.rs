@@ -37,12 +37,15 @@ pub const Q4_0: u32 = 2;
 pub const Q4_1: u32 = 3;
 pub const Q5_1: u32 = 7; // 32 weights: an f16 scale, an f16 to add, the fifth bits, then 4 bits each
 pub const Q8_0: u32 = 8;
+pub const Q2_K: u32 = 10;
+pub const Q3_K: u32 = 11;
 pub const Q4_K: u32 = 12;
 pub const Q5_K: u32 = 13;
 pub const Q6_K: u32 = 14;
 pub const IQ2_XXS: u32 = 16; // the "i-quants": weights in groups of 4 or 8, each group one entry of a codebook, see qwen4/iq.rs
 pub const IQ2_XS: u32 = 17;
 pub const IQ3_XXS: u32 = 18;
+pub const IQ1_S: u32 = 19;
 pub const IQ4_NL: u32 = 20;
 pub const IQ3_S: u32 = 21;
 pub const IQ2_S: u32 = 22;
@@ -51,6 +54,7 @@ pub const IQ1_M: u32 = 29;
 pub const BF16: u32 = 30;
 pub const MXFP4: u32 = 39;
 pub const NVFP4: u32 = 40; // 64 weights: four scales, then 4 bits each
+pub const Q2_0: u32 = 42; // 64 weights: an f16 scale, then 2 bits each
 pub const F8: u32 = 43; // FP8 (E4M3), a byte per number
 
 impl Tensor {
@@ -58,6 +62,7 @@ impl Tensor {
     /// Bytes of `n` consecutive elements (a multiple of the block size).
     pub fn try_bytes_of(&self, n: usize) -> Option<usize> {
         Some(match self.ty { F32 => n * 4, F16 | BF16 => n * 2, Q8_0 => n / 32 * 34, Q4_1 => n / 32 * 20, Q5_1 => n / 32 * 24, MXFP4 => n / 32 * 17, NVFP4 => n / 64 * 36, F8 => n, Q4_K => n / 256 * 144, Q5_K => n / 256 * 176, Q6_K => n / 256 * 210, Q4_0 | IQ4_NL => n / 32 * 18,
+            Q2_K => n / 256 * 84, Q3_K => n / 256 * 110, Q2_0 => n / 64 * 18, IQ1_S => n / 256 * 50,
             IQ1_M => n / 256 * 56, IQ2_XXS => n / 256 * 66, IQ2_XS => n / 256 * 74, IQ2_S => n / 256 * 82, IQ3_XXS => n / 256 * 98, IQ3_S => n / 256 * 110, IQ4_XS => n / 256 * 136, _ => return None })
     }
     pub fn bytes_of(&self, n: usize) -> usize {

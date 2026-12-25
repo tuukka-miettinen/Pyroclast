@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 252" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="How Qwen4 fits: the word table stays on the SSD, most experts are in RAM, the busiest ones and everything else on the graphics card. Experts move between RAM and the card all the time.">
 <rect width="880" height="252" rx="14" fill="#f3f3f3"/>
+<defs><linearGradient id="fire"><stop offset="0" stop-color="#dd3f12"/><stop offset="1" stop-color="#f9a03c"/></linearGradient></defs>
 <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#666666"/></marker></defs>
 <rect x="20.5" y="20.5" width="215" height="211" rx="12" fill="#ffffff" stroke="#dedede"/>
 <text x="40.0" y="50.0" font-size="17" font-weight="600" fill="#191919">SSD</text>

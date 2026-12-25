@@ -59,7 +59,7 @@ const USAGE: &str = "Pyroclast - NemoChonk, Qwen4, Qwen3.8-Flash-Next, Muse Glim
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|qwen4-4bit|qwen4-3bit|qwen4-unbound|flash-next|deepseek|muse|muse-int4|DIR  --ple FILE (Qwen4 and DeepSeek: n-gram table from a separate GGUF)  --ctx N (defaults to the model limit if it fits)  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head or draft model)  --dflash2 DIR (NemoChonk BF16 block drafter)
+Common: --model nemochonk|qwen4|qwen4-4bit|qwen4-3bit|qwen4-unbound|flash-next|deepseek|muse|muse-int4|muse-3bit|DIR  --ple FILE (Qwen4 and DeepSeek: n-gram table from a separate GGUF)  --ctx N (defaults to the model limit if it fits)  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head or draft model)  --dflash2 DIR (NemoChonk BF16 block drafter)
         --expert-profile FILE (start with a custom NemoChonk expert placement)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --ssd auto|on|off (whether the rarest experts may stay on the SSD: if they fit nowhere else, for a longer context too, or never)
@@ -108,6 +108,7 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
         "flash-next" => ("Qwen3.8-Flash-Next-UD-Q4_K_XL-GGUF", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"),
         "muse" => ("Muse-Glimmer-1.5-30B-Unbound-GGUF", "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf"),
         "muse-int4" => ("Muse-Glimmer-1.5-30B-INT4", "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
+        "muse-3bit" => ("Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf"),
         "deepseek" => ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf"),
         m => return Ok(m.into()),
     };
@@ -951,6 +952,7 @@ fn main() {
         Some("share-test") => { let (mut e, _) = load(&a)?; println!("{}", e.share_test()?); Ok(()) }
         Some("nv-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::nv_test() }
         Some("deepseek-test") => { hip::init(gpu_wanted(&a)?)?; deepseek::test::run() }
+        Some("mix-test") => { hip::init(gpu_wanted(&a)?)?; if a.pos.get(1).is_some_and(|x| x == "speed") { muse::test::speed(a.pos.get(2).map(|x| x.as_str())) } else { muse::test::run(a.pos.get(1).map(|x| x.as_str())) } }
         Some("iq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::iq_test() }
         Some("gdn-test") => { hip::init(gpu_wanted(&a)?)?; here!(gdn_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37))) }
         Some("tokens") => {

@@ -34,7 +34,7 @@ args! {
     GNormArgs { x: Ptr, w: Ptr, y: Ptr }
     GRouteArgs { logits: Ptr, bias: Ptr, table: Ptr, route: Ptr, told: Ptr }
     GFfnArgs { arena: Ptr, route: Ptr, x: Ptr, y: Ptr, w: Ptr, mid: Ptr, u: Ptr }
-    MarkovArgs { logits: Ptr, w2: Ptr, w1: Ptr, conf: Ptr, x: Ptr, token: Ptr, part: Ptr, host: Ptr }
+    MarkovArgs { logits: Ptr, w2: Ptr, w1: Ptr, conf: Ptr, x: Ptr, token: Ptr, part: Ptr, host: Ptr, inv_temp: f32, u: f32 }
 }
 /// The guesser: layers, tokens it guesses at once, experts per token, experts per layer, bytes of one and of a token's route.
 pub const GUESS_LAYERS: usize = 3;

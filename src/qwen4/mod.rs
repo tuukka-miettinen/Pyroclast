@@ -4,7 +4,7 @@ mod avx512;
 pub mod chat;
 pub mod experts;
 pub mod eyes;
-mod grids;
+pub mod grids;
 pub mod iq;
 pub mod kq;
 pub mod kvq;

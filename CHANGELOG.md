@@ -2,6 +2,20 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## 0.5.11 - 2026-12-25
+
+**New**
+- [Muse Glimmer 1.5 30B in 3 bits](docs/MODELS.md#the-3-bit-file) (GSQ-RCO IQ3_XXS), for [cards with 16 GB](https://github.com/AlienTekOrigin/Pyroclast/issues/41): there it has room for a chat of about 127,000 tokens, on a
+  24 GB card for 762,000. It writes 240 tokens per second in BetterBench, the INT4 file 198.
+
+**Faster**
+- Muse Glimmer in long chats: after a prompt of 59,000 tokens the INT4 file writes 121 and 148 tokens per second instead of 98 and 118 (an English and a Python text). The tokens of a pass now share
+  the keys and values they look at, instead of each fetching them for itself.
+- Muse Glimmer reads 7 to 13% faster than in 0.5.4, the last version it was measured with: the INT4 file up to 1,651 tokens per second.
+- DeepSeek V4.1 Flash reads long prompts 8 to 16% faster: 2,176 instead of 1,878 tokens per second at 32,000 tokens. Its attention now uses the matrix units of RDNA 3 cards. It writes as fast as before.
+
+The other models run the same code as before. [Measurements and checks](docs/bench-results/v0.5.11/README.md).
+
 ## 0.5.10 - 2026-12-25
 
 **New**

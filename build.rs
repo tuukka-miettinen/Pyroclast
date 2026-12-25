@@ -21,6 +21,7 @@ fn main() {
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-changed=src/qwen4/grids.rs");
     std::fs::write(out.join("grids.h"), grids::header()).unwrap();
+    std::fs::write(out.join("grids16.h"), grids::header16()).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
     let rocm = std::env::var_os("PYROCLAST_ROCM").map(PathBuf::from)
@@ -84,7 +85,7 @@ fn main() {
                 .args((*name == "qwen4k3").then_some("-DK3"))
                 .args((*name == "qwen4km").then_some("-DKM"))
                 .args((*name == "qwen4n").then_some("-DNV4"))
-                .args((*name == "deepseek").then(|| format!("-I{}", out.display())))
+                .args(matches!(*name, "deepseek" | "muse").then(|| format!("-I{}", out.display())))
                 .args((*name == "qwen4i").then(|| ["-DIQ".to_string(), format!("-I{}", out.display())]).into_iter().flatten())
                 .arg(format!("--rocm-path={}", rocm.display()))
                 .arg(format!("--rocm-device-lib-path={}", device_libs.display()))

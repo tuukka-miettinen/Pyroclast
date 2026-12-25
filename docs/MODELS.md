@@ -16,7 +16,8 @@ One model runs at a time. Every model needs its own GPU code, so models and file
 | **Qwen4 35B-A3B, 8-bit** | 602,112 tokens | 32,000 | 53 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model qwen4` |
 | **Qwen4 35B-A3B Unbound** | 577,536 tokens | 32,000 | 31 GiB of RAM | `--model qwen4-unbound` |
 | **Muse Glimmer 1.5 30B** | 80,000 to 100,000 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model muse` |
-| **Muse Glimmer 1.5 30B, INT4** | 378,880 tokens on a 24 GB card, about 56,000 with 20 GB | 32,000 | a 20 GB graphics card (simulated) | `--model muse-int4` |
+| **Muse Glimmer 1.5 30B, INT4** | 369,664 tokens on a 24 GB card, about 57,000 with 20 GB | 59,000 | a 20 GB graphics card (simulated) | `--model muse-int4` |
+| **Muse Glimmer 1.5 30B, 3-bit** | 761,856 tokens on a 24 GB card, about 127,000 with 16 GB | 59,000 | a 16 GB graphics card (simulated) | `--model muse-3bit` |
 | **Qwen3.8-Flash-Next** | 262,144 tokens | 151,045 | 96 GB of RAM, a 24 GB graphics card and an SSD | `--model flash-next` |
 | **DeepSeek V4.1 Flash, 2-bit** | 1,048,576 tokens | 553,455 | 96 GB of RAM, a 24 GB graphics card and a fast SSD with 242 GiB of room | `--model deepseek` |
 
@@ -285,6 +286,27 @@ With the draft model it takes about 15.9 GiB of graphics memory, so a 20 GB card
 Compared with the Unbound file it reads about 5% faster and writes 23% faster on average (one of three texts was slower), and leaves room for much longer chats.
 With a long prompt it can miss the task: asked to ignore a list of 300 lines and count, it repeats the list, and full precision prefers that too.
 [Numbers and checks](bench-results/2026-12-22-muse-int4/README.md). Support by [noctrex](https://github.com/noctrex).
+
+### The 3-bit file
+
+For cards with 16 GB, and the fastest of the three. [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) made it with GSQ-RCO, which gives every matrix the format that hurts it least,
+from 2 to 8 bits. By its makers' tests it keeps 99.7% of the original model's score. The draft model and the picture reader are those of the INT4 files:
+
+```powershell
+$to = "models\Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF"
+hf download ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf --local-dir $to
+hf download meta-models/Muse-Glimmer-1.5-30B-GGUF dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf mmproj-Muse-Glimmer-1.5-30B-INT4.gguf --local-dir $to
+```
+
+| Graphics card | Draft model | Longest chat |
+| --- | --- | ---: |
+| 24 GB | yes | 761,856 tokens |
+| 16 GB | yes | 126,976 tokens |
+| 12 GB, with `--reserve 2` | no: `--draft off` | 25,600 tokens |
+
+16 and 12 GB were tried by limiting a 24 GB card; nobody has reported a real one yet. Without the draft model it writes much more slowly.
+Given a long list and a question about it, it sometimes repeats the list in its thoughts first, as the INT4 file does.
+Other files of that page may work, because all formats from 1 to 8 bits are supported now, but only this one was tried. [Numbers and checks](bench-results/v0.5.11/README.md).
 
 ## Qwen3.8-Flash-Next
 

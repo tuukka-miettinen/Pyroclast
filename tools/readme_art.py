@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "docs/bench-results"
 VERSIONS = sorted((d for d in RESULTS.iterdir() if re.fullmatch(r"v\d+\.\d+\.\d+", d.name)), key=lambda d: [int(x) for x in d.name[1:].split(".")])
-SAME_PC, QWEN, QWEN3, MUSE, NEXT = (RESULTS / d for d in ("2026-12-20-betterbench-same-pc", "2026-12-21-betterbench-qwen4-4bit-8bit", "2026-12-22-qwen4-3bit", "2026-12-22-betterbench-muse", "2026-12-24-flash-next-avalon"))
+SAME_PC, QWEN, QWEN3, MUSE, NEXT, MUSE3 = (RESULTS / d for d in ("2026-12-20-betterbench-same-pc", "2026-12-21-betterbench-qwen4-4bit-8bit", "2026-12-22-qwen4-3bit", "2026-12-22-betterbench-muse", "2026-12-24-flash-next-avalon", "2026-12-25-muse-3bit-avalon"))
 # name: as short as possible; image and page: docs/img/IMAGE-*.svg, docs/benchmarks/PAGE.md; writing, reading: the other engine's setups, name and saved
 # run; tops: where the axes of the two charts end; banner: what the banner says, or None; first: Pyroclast's runs until a version has its own
 MODELS = {
@@ -20,8 +20,10 @@ MODELS = {
                        writing=[("", QWEN / "avalon-8bit-writing.json")], reading=[("", QWEN / "avalon-8bit-reading.json")]),
     "qwen4-3bit": dict(name="Qwen4 3-bit", title="Qwen4 35B-A3B, 3-bit", quant="UD-Q3_K_XL", image="qwen4-3bit", page="qwen4", rival="Avalon", tops=(350, 7000), banner=None,
                        writing=[("", QWEN3 / "avalon-writing.json")], reading=[("", QWEN3 / "avalon-reading.json")], first=QWEN3 / "pyroclast"),
-    "muse": dict(name="Muse Glimmer 30B", title="Muse Glimmer 1.5 30B", quant="Q4_K_M", image="muse", page="muse", rival="Avalon", tops=(250, 2000), banner="Muse Glimmer 1.5 30B",
+    "muse": dict(name="Muse Glimmer 4-bit", title="Muse Glimmer 1.5 30B, 4-bit", quant="Q4_K_M", image="muse", page="muse", rival="Avalon", tops=(250, 2000), banner="Muse Glimmer 1.5 30B",
                  writing=[("", MUSE / "avalon-writing.json")], reading=[("", MUSE / "avalon-reading.json")], first=MUSE / "pyroclast"),
+    "muse-3bit": dict(name="Muse Glimmer 3-bit", title="Muse Glimmer 1.5 30B, 3-bit", quant="GSQ-RCO IQ3_XXS", image="muse-3bit", page="muse", rival="Avalon", tops=(300, 2000), banner=None,
+                      writing=[("", MUSE3 / "avalon-writing.json")], reading=[("", MUSE3 / "avalon-reading.json")]),
     "flash-next": dict(name="Qwen3.8-Flash-Next", title="Qwen3.8-Flash-Next, 4-bit", quant="UD-Q4_K_XL", image="flash-next", page="flash-next", rival="Avalon", tops=(120, 4000), banner="Qwen3.8-Flash-Next",
                        writing=[("not pinned", NEXT / "avalon-nopin-writing.json"), ("defaults", NEXT / "avalon-writing.json")], reading=[("not pinned", NEXT / "avalon-nopin-reading.json"), ("defaults", NEXT / "avalon-reading.json")]),
 }
@@ -41,8 +43,9 @@ MODES = {"light": dict(bg="#ffffff", ink="#191919", soft="#666666", line="#e3e3e
          "dark": dict(bg="#191919", ink="#efefef", soft="#9c9c9c", line="#383838", c=("#e76624", "#338ced", "#00a888"))}
 
 
-BOARD = {"light": dict(page="#f3f3f3", card="#ffffff", ink="#191919", soft="#666666", line="#dedede", c=("#257de0", "#f47230", "#00a583"), old="#8a8a8a"),
-         "dark": dict(page="#0a0a0a", card="#191919", ink="#f2f2f2", soft="#9c9c9c", line="#2e2e2e", c=("#338ced", "#e76624", "#00a888"), old="#858585")}
+# Pyroclast is a gradient from red to amber, the other engine blue, its second setup or a third engine green; `old`: an older version of Pyroclast
+BOARD = {"light": dict(page="#f3f3f3", card="#ffffff", ink="#191919", soft="#666666", line="#dedede", c=("url(#fire)", "#257de0", "#00a583"), fire=("#dd3f12", "#f9a03c"), old="#8a8a8a"),
+         "dark": dict(page="#0a0a0a", card="#191919", ink="#f2f2f2", soft="#9c9c9c", line="#2e2e2e", c=("url(#fire)", "#338ced", "#00a888"), fire=("#d8420f", "#f99a3a"), old="#858585")}
 
 
 def change(new, old):
@@ -118,7 +121,7 @@ class Board:
         for r, vals in enumerate(rows):
             for i, v in enumerate(vals):
                 yb, l = y0 + r * ROW + (i * 17 if len(vals) > 1 else 8), v * scale
-                s.o.append(f'<path d="M{x:.1f} {yb}h{l - 4:.1f}a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-{l - 4:.1f}z" fill="{s.m["old"] if i else s.m["c"][0]}"/>')
+                s.o.append(f'<path d="M{x:.1f} {yb}h{l - 4:.1f}a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-{l - 4:.1f}z" fill="{s.m["c"][i]}"/>')
                 s.text(x + l + 7, yb + 12, f"{v:,.0f}", 13, i > 0, 400 if i else 600)
             if len(vals) > 1: s.text(x + w, y0 + r * ROW + 22, f"{vals[0] / vals[1]:.2f}x", 18, weight=600, end=True)
 
@@ -127,7 +130,8 @@ class Board:
         s.text(right if not split else x, y if not split else y + 19, "github.com/AlienTekOrigin/Pyroclast", 12.5, True, end=not split)
 
     def save(s, name, h, label):
-        o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {s.w} {h}" {FONT} role="img" aria-label="{label}">', f'<rect width="{s.w}" height="{h}" rx="14" fill="{s.m["page"]}"/>']
+        o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {s.w} {h}" {FONT} role="img" aria-label="{label}">', f'<rect width="{s.w}" height="{h}" rx="14" fill="{s.m["page"]}"/>',
+             '<defs><linearGradient id="fire">' + "".join(f'<stop offset="{i}" stop-color="{c}"/>' for i, c in enumerate(s.m["fire"])) + "</linearGradient></defs>"]
         (OUT / f"{name}.svg").write_text("\n".join(o + s.o + ["</svg>\n"]), encoding="utf8", newline="\n")
 
 
@@ -164,7 +168,7 @@ def overview(done):
         b.box(0, 0, 880, H)
         lx = 24
         for i, which in enumerate(("Pyroclast", "The other engine, named under each model")):
-            b.o.append(f'<rect x="{lx}" y="22" width="12" height="12" rx="3" fill="{b.m["old"] if i else b.m["c"][0]}"/>')
+            b.o.append(f'<rect x="{lx}" y="22" width="12" height="12" rx="3" fill="{b.m["c"][i]}"/>')
             b.text(lx + 18, 32.5, which, 13, True)
             lx += 42 + len(which) * 6.6
         for r, m in enumerate(done):
@@ -249,7 +253,7 @@ def version_tables(cells):
         for i, v in reversed(list(enumerate(VERSIONS))):
             if m not in cells[v]: continue
             now = [cells[v][m][0][1], *(cells[v][m][1][d] for d in sorted(cells[v][m][1]))]
-            old = cells[VERSIONS[i - 1]].get(m) if i else None
+            old = next((cells[x][m] for x in reversed(VERSIONS[:i]) if m in cells[x]), None)
             was = [old[0][1], *(old[1][d] for d in sorted(old[1]))] if old else [None] * len(now)
             shown = [(f"{a:.1f}" if j == 0 else f"{a:,.0f}") + (f" ({change(a, b)})" if b else "") for j, (a, b) in enumerate(zip(now, was))]
             o.append(f"| {'**' + number(v) + '**' if v == max((x for x in VERSIONS if m in cells[x]), key=VERSIONS.index) else number(v)} | " + " | ".join(shown) + f" | {cells[v][m][0][2]:.0f} ms |")
@@ -394,7 +398,7 @@ def small():
         h += 16 + b.panel(0, h + 16, 880, "Reading", "tokens per second, longer is better", ("Pyroclast", "Avalon"), read, 7000, 1000, names=112, room=84)
         b.save(f"small-avalon-{mode}", h, f"12 GB of graphics memory, 32 GB of RAM. Writing: Pyroclast {write[-1][1]:.0f}, Avalon {write[-1][2]:.0f} tokens per second. Reading: " + ", ".join(f"{n} {p:,} instead of {a:,}" for n, p, a in read) + ".")
         b, ink = Board(880, mode), BOARD[mode]
-        blue, soft = ink["c"][0], ink["soft"]
+        blue, soft = ink["c"][1], ink["soft"]
         b.o.append(f'<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="{soft}"/></marker></defs>')
         def place(x, w, title, size, part, what):
             b.box(x, 20, w, 212)

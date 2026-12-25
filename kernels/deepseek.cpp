@@ -368,23 +368,27 @@ template <int T> DEV void gates(const GateArgs& a) {
 PER_T(MULS)
 // The same for prompts: x is f16, results lie `stride` numbers apart per token. `rows`: see GemmArgs.
 struct PMulArgs { const u8* w; const f16* x; f32* y; i32 T, K, N, stride, rows, pad; };
-template <int FMT> DEV void pmul(const PMulArgs& a, const u8* s, f32 scale) {
-    LDS Tile<128, 128, 32> m;
-    const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 128;
+// ROWS: 128, or 256 for the kernels named _tall, which fetch the inputs half as often.
+template <int FMT, int ROWS = 128> DEV void pmul(const PMulArgs& a, const u8* s, f32 scale) {
+    LDS Tile<128, ROWS, 32> m;
+    const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * ROWS;
     Acc<4, 4> c;
-    gemm<FMT, 2, 2, 4, 4, 32>(m, a.w, s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
+    gemm<FMT, 2, ROWS / 64, 4, 4, 32>(m, a.w, s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
     gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * scale; });
 }
 KERNEL WG(128) void p_mul_q8(PMulArgs a) { pmul<Q8>(a, a.w + (i64)a.N * a.K, 1.0f); }
 KERNEL WG(128) void p_mul_b(PMulArgs a) { pmul<BFW>(a, 0, 0.0625f); }
 KERNEL WG(128) void p_mul_k(PMulArgs a) { pmul<KR5>(a, 0, 1.0f); }
-KERNEL WG(128) void p_outa(PMulArgs a) {                    // y is f16 here
-    LDS Tile<128, 128, 32> m;
-    const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 128;
+KERNEL WG(256) void p_mul_k_tall(PMulArgs a) { pmul<KR5, 256>(a, 0, 1.0f); }
+template <int ROWS> DEV void pouta(const PMulArgs& a) {      // y is f16 here
+    LDS Tile<128, ROWS, 32> m;
+    const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * ROWS;
     Acc<4, 4> c;
-    gemm<KR5, 2, 2, 4, 4, 32>(m, a.w, 0, 4096, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * (HEADS * HD) + (r0 >> 10) * 4096; }, c);
+    gemm<KR5, 2, ROWS / 64, 4, 4, 32>(m, a.w, 0, 4096, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * (HEADS * HD) + (r0 >> 10) * 4096; }, c);
     gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) ((f16*)a.y)[(i64)(t0 + t) * a.stride + r0 + r] = (f16)v; });
 }
+KERNEL WG(128) void p_outa(PMulArgs a) { pouta<128>(a); }
+KERNEL WG(256) void p_outa_tall(PMulArgs a) { pouta<256>(a); }
 
 // ================================================================ keys
 // A block of 4096 positions of context: the keys of the four layers that keep some, 2048 of the first three each (one for two
@@ -781,6 +785,227 @@ template <class O, int NEW = 0> DEV void attn(const AttnArgs& a) {
 }
 KERNEL WG(160) void d_attn(AttnArgs a) { attn<f32>(a); }
 KERNEL WG(160) void p_attn(AttnArgs a) { attn<f16>(a); }
+
+// The same for prompts on the matrix units of RDNA 3. A group does 16 heads, so that a key is unpacked for 16 heads at once: wave w has the
+// keys 64 w .. + 64 of the 128 in the window and the 512 kept ones, in four rows of 16. Queries and chances are split into two f16 parts
+// each, whose products are summed in f32: nothing is lost by the f16. 4 groups per token.
+KERNEL WG(320) void p_attn_mm(AttnArgs a) {
+#if !RDNA4 && !RDNA2
+    constexpr int WAVES = 10, SEGS = HD / 16;
+    LDS union { f16x16 q[SEGS][2][16]; f32 out[16][HD]; } big;                // queries: [16 columns][8 heads][row]; later the results
+    LDS f32 best[WAVES][16], down[16];
+    alignas(32) LDS f16 scales[WAVES][4][16];
+    struct Row { u32 w[8]; };
+    const int l = tid(), n = l & 31, w = l >> 5, r = n & 15, half = n >> 4, t = gidy(), h0 = gid() * 16, pos = a.pos + t;
+    const int kept = a.src < 0 ? 0 : (a.n0 + t) / a.div, cnt = kept < PICKS ? kept : PICKS;
+    const bool chosen = a.list && kept > PICKS, window = w < 2;
+    const int first = window ? w * 64 : w * 64 - WIN, have = window ? 64 : cnt - first < 0 ? 0 : cnt - first < 64 ? cnt - first : 64;
+    Turn turn[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) turn[i] = Turn{1.0f, 0.0f};
+    if (w < 8 && n >= 28)
+#pragma unroll
+        for (int i = 0; i < 8; ++i) turn[i] = turn_of(a.turns, (n - 28) * 8 + i, pos);
+    // waves 0 .. 7: two heads each, a lane has 16 columns
+    if (w < 8)
+#pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const int h = w * 2 + k;
+            const f32* from = a.q + (i64)t * a.stride + (h0 + h) * HD + n * 16;
+            f32 q[16], m = 0;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { const f32x4 v = ((const f32x4*)from)[i]; q[i * 4] = v.x; q[i * 4 + 1] = v.y; q[i * 4 + 2] = v.z; q[i * 4 + 3] = v.w; }
+#pragma unroll
+            for (int i = 0; i < 8; ++i) rotate(q[i * 2], q[i * 2 + 1], turn[i]);
+#pragma unroll
+            for (int i = 0; i < 16; ++i) m = absmax(m, q[i]);
+            m = other_max<1>(m); m = other_max<2>(m); m = other_max<4>(m); m = other_max<8>(m);
+            { const f32 o = as_f32(swap16(as_u32(m))); m = o > m ? o : m; }
+            int e = m > 0 ? 15 - ((int)(as_u32(m) >> 23 & 255u) - 126) : 0;   // the largest value lies below 2^15
+            e = e < -100 ? -100 : e > 100 ? 100 : e;
+            const f32 up = as_f32((u32)(127 + e) << 23);
+            if (n == 0) down[h] = as_f32((u32)(127 - e) << 23) * 0.04419417382415922f; // 512^-0.5
+            f16x16 hi, lo;
+#pragma unroll
+            for (int i = 0; i < 16; ++i) { const f32 v = q[i] * up; const f16 x = (f16)v; hi[i] = x; lo[i] = (f16)(v - (f32)x); }
+            big.q[n][h >> 3][h & 7] = hi;
+            big.q[n][h >> 3][(h & 7) + 8] = lo;
+        }
+    barrier();
+    // where the keys of this lane's four rows are
+    const f16* near[4]; KeyAt far[4];
+#pragma unroll
+    for (int m = 0; m < 4; ++m) {
+        const int c = first + m * 16 + r;
+        if (window) { near[m] = a.win + (i64)((pos - (WIN - 1) + c) & a.ring) * HD; continue; }
+        int at = c < cnt ? chosen ? a.list[(i64)t * PICKS + c] : c : 0;
+        if (chosen && a.blocks) at = a.blocks[(i64)t * BLOCKS2 + (at >> 3)] * 8 + (at & 7);
+        far[m] = key_at(a.end, a.src < 0 ? 0 : a.src, at);
+    }
+    auto unpack = [&](u32 w0, u32 w1, auto&& scale) {                         // number j of 16: byte j & 7, its upper half from 8 on
+        const u32 v[4] = {mx_hi(w0, w0 << 4), mx_hi(w1, w1 << 4), mx_hi(w0 >> 4, w0), mx_hi(w1 >> 4, w1)};
+        Row o;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) { o.w[i * 2] = __builtin_bit_cast(u32, (f16x2)(pair_lo(v[i]) * scale(i * 2))); o.w[i * 2 + 1] = __builtin_bit_cast(u32, (f16x2)(pair_hi(v[i]) * scale(i * 2 + 1))); }
+        return __builtin_bit_cast(f16x16, o);
+    };
+    f32x8 sc[4][2];
+#pragma unroll
+    for (int m = 0; m < 4; ++m)
+#pragma unroll
+        for (int o = 0; o < 2; ++o) sc[m][o] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
+    if (have > 0)
+#pragma unroll 1
+        for (int s = 0; s < SEGS; ++s) {
+            const f16x16 q0 = big.q[s][0][r], q1 = big.q[s][1][r];
+#pragma unroll
+            for (int m = 0; m < 4; ++m) {
+                f16x16 k;
+                if (window) k = *(const f16x16*)(near[m] + s * 16);
+                else {
+                    const u32x2 v = ((const u32x2*)far[m].key)[s];
+                    const f16 z = (f16)(0.5f * e4m3_value(far[m].scale[s]));
+                    k = unpack(v.x, v.y, [&](int) { return (f16x2){z, z}; });
+                }
+                sc[m][0] = mmul(k, q0, sc[m][0]); sc[m][1] = mmul(k, q1, sc[m][1]);
+            }
+        }
+    // component i of a result: key 2 i + half of the 16, head r & 7 of the 8; the two parts of the query lie 8 lanes apart
+    f32 top[2];
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        const f32 z = down[o * 8 + (r & 7)];
+        f32 mx = -3.4e38f;
+#pragma unroll
+        for (int m = 0; m < 4; ++m)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int c = m * 16 + 2 * i + half;
+                const f32 v = (sc[m][o][i] + as_f32(xmask<8>(as_u32(sc[m][o][i])))) * z;
+                sc[m][o][i] = c < have && (!window || pos - (WIN - 1) + first + c >= 0) ? v : -__builtin_inff();
+                mx = __builtin_fmaxf(mx, sc[m][o][i]);
+            }
+        top[o] = __builtin_fmaxf(mx, as_f32(swap16(as_u32(mx))));
+        if (n < 8) best[w][o * 8 + n] = top[o];
+    }
+    barrier();
+    f32 sink[2];
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        const int h = o * 8 + (r & 7);
+        sink[o] = a.sink[h0 + h];
+        top[o] = sink[o];
+#pragma unroll
+        for (int v = 0; v < WAVES; ++v) top[o] = __builtin_fmaxf(top[o], best[v][h]);
+    }
+    barrier();
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        f32 z = 0;
+#pragma unroll
+        for (int m = 0; m < 4; ++m)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) { sc[m][o][i] = __ocml_exp_f32(sc[m][o][i] - top[o]); z += sc[m][o][i]; }
+        z += as_f32(swap16(as_u32(z)));
+        if (n < 8) best[w][o * 8 + n] = z;
+    }
+    barrier();
+    f16x16 p[4][2];                                                          // chances: rows are heads, first their upper parts; columns keys
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        f32 z = __ocml_exp_f32(sink[o] - top[o]);
+#pragma unroll
+        for (int v = 0; v < WAVES; ++v) z += best[v][o * 8 + (r & 7)];
+        z = 16384.0f / z;
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            f16 part[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) { const f32 v = sc[m][o][i] * z; const f16 hi = (f16)v; part[i] = r < 8 ? hi : (f16)(v - (f32)hi); }
+            Row x;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 own = __builtin_bit_cast(u32, (f16x2){part[i * 2], part[i * 2 + 1]}), its = swap16(own), even = half ? its : own, odd = half ? own : its;
+                x.w[i * 2] = __builtin_amdgcn_perm(odd, even, 0x05040100u);
+                x.w[i * 2 + 1] = __builtin_amdgcn_perm(odd, even, 0x07060302u);
+            }
+            p[m][o] = __builtin_bit_cast(f16x16, x);
+        }
+    }
+    barrier();
+#pragma unroll 1
+    for (int i = l; i < 16 * HD; i += 320) ((f32*)big.out)[i] = 0;
+    barrier();
+    // 16 x 16 values, a key per lane, become a column per lane: bit b of the lane and of the place change roles, for each of the four bits
+    const u32 two = r & 2 ? 0x03020706u : 0x05040100u, one = r & 1 ? 0x03070105u : 0x06020400u; // which bytes of [the other's, one's own]
+    const bool b2 = r & 4, b3 = r & 8;
+    auto pair16 = [&](u32 v) { return __builtin_amdgcn_perm(xmask<2>(v), v, two); };
+#pragma unroll 1
+    for (int j = 0; j < SEGS; ++j) {
+        const int s = (j + 3 * w) & (SEGS - 1);                               // no two waves add to the same columns at once, and each time in the same order
+        if (have > 0) {
+            f32x8 o0 = (f32x8){0, 0, 0, 0, 0, 0, 0, 0}, o1 = o0;
+            u32x2 v[4];
+            if (!window) {
+#pragma unroll
+                for (int m = 0; m < 4; ++m) { v[m] = ((const u32x2*)far[m].key)[s]; const f16 z = (f16)(0.5f * e4m3_value(far[m].scale[s])); if (n < 16) scales[w][m][r] = z; }
+                __atomic_signal_fence(__ATOMIC_ACQ_REL);
+            }
+#pragma unroll
+            for (int m = 0; m < 4; ++m) {
+                f16x16 k;
+                if (window) {
+                    const u32x4 y0 = ((const u32x4*)(near[m] + s * 16))[0], y1 = ((const u32x4*)(near[m] + s * 16))[1];
+                    Row x = {{y0.x, y0.y, y0.z, y0.w, y1.x, y1.y, y1.z, y1.w}};   // a bit cast from f16x16 would repeat the first two
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) { const u32 o = xmask<8>(b3 ? x.w[i] : x.w[4 + i]); x.w[i] = b3 ? o : x.w[i]; x.w[4 + i] = b3 ? x.w[4 + i] : o; }
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) if (!(i & 2)) { const u32 o = xmask<4>(b2 ? x.w[i] : x.w[i + 2]); x.w[i] = b2 ? o : x.w[i]; x.w[i + 2] = b2 ? x.w[i + 2] : o; }
+#pragma unroll
+                    for (int i = 0; i < 8; i += 2) { const bool b1 = r & 2; const u32 o = xmask<2>(b1 ? x.w[i] : x.w[i + 1]); x.w[i] = b1 ? o : x.w[i]; x.w[i + 1] = b1 ? x.w[i + 1] : o; }
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) x.w[i] = __builtin_amdgcn_perm(xmask<1>(x.w[i]), x.w[i], r & 1 ? 0x03020706u : 0x05040100u);
+                    k = __builtin_bit_cast(f16x16, x);
+                } else {
+                    u32 x = v[m].x, y = v[m].y;
+                    const u32 ox = xmask<8>(x), oy = xmask<8>(y), M = 0x0F0F0F0Fu;
+                    x = b3 ? (x & ~M) | (ox >> 4 & M) : (x & M) | (ox & M) << 4;
+                    y = b3 ? (y & ~M) | (oy >> 4 & M) : (y & M) | (oy & M) << 4;
+                    const u32 o = xmask<4>(b2 ? x : y);
+                    x = b2 ? o : x; y = b2 ? y : o;
+                    x = pair16(x); y = pair16(y);
+                    x = __builtin_amdgcn_perm(xmask<1>(x), x, one); y = __builtin_amdgcn_perm(xmask<1>(y), y, one);
+                    const u32x4 z0 = ((const u32x4*)scales[w][m])[0], z1 = ((const u32x4*)scales[w][m])[1];
+                    const Row zs = {{z0.x, z0.y, z0.z, z0.w, z1.x, z1.y, z1.z, z1.w}};
+                    k = unpack(x, y, [&](int i) { const u32 q = zs.w[i]; return __builtin_bit_cast(f16x2, q); });
+                }
+                o0 = mmul(p[m][0], k, o0); o1 = mmul(p[m][1], k, o1);
+            }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {                                    // head 2 i + half, column r
+                big.out[2 * i + half][s * 16 + r] += o0[i] + o0[i + 4];
+                big.out[8 + 2 * i + half][s * 16 + r] += o1[i] + o1[i + 4];
+            }
+        }
+        barrier();
+    }
+    if (w >= 8) return;
+#pragma unroll
+    for (int k = 0; k < 2; ++k) {
+        const int h = w * 2 + k;
+        f32 v[16], m = 0;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) v[i] = big.out[h][n * 16 + i] * (1.0f / 16384.0f);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) rotate(v[i * 2], v[i * 2 + 1], Turn{turn[i].c, -turn[i].s});
+#pragma unroll
+        for (int i = 0; i < 16; ++i) m = absmax(m, v[i]);
+        const f32 st = fp8_step(other_max<1>(m));
+#pragma unroll
+        for (int i = 0; i < 16; ++i) ((f16*)a.o)[((i64)t * HEADS + h0 + h) * HD + n * 16 + i] = (f16)fp8(v[i], st);
+    }
+#endif
+}
 
 // ================================================================ experts
 // What the GPU tells the CPU about the experts of one layer and token (coherent host memory), and the same for the expert kernels.

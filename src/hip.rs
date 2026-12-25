@@ -340,7 +340,7 @@ unsafe impl Sync for Stream {}
 pub struct Event(H);
 unsafe impl Send for Event {}
 unsafe impl Sync for Event {}
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Kernel(H);
 unsafe impl Send for Kernel {}
 unsafe impl Sync for Kernel {}

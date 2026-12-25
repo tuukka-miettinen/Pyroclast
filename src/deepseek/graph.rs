@@ -85,6 +85,7 @@ const PAIRS: usize = PRING * 2 * HD * 4; // bytes per layer whose keys are made 
 const STATE: usize = LAYERS * WINDOW + 3 * PAIRS;
 /// Prompt tokens that go through a half layer together, and the rings they use meanwhile: with room for them and the window before them.
 const PSUB: usize = 512;
+const TALL: usize = 384; // tokens from which some matrices are multiplied in groups of 256 rows
 const PWIN: usize = 1024; // positions
 const WINDOW_KEYS: usize = 128; // positions in the window
 const DRAFT_TAPS: usize = WINDOW_KEYS * GUESS_LAYERS * H * 4;
@@ -106,7 +107,7 @@ kernels! {
     d_table d_token d_copy d_flag d_stamp s_adjust s_max s_gum s_sum s_pick t_hist t_pick t_count t_emit m_sum m_pick
     d_embed d_wide d_fin d_engram d_near d_prep d_latent d_find_q d_score d_blocks k_row b_row d_attn d_route d_look d_ffn1 d_ffn2 d_merge
     g_tap g_norm g_qb g_outa g_outb g_attn g_gates g_route g_ffn1 g_meet g_ffn2 g_merge g_markov g_best
-    p_wide p_fin p_near p_prep p_ring p_attn p_mul_q8 p_mul_b p_mul_k p_outa p_route p_shared1 p_expert1 p_expert2 p_merge
+    p_wide p_fin p_near p_prep p_ring p_attn p_attn_mm p_mul_q8 p_mul_b p_mul_k p_outa p_mul_k_tall p_outa_tall p_route p_shared1 p_expert1 p_expert2 p_merge
 }
 batch_kernels! { g_main d_in d_qb d_outa d_mul_8192 d_mul_5120 d_mul_6144 d_gates }
 
@@ -266,8 +267,11 @@ impl Engine {
     /// `n` rows of a matrix times the f16 inputs of `t` tokens; results are FP32, except those of p_outa.
     fn gemm(&self, kernel: Kernel, w: Ptr, (k, n): (usize, usize), x: Ptr, y: Ptr, t: usize, stride: usize) {
         if n == 0 { return; }
-        let (g, rows) = hip::tiles(t, n);
-        self.main.launch(kernel, g, 128, &PMulArgs { w, x, y, t: t as i32, k: k as i32, n: n as i32, stride: stride as i32, rows: rows as i32, pad: 0 });
+        // groups of 256 rows fetch the inputs half as often: faster for these two, on the chip it was measured on
+        let tall = if t >= TALL && hip::gpu().chip == "gfx1100" && !hip::gpu().rdna4() && !hip::gpu().rdna2() { if kernel == self.k.p_mul_k && k == QR { Some(self.k.p_mul_k_tall) } else if kernel == self.k.p_outa { Some(self.k.p_outa_tall) } else { None } } else { None };
+        let (g, rows) = hip::tiles(t, if tall.is_some() { n.div_ceil(2) } else { n });
+        let (kernel, lanes) = tall.map_or((kernel, 128), |k| (k, 256));
+        self.main.launch(kernel, g, lanes, &PMulArgs { w, x, y, t: t as i32, k: k as i32, n: n as i32, stride: stride as i32, rows: rows as i32, pad: 0 });
     }
     fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) {
         let (k, th, stride) = match m.k { 5120 => (self.kt.d_mul_5120, 160, if m.n == VOCAB { LOGITS } else { m.n }), 6144 => (self.kt.d_mul_6144, 192, m.n), 8192 => (self.kt.d_mul_8192, 256, m.n), _ => unreachable!() };
@@ -441,7 +445,8 @@ impl Engine {
     }
     /// Guesses the tokens after `input`, all in one go, and keeps as many as are likely enough to be right together.
     /// Returns where the pass finds [input, guesses], and the guesses with the guesser's own confidence.
-    fn draft(&mut self, input: u32, most: usize) -> (Ptr, Vec<(u32, f32)>) {
+    /// `luck`: what one divides the scores by, or 0 if the model's own draw is another; and the random number of each position's draw.
+    fn draft(&mut self, input: u32, most: usize, luck: (f32, [f32; ROWS])) -> (Ptr, Vec<(u32, f32)>) {
         let m = self.m.clone();
         let d = m.draft.as_ref().unwrap();
         self.stamp("drawing, and between passes");
@@ -476,7 +481,7 @@ impl Engine {
         for i in 0..most {
             let host = self.guess_at(i);
             unsafe { (*(host as *const AtomicU32)).store(u32::MAX, Release); }
-            let a = MarkovArgs { logits: sc.vocab + (i * LOGITS * 4) as Ptr, w2: d.w2, w1: d.w1, conf: d.conf, x: sc.xr + (i * H * 4) as Ptr, token: gid + (i * 4) as Ptr, part: sc.red, host: p(host) };
+            let a = MarkovArgs { logits: sc.vocab + (i * LOGITS * 4) as Ptr, w2: d.w2, w1: d.w1, conf: d.conf, x: sc.xr + (i * H * 4) as Ptr, token: gid + (i * 4) as Ptr, part: sc.red, host: p(host), inv_temp: luck.0, u: luck.1[i] };
             s.launch(k.g_markov, (groups(VOCAB, MROWS), 1), 256, &a);
             s.launch(k.g_best, (1, 1), 256, &a);
         }
@@ -721,9 +726,12 @@ impl Engine {
             }
             self.stamp("attention, search");
         }
-        s.launch(k.p_attn, (16, t as u32), 160, &AttnArgs { q: sc.q, win: sc.win, end: r.kv, list: if search { picks } else { 0 }, blocks: if search && later { blocks } else { 0 }, sink: blk.sinks, turns, o: sc.o, src, pos: at as i32, n0: at as i32 + 1, div: div as i32, stride: QS as i32, ring });
+        // the matrix units do it with fewer instructions; measured on RDNA 3
+        let (kernel, wide, lanes) = if !(hip::gpu().rdna2() || hip::gpu().rdna4()) { (k.p_attn_mm, 4, 320) } else { (k.p_attn, 16, 160) };
+        s.launch(kernel, (wide, t as u32), lanes, &AttnArgs { q: sc.q, win: sc.win, end: r.kv, list: if search { picks } else { 0 }, blocks: if search && later { blocks } else { 0 }, sink: blk.sinks, turns, o: sc.o, src, pos: at as i32, n0: at as i32 + 1, div: div as i32, stride: QS as i32, ring });
         self.stamp("attention");
         self.gemm(k.p_outa, blk.outa.w, (4096, blk.outa.n), sc.o, sc.oa, t, blk.outa.n);
+        self.stamp("attention, first of the last matrices");
         self.gemm(k.p_mul_k, blk.outb.w, (blk.outb.k, blk.outb.n), sc.oa, sc.u + (o * H * 4) as Ptr, t, H);
         self.stamp("attention, last matrices");
     }

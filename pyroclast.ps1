@@ -1,20 +1,20 @@
 # Start or stop the Pyroclast server (text, pictures, tools).
-#   -Model   nemochonk (NemoChonk Nano 95B), qwen4 (Qwen4 35B-A3B, 8-bit), qwen4-4bit, qwen4-3bit, qwen4-unbound (Qwen4 35B-A3B Unbound v2.0), muse (Muse Glimmer 1.5 30B Unbound) or muse-int4 (the official INT4 file)
+#   -Model   nemochonk (NemoChonk Nano 95B), qwen4 (Qwen4 35B-A3B, 8-bit), qwen4-4bit, qwen4-3bit, qwen4-unbound (Qwen4 35B-A3B Unbound v2.0), muse (Muse Glimmer 1.5 30B Unbound), muse-int4 (the official INT4 file) or muse-3bit (GSQ-RCO IQ3_XXS)
 #   start    http://127.0.0.1:8083/v1 (also 8082, where opencode's engine-switch plugin looks what is running)
 #   stop     stop whatever engine is running
 #   status   print what is running
 #   restart  like start, but also when the model runs already: this is how the live display applies new settings
 # settings.json holds the settings chosen in the live display (key S), for each model; they are passed on as options here.
 # Only one engine fits in VRAM and RAM, so a running one is stopped first (engines\nemochonk.ps1 does that for all of them).
-param([ValidateSet('start', 'stop', 'status', 'restart')][string]$Do = 'start', [ValidateSet('nemochonk', 'qwen4', 'qwen4-4bit', 'qwen4-3bit', 'qwen4-unbound', 'muse', 'muse-int4')][string]$Model = 'nemochonk')
+param([ValidateSet('start', 'stop', 'status', 'restart')][string]$Do = 'start', [ValidateSet('nemochonk', 'qwen4', 'qwen4-4bit', 'qwen4-3bit', 'qwen4-unbound', 'muse', 'muse-int4', 'muse-3bit')][string]$Model = 'nemochonk')
 $ErrorActionPreference = 'Continue'
 $AI   = Split-Path -Parent $PSScriptRoot
 $EXE  = "$PSScriptRoot\target\release\pyroclast.exe"
 $LOGS = "$PSScriptRoot\logs"
 $SAYS = if (Test-Path -LiteralPath "$AI\engines") { "$AI\engines\engines.log" } else { $null = New-Item -ItemType Directory -Force $LOGS; "$LOGS\start.log" }
-$LABEL = @{ 'nemochonk' = 'NemoChonk Nano 95B MXFP4_MOE'; 'qwen4' = 'Qwen4 35B-A3B UD-Q8_K_XL'; 'qwen4-4bit' = 'Qwen4 35B-A3B UD-Q4_K_XL'; 'qwen4-3bit' = 'Qwen4 35B-A3B UD-Q3_K_XL'; 'qwen4-unbound' = 'Qwen4 35B-A3B Unbound v2.0 Q4_K_M-Paired'; 'muse' = 'Muse Glimmer 1.5 30B Q4_K_M'; 'muse-int4' = 'Muse Glimmer 1.5 30B INT4' }[$Model]
-$FILE = @{ 'nemochonk' = 'NemoChonk'; 'qwen4' = 'UD-Q8_K_XL'; 'qwen4-4bit' = 'UD-Q4_K_XL'; 'qwen4-3bit' = 'UD-Q3_K_XL'; 'qwen4-unbound' = 'Qwen4-35B-A3B-Unbound'; 'muse' = 'Muse-Glimmer-1.5-30B-Unbound'; 'muse-int4' = 'Muse-Glimmer-1.5-30B-INT4' }[$Model]  # part of the running model's name
-# [nemochonk], [qwen4], [qwen4-4bit], [qwen4-3bit], [qwen4-unbound], [muse], [muse-int4]: the names opencode's avalon-speed plugin knows; it shows these lines as pop-ups (starting, ready, failed)
+$LABEL = @{ 'nemochonk' = 'NemoChonk Nano 95B MXFP4_MOE'; 'qwen4' = 'Qwen4 35B-A3B UD-Q8_K_XL'; 'qwen4-4bit' = 'Qwen4 35B-A3B UD-Q4_K_XL'; 'qwen4-3bit' = 'Qwen4 35B-A3B UD-Q3_K_XL'; 'qwen4-unbound' = 'Qwen4 35B-A3B Unbound v2.0 Q4_K_M-Paired'; 'muse' = 'Muse Glimmer 1.5 30B Q4_K_M'; 'muse-int4' = 'Muse Glimmer 1.5 30B INT4'; 'muse-3bit' = 'Muse Glimmer 1.5 30B GSQ-RCO IQ3_XXS' }[$Model]
+$FILE = @{ 'nemochonk' = 'NemoChonk'; 'qwen4' = 'UD-Q8_K_XL'; 'qwen4-4bit' = 'UD-Q4_K_XL'; 'qwen4-3bit' = 'UD-Q3_K_XL'; 'qwen4-unbound' = 'Qwen4-35B-A3B-Unbound'; 'muse' = 'Muse-Glimmer-1.5-30B-Unbound'; 'muse-int4' = 'Muse-Glimmer-1.5-30B-INT4'; 'muse-3bit' = 'Muse-Glimmer-1.5-30B-GSQ-RCO' }[$Model]  # part of the running model's name
+# [nemochonk], [qwen4], [qwen4-4bit], [qwen4-3bit], [qwen4-unbound], [muse], [muse-int4], [muse-3bit]: the names opencode's avalon-speed plugin knows; it shows these lines as pop-ups (starting, ready, failed)
 function Say($m) { $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [$Model] $m"; $line; Add-Content -Path $SAYS -Value $line -Encoding utf8 }
 
 # The options from settings.json for this model. Only known names and plain values get through.

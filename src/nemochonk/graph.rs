@@ -1410,7 +1410,7 @@ impl Engine {
     }
     /// Guesses up to `most` tokens after `input`, going on while the chance that all of them are right is good enough.
     /// Returns where the pass finds [input, guesses], and the guesses with the draft head's own confidence.
-    fn draft(&mut self, input: u32, most: usize) -> (Ptr, Vec<(u32, f32)>) {
+    fn draft(&mut self, input: u32, most: usize, _: (f32, [f32; ROWS])) -> (Ptr, Vec<(u32, f32)>) {
         let m = self.m.clone();
         if let Some(f) = &m.flash { return self.flash_draft(f, input, most); }
         let d = m.draft.as_ref().unwrap();

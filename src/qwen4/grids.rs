@@ -56,6 +56,19 @@ pub fn header() -> String {
     format!("// Written by build.rs from src/qwen4/grids.rs: the codebooks of the i-quants, 2 or 3 bits per weight. See there for where they come from.\n#pragma once\n#define GRID3_X {X3_AT}u\n#define GRID2_ONE {M_AT}u\n{}{}", list("GRID3", &[&IQ3S, &IQ3XXS]), list("GRID2", &[&IQ2XXS, &IQ2XS, &IQ2S, &IQ1S]))
 }
 
+/// grids16.h for kernels/mix.h: the same groups as whole f16 numbers without signs. MIX3: 4 weights per entry, in the order of `four`;
+/// MIX2: 8 weights per entry, IQ2_XXS, IQ2_XS and IQ2_S in the order of `eight`.
+#[allow(dead_code)]
+pub fn header16() -> String {
+    let half = |v: u8| { let e = v.ilog2(); (15 + e) << 10 | ((v as u32) << (10 - e) & 0x3FF) };
+    let list = |name: &str, v: Vec<u8>| {
+        let w: Vec<String> = v.chunks(2).map(|p| format!("{}u", half(p[0]) | half(p[1]) << 16)).collect();
+        format!("static const __attribute__((device, aligned(16))) unsigned {name}[{}] = {{\n{}\n}};\n", w.len(), w.chunks(16).map(|c| c.join(",")).collect::<Vec<_>>().join(",\n"))
+    };
+    format!("// Written by build.rs from src/qwen4/grids.rs: the codebooks of the i-quants as f16. See there for where they come from.\n#pragma once\n{}{}",
+        list("MIX3", four().iter().flat_map(|w| w.to_le_bytes()).collect()), list("MIX2", eight()[..M_AT].iter().flat_map(|w| w.to_le_bytes()).collect()))
+}
+
 /// IQ2_XXS: 8 weights per entry, 2 bits each, which pick one of LEVELS2.
 pub static IQ2XXS: [u16; 256] = [
     0x0000, 0x0002, 0x0005, 0x0008, 0x000A, 0x0011, 0x0014, 0x0020, 0x0022, 0x0028, 0x002A, 0x0041, 0x0044, 0x0050, 0x0058, 0x0061,

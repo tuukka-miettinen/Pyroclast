@@ -437,7 +437,9 @@ impl Engine {
             let copy = !q.ids.is_empty();
             if draft && self.last_n > 0 && self.opt.guess > 0 {
                 if !copy && budget[i] > 0 {
-                    for (token, prob) in self.draft(lane.input, budget[i]).1 {
+                    let pos = self.tokens.len() + q.lead.is_some() as usize;
+                    let luck = draft_draws(lane.sp, pos);
+                    for (token, prob) in self.draft(lane.input, budget[i], luck).1 {
                         q.ids.push(token);
                         if !self.opt.dflash { q.confidence.push(prob); }
                     }
@@ -939,6 +941,24 @@ fn interleaved_prefill_budget() {
             assert!(n * quota <= chunk && (n == 1 || quota <= SUB));
             assert!(n * mixed_limit(chunk, n, true) <= SUB);
         }
+    }
+}
+
+#[test]
+fn draft_draws_follow_the_request() {
+    let sp = Sampling { temp: 0.5, top_p: 1.0, min_p: 0.0, top_k: 0, seed: 57, penalty: Default::default() };
+    let off = (0.0, [0.0; ROWS]);
+    for s in [Sampling { temp: 0.0, ..sp }, Sampling { top_k: 16, ..sp }, Sampling { top_p: 0.8, ..sp }] {
+        assert_eq!(draft_draws(&s, 4095), off);
+    }
+    let draws = draft_draws(&sp, 4095);
+    if DSPARK {
+        assert_eq!(draws.0, 2.0);
+        for i in 0..ROWS { assert_eq!(draws.1[i], uniform(sp.seed, 4095 + i)); }
+        assert_ne!(draws, draft_draws(&Sampling { seed: 58, ..sp }, 4095));
+        assert_eq!(&draws.1[1..], &draft_draws(&sp, 4096).1[..ROWS - 1]);
+    } else {
+        assert_eq!(draws, off);
     }
 }
 

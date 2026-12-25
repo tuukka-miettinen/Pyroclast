@@ -17,6 +17,7 @@ MODELS = {  # folder or first file, context, quantization
     "qwen4-unbound": ("Qwen4-35B-A3B-Unbound-GGUF/Q4_K_M-Paired/Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf", 524288, "Q4_K_M-Paired"),
     "muse": ("Muse-Glimmer-1.5-30B-Unbound-GGUF/Muse-Glimmer-1.5-30B-Unbound-Q4_K_M.gguf", 40960, "Q4_K_M"),
     "muse-int4": ("Muse-Glimmer-1.5-30B-INT4/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", 40960, "INT4"),
+    "muse-3bit": ("Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", 40960, "GSQ-RCO IQ3_XXS"),
     "flash-next": ("Qwen3.8-Flash-Next-UD-Q4_K_XL-GGUF/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", 262144, "UD-Q4_K_XL"),
     "deepseek": ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf", 1048576, "GSQ-RCO IQ2_XXS"),
 }
@@ -52,7 +53,7 @@ def main():
                 except OSError: pass
             print(f"{name}: version {health['version']}, ready after {time.time() - t:.0f} s", flush=True)
             for kind, phase in (("writing", "--decode"), ("reading", "--prefill")):
-                notes = dict(engine=f"Pyroclast {version}", gpu=a.gpu, cpu=a.cpu, ram=a.ram, quant=quant, ctx=ctx, draft="DFlash2 Q4_0, 15 tokens" if name == "muse" else "DFlash2 Q4_K, 15 tokens" if name == "muse-int4" else "DSpark + copy guessing" if name == "deepseek" else "own MTP head + copy guessing")
+                notes = dict(engine=f"Pyroclast {version}", gpu=a.gpu, cpu=a.cpu, ram=a.ram, quant=quant, ctx=ctx, draft="DFlash2 Q4_0, 15 tokens" if name == "muse" else "DFlash2 Q4_K, 15 tokens" if name in ("muse-int4", "muse-3bit") else "DSpark + copy guessing" if name == "deepseek" else "own MTP head + copy guessing")
                 t, to = time.time(), out / f"{name}-{kind}.json"
                 r = subprocess.run(["betterbench", "run", "--endpoint", f"http://127.0.0.1:{PORT}/v1", "--model", health["model"], "--quick", phase, "--config", config, "--no-update-check", "--no-html", "--out", to,
                                     *(x for k, v in notes.items() for x in ("--note", f"{k}={v}"))], env=dict(os.environ, PYTHONIOENCODING="utf-8"), capture_output=True, text=True, encoding="utf8", errors="replace")

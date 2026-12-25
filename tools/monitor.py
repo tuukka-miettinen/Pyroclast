@@ -482,7 +482,7 @@ class Screen:
 # ---------------------------------------------------------------- the settings
 SCRIPT, SAVED, EXE = (os.path.normpath(os.path.join(HERE if WIN else os.path.realpath(HERE), "..", *p)) for p in
                       (("pyroclast.ps1" if WIN else "pyroclast.sh",), ("settings.json",), ("target", "release", "pyroclast.exe" if WIN else "pyroclast")))
-NAMES = {"nemochonk": "NemoChonk Nano 95B", "qwen4": "Qwen4 35B-A3B, 8-bit", "qwen4-4bit": "Qwen4 35B-A3B, 4-bit", "qwen4-3bit": "Qwen4 35B-A3B, 3-bit", "qwen4-unbound": "Qwen4 35B-A3B Unbound", "muse": "Muse Glimmer 1.5 30B", "muse-int4": "Muse Glimmer 1.5 30B, INT4", "flash-next": "Qwen3.8-Flash-Next", "deepseek": "DeepSeek V4.1 Flash"}
+NAMES = {"nemochonk": "NemoChonk Nano 95B", "qwen4": "Qwen4 35B-A3B, 8-bit", "qwen4-4bit": "Qwen4 35B-A3B, 4-bit", "qwen4-3bit": "Qwen4 35B-A3B, 3-bit", "qwen4-unbound": "Qwen4 35B-A3B Unbound", "muse": "Muse Glimmer 1.5 30B", "muse-int4": "Muse Glimmer 1.5 30B, INT4", "muse-3bit": "Muse Glimmer 1.5 30B, 3-bit", "flash-next": "Qwen3.8-Flash-Next", "deepseek": "DeepSeek V4.1 Flash"}
 def gib(*n): return [(str(x), f"{x} GiB") for x in n]
 def plain(*n): return [(str(x), str(x)) for x in n]
 # option, name, models it is for (n, q, m), values (the first one is Pyroclast's own choice and is not passed on), what it does

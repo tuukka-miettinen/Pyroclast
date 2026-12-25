@@ -106,8 +106,14 @@ KERNEL WG(256) void g_merge(GFfnArgs a) {                   // x: the experts' r
 // ---------------------------------------------------------------- the guesses, one after the other: the model's own head, plus what usually follows a token
 // `w1`: a row of 256 bf16 numbers per token, in RAM; `w2`: 8 bits, what they add to the scores. Leaves each group's best score, where it is,
 // and the sum for the softmax. g_best draws together, says how sure the guesser is (x: the token's state before the last norm) and passes the token on.
-struct MarkovArgs { const f32* logits; const u8* w2; const u16* w1; const f32* conf; const f32* x; u32* token; f32* part; u32* host; };
+// The model's own draw adds a random number to every score and takes the highest (s_gum). With `inv_temp` > 0 the guesser adds the very same
+// ones, those of `u`: what looks alike to both is then drawn alike. A guess still only counts if it is the model's own draw.
+struct MarkovArgs { const f32* logits; const u8* w2; const u16* w1; const f32* conf; const f32* x; u32* token; f32* part; u32* host; f32 inv_temp, u; };
 #define MROWS 1024
+DEV f32 luck(u32 token, f32 u) {                           // what s_gum adds for this token
+    const f32 w = ((f32)rnd(token, 0x9E3779B9u, as_u32(u)) + 0.5f) * 2.3283062e-10f;
+    return -__ocml_log_f32(-__ocml_log1p_f32(w < 0.99999994f ? -w : -0.99999994f));
+}
 KERNEL WG(256) void g_markov(MarkovArgs a) {
     LDS f32 e[RANK], best[8], sums[8];
     LDS u32 where[8];
@@ -136,20 +142,29 @@ KERNEL WG(256) void g_markov(MarkovArgs a) {
         }
         v[r] = all;
     }
-    f32 m = v[0];
+    f32 top = v[0];                                        // the best score, for the sum
+#pragma unroll
+    for (int r = 1; r < MROWS / 256; ++r) top = v[r] > top ? v[r] : top;
+    top = other_max<1>(top); top = other_max<2>(top); top = other_max<4>(top); top = other_max<8>(top);
+    { const f32 o = as_f32(swap16(as_u32(top))); top = o > top ? o : top; }
+    if ((l & 31) == 0) sums[l >> 5] = top;
+    f32 key[MROWS / 256];
+#pragma unroll
+    for (int r = 0; r < MROWS / 256; ++r) key[r] = a.inv_temp > 0 ? v[r] * a.inv_temp + luck(gid() * MROWS + r * 256 + l, a.u) : v[r];
+    f32 m = key[0];
     u32 at = gid() * MROWS + l;
 #pragma unroll
-    for (int r = 1; r < MROWS / 256; ++r) if (v[r] > m) { m = v[r]; at = gid() * MROWS + r * 256 + l; }
+    for (int r = 1; r < MROWS / 256; ++r) if (key[r] > m) { m = key[r]; at = gid() * MROWS + r * 256 + l; }
     auto merge = [&](u32 om, u32 oa) { const f32 o = as_f32(om); if (o > m || (o == m && oa < at)) { m = o; at = oa; } };
     merge(xmask<1>(as_u32(m)), xmask<1>(at)); merge(xmask<2>(as_u32(m)), xmask<2>(at)); merge(xmask<4>(as_u32(m)), xmask<4>(at));
     merge(xmask<8>(as_u32(m)), xmask<8>(at)); merge(swap16(as_u32(m)), swap16(at));
     if ((l & 31) == 0) { best[l >> 5] = m; where[l >> 5] = at; }
     barrier();
 #pragma unroll
-    for (int i = 0; i < 8; ++i) if (best[i] > m || (best[i] == m && where[i] < at)) { m = best[i]; at = where[i]; }
+    for (int i = 0; i < 8; ++i) { if (best[i] > m || (best[i] == m && where[i] < at)) { m = best[i]; at = where[i]; } top = sums[i] > top ? sums[i] : top; }
     f32 z = 0;
 #pragma unroll
-    for (int r = 0; r < MROWS / 256; ++r) z += __ocml_exp_f32(v[r] - m);
+    for (int r = 0; r < MROWS / 256; ++r) z += __ocml_exp_f32(v[r] - top);
     z = lane_sum<32>(z);
     barrier();
     if ((l & 31) == 0) sums[l >> 5] = z;
@@ -159,7 +174,7 @@ KERNEL WG(256) void g_markov(MarkovArgs a) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) z += sums[i];
         f32* p = a.part + gid() * 4;
-        p[0] = m; p[1] = as_f32(at); p[2] = z;
+        p[0] = top; p[1] = as_f32(at); p[2] = z; p[3] = m;
     }
 }
 KERNEL WG(256) void g_best(MarkovArgs a) {
@@ -176,10 +191,10 @@ KERNEL WG(256) void g_best(MarkovArgs a) {
 #pragma unroll
     for (int i = 0; i < 8; ++i) c += conf[i];
     const int n = (VOCAB + MROWS - 1) / MROWS;
-    f32 m = a.part[0], z = 0;
+    f32 m = a.part[0], k = a.part[3], z = 0;
     u32 at = as_u32(a.part[1]);
 #pragma unroll 1
-    for (int g = 1; g < n; ++g) if (a.part[g * 4] > m) { m = a.part[g * 4]; at = as_u32(a.part[g * 4 + 1]); }
+    for (int g = 1; g < n; ++g) { m = a.part[g * 4] > m ? a.part[g * 4] : m; if (a.part[g * 4 + 3] > k) { k = a.part[g * 4 + 3]; at = as_u32(a.part[g * 4 + 1]); } }
 #pragma unroll 1
     for (int g = 0; g < n; ++g) z += a.part[g * 4 + 2] * __ocml_exp_f32(a.part[g * 4] - m);
     a.token[1] = at;

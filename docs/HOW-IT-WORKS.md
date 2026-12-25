@@ -42,6 +42,10 @@ Muse Glimmer is a *dense* model: every token uses all 30 billion parameters, so 
 the processor has little to do. Much of its speed comes from guessing: a draft model proposes the next 15 tokens at once, and where it hesitates, several
 alternatives are checked in the same pass. As with the other models, a guess counts only if it is the very token the big model picks itself.
 
+In the 3-bit file every matrix has its own format. Many of them are lists of numbers into a table of patterns; a group of threads copies that table into its own fast memory first,
+because a look into graphics memory would wait behind the weights that are still on their way. Passes of up to 8 tokens have a faster version, and Pyroclast measures while it writes
+whether 8 or 16 tokens a pass give more tokens per second.
+
 ## No shortcuts for speed
 
 Pyroclast does not make a model smaller or skip any of its experts to be faster.

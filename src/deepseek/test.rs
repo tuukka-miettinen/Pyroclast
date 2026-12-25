@@ -353,6 +353,16 @@ fn attention(l: &mut Lab) {
         l.told(&format!("{what}: paged prompt attention"), l.get::<u16>(half, reference.len()) == reference, String::new());
         let (different, zero_signs) = prompt_attention_diff(&l.get::<u16>(half, T * HEADS * HD), &got);
         l.told(&format!("{what}: attention for prompts"), different == 0, format!("{different} unequal, {zero_signs} zero signs differ"));
+        if !(hip::gpu().rdna2() || hip::gpu().rdna4()) {
+            l.run("p_attn_mm", (4, T), 320, &AttnArgs { o: half, ..args });
+            let contiguous = l.get::<u16>(half, T * HEADS * HD);
+            l.s.zero(half, T * HEADS * HD * 2);
+            l.run("p_attn_mm", (4, T), 320, &AttnArgs { o: half, end: mapped, ..args });
+            let paged = l.get::<u16>(half, contiguous.len());
+            l.told(&format!("{what}: paged matrix prompt attention"), paged == contiguous, String::new());
+            let got: Vec<f64> = paged.iter().map(|&h| f16_to_f32(h) as f64).collect();
+            l.few(&format!("{what}: attention for prompts, matrix units"), &got, &want, 5e-4);
+        }
         hip::free(half);
     }
     for p in [pqn, pkn, pcn, pfn, pfind, pt, pm, first, pages, win, pairs, qr, py, pq, pw, fq, dq, ds, o, lists, blocks] { hip::free(p); }
@@ -549,6 +559,14 @@ fn prompts(l: &mut Lab) {
             let got = if width > k { from_half(&l.get::<u16>(y, T * n)) } else { l.get::<f32>(y, T * n) };
             let e = off(&got, &want);
             worst = if e < worst { worst } else { e };
+            // in groups of 256 rows: the same bits
+            if let Some(tall) = match name { "p_mul_k" => Some("p_mul_k_tall"), "p_outa" => Some("p_outa_tall"), _ => None } {
+                let (b, y2) = (n.div_ceil(256), l.room(T * n * 4));
+                l.run(tall, if rows == 1 { (b, a) } else { (a, b) }, 256, &PMulArgs { w: pw, x: px, y: y2, t: T as i32, k: k as i32, n: n as i32, stride: n as i32, rows, pad: 0 });
+                let other = if width > k { from_half(&l.get::<u16>(y2, T * n)) } else { l.get::<f32>(y2, T * n) };
+                if got.iter().zip(&other).any(|(a, b)| a.to_bits() != b.to_bits()) { worst = 9.0; }
+                hip::free(y2);
+            }
         }
         l.told(&format!("{name}, {k} columns"), worst < 4e-4, format!("off by {worst:.1e}"));
         for p in [pw, px, y] { hip::free(p); }
@@ -716,7 +734,7 @@ fn guesser(l: &mut Lab) {
     let w2: Vec<u8> = { let (q, s) = w2.split_at(V * 256); q.iter().copied().chain(s.chunks(2).flat_map(|s| f32_to_f16(f16_to_f32(u16::from_le_bytes([s[0], s[1]])) * 100.0).to_le_bytes())).collect() };
     let host = hip::host_alloc(4096, true);
     let (pl, pc, px, p2, p1, token, part) = (l.up(&logits), l.up(&conf), l.up(&x), l.up(&w2), l.up(&w1), l.up(&[5u32, 0]), l.room(8192));
-    let a = MarkovArgs { logits: pl, w2: p2, w1: p1, conf: pc, x: px, token, part, host: host as u64 };
+    let a = MarkovArgs { logits: pl, w2: p2, w1: p1, conf: pc, x: px, token, part, host: host as u64, inv_temp: 0.0, u: 0.0 };
     l.run("g_markov", (V.div_ceil(MROWS), 1), 256, &a);
     l.run("g_best", (1, 1), 256, &a);
     let e = wide(&v1[5 * 256..6 * 256]);
@@ -728,6 +746,22 @@ fn guesser(l: &mut Lab) {
     let (g1, g2) = (f32::from_bits(h[1]) as f64, f32::from_bits(h[2]) as f64);
     let next = l.get::<u32>(token, 2)[1];
     l.told("g_markov, g_best", h[0] == top as u32 && next == top as u32 && (g1 * z - 1.0).abs() < 1e-3 && (g2 - sure).abs() < 1e-5, format!("token {} of {top}, {g1:.5} of {:.5}, {g2:.5} of {sure:.5}", h[0], 1.0 / z));
+    // the same with random numbers: those of the sampler, whose 64 groups see the finished scores
+    let full: Vec<f32> = s.iter().map(|x| *x as f32).chain(std::iter::repeat_n(f32::NEG_INFINITY, 262144 - V)).collect();
+    let (pf, red, out) = (l.up(&full), l.room(8192), hip::host_alloc(4096, true));
+    let mut same = 0;
+    for i in 0..40 {
+        let (temp, u) = (0.6 + (i % 5) as f32 * 0.2, (i as f32 + 0.5) / 40.0);
+        l.run("g_markov", (V.div_ceil(MROWS), 1), 256, &MarkovArgs { inv_temp: 1.0 / temp, u, ..a });
+        l.run("g_best", (1, 1), 256, &MarkovArgs { inv_temp: 1.0 / temp, u, ..a });
+        #[repr(C)] #[derive(Clone, Copy)] struct Sample { logits: Ptr, red: Ptr, list: Ptr, token: Ptr, out: Ptr, seq: u32, mode: i32, top_k: i32, inv_temp: f32, top_p: f32, min_p: f32, u: [f32; 8] }
+        let b = Sample { logits: pf, red, list: red, token: part, out: out as u64, seq: 1, mode: 2, top_k: 0, inv_temp: 1.0 / temp, top_p: 1.0, min_p: 0.0, u: [u; 8] };
+        for (k, n) in [("s_max", 64), ("s_gum", 64), ("s_pick", 1)] { l.run(k, (n, 1), 256, &b); }
+        same += (unsafe { *(host as *const u32) } == unsafe { *(out as *const u32).add(1) }) as usize;
+    }
+    l.told("g_markov draws as the sampler does", same >= 39, format!("{same} of 40")); // rounding may turn a near tie
+    hip::host_free(out);
+    for p in [pf, red] { hip::free(p); }
     hip::host_free(host);
     for p in [pl, pc, px, p2, p1, token, part] { hip::free(p); }
 }

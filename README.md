@@ -42,12 +42,26 @@ The [one-to-eight worker sweep](docs/bench-results/mainframe-workers-20261223/RE
 measures how the number of active clients affects total throughput and the
 speed of each stream on the December 23 Mainframe build.
 
-## Upstream 0.5.10
+## Upstream 0.5.11
 
-The Linux fork includes [AlienTekOrigin/Pyroclast at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d).
-The [Responses API](docs/USAGE.md#api) now uses the same scheduler as chat
+The Linux fork includes [AlienTekOrigin/Pyroclast at `675a616`](https://github.com/AlienTekOrigin/Pyroclast/commit/675a6161fdbcf6a3cd4f68d033f9fde772a8b074).
+On RDNA 3, DeepSeek uses matrix instructions for prompt attention.
+The fork passes each request's own KV page table to that kernel. With
+DSpark enabled, the draft uses the request's seed and token position
+when sampling from the full vocabulary.
+
+Glimmer can reuse more work during long chats and choose between short
+and wide draft passes. The [3-bit model](docs/MODELS.md#the-3-bit-file)
+has a separate `--model muse-3bit` option. The Mainframe launcher keeps
+the Unbound Q4_K_M model, its DFlash draft and its temperature settings.
+The [upstream benchmarks](docs/bench-results/v0.5.11/README.md) use a different CPU and runtime setup.
+
+### Previous merge at 0.5.10
+
+This merge included [AlienTekOrigin/Pyroclast at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d).
+The [Responses API](docs/USAGE.md#api) uses the same scheduler as chat
 completions. Each request can set its own reasoning budget and priority.
-This update also includes [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
+This update also added [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
 and [Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next), both with image support.
 Use a single slot for Qwen3.8. If you omit `--ctx`, Pyroclast now aims
 for the model's longest context that fits. The Mainframe service sets its
@@ -55,7 +69,7 @@ NemoChonk limit explicitly.
 
 ### Previous merge at 0.5.5
 
-The previous merge included [AlienTekOrigin/Pyroclast at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
+That merge included [AlienTekOrigin/Pyroclast at `2d70b11`](https://github.com/AlienTekOrigin/Pyroclast/commit/2d70b1186f374165f31bf0cc6dc6e7b2a24c904d).
 It added copy candidates from numbered files, RAM-backed KV streaming for
 single-context runs, optional SSD expert loading, Qwen4 Unbound and the
 upstream Linux monitor. See [Linux settings](LINUX.md#memory-and-diagnostics)
@@ -172,11 +186,11 @@ The original project and license are credited below. The following original READ
 ---
 
 <p align="center">
-  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 196 and reads up to 5,295 tokens per second, first token after 169 ms; Qwen4 35B-A3B: writes 298 and reads up to 7,126 tokens per second, first token after 136 ms; Muse Glimmer 1.5 30B: writes 171 and reads up to 1,500 tokens per second, first token after 162 ms; Qwen3.8-Flash-Next: writes 90 and reads up to 3,260 tokens per second, first token after 496 ms; DeepSeek V4.1 Flash in 2 bits: writes 47 and reads up to 1,878 tokens per second, first token after 863 ms">
+  <img src="docs/img/hero.svg" width="880" alt="Pyroclast: large AI models on one Radeon graphics card. Measured on an RX 7900 XTX. NemoChonk Nano 95B: writes 196 and reads up to 5,295 tokens per second, first token after 169 ms; Qwen4 35B-A3B: writes 298 and reads up to 7,126 tokens per second, first token after 136 ms; Muse Glimmer 1.5 30B: writes 165 and reads up to 1,603 tokens per second, first token after 162 ms; Qwen3.8-Flash-Next: writes 90 and reads up to 3,260 tokens per second, first token after 496 ms; DeepSeek V4.1 Flash in 2 bits: writes 48 and reads up to 2,176 tokens per second, first token after 854 ms">
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.10-257de0" alt="Version 0.5.10"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.11-257de0" alt="Version 0.5.11"></a>
   <a href="docs/HARDWARE.md"><img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%202%20and%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3; RDNA 2 and 4 experimental"></a>
   <a href="docs/HARDWARE.md#ram-and-system"><img src="https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux-0078D4" alt="Windows 11 and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>
@@ -207,7 +221,8 @@ model it supports. Chat apps and coding tools connect to it as they would to Ope
 | **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM, or 32 GB and an SSD | 602,112 tokens | `--model qwen4` |
 | **[Qwen4 35B-A3B Unbound](docs/MODELS.md#qwen4-35b-a3b-unbound)** 🆕 | 34 GiB | 31 GiB of RAM, or 32 GB and an SSD | 577,536 tokens | `--model qwen4-unbound` |
 | **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** 🆕 | 19 GiB | a 24 GB card | 80,000 tokens or more | `--model muse` |
-| **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 378,880 tokens, about 56,000 with 20 GB | `--model muse-int4` |
+| **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 369,664 tokens, about 57,000 with 20 GB | `--model muse-int4` |
+| **[Muse Glimmer 1.5 30B, 3-bit](docs/MODELS.md#the-3-bit-file)** 🆕 | 12 GiB | a 16 GB card (simulated) | 761,856 tokens, about 127,000 with 16 GB | `--model muse-3bit` |
 | **[Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next)** 🆕 | 107 GiB | 96 GB of RAM, a 24 GB card and an SSD | 262,144 tokens | `--model flash-next` |
 | **[DeepSeek V4.1 Flash, 2-bit](docs/MODELS.md#deepseek-v41-flash)** 🆕 | 241 GiB | 96 GB of RAM, a 24 GB card and a fast SSD | 262,144 tokens in the Mainframe launcher | `--model deepseek` |
 
@@ -218,7 +233,7 @@ All of them read pictures, call tools, answer in JSON and think before they answ
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/models-dark.svg">
-  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 196 instead of 110 tokens per second, reads 5,013 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 298 instead of 157 tokens per second, reads 6,631 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 203 instead of 122 tokens per second, reads 6,095 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 305 instead of 169 tokens per second, reads 6,691 instead of 5,321. Muse Glimmer 1.5 30B against Avalon: writes 171 instead of 84 tokens per second, reads 1,453 instead of 1,090. Qwen3.8-Flash-Next against Avalon: writes 90 instead of 69 tokens per second, reads 2,716 instead of 2,022. Not compared with another engine: DeepSeek V4.1 Flash, 2-bit, writes 47 and reads 1,394.">
+  <img src="docs/img/models-light.svg" width="880" alt="Pyroclast against another engine. NemoChonk Nano 95B against Avalon-TP: writes 196 instead of 110 tokens per second, reads 5,013 instead of 1,448. Qwen4 35B-A3B, 4-bit against Avalon: writes 298 instead of 157 tokens per second, reads 6,631 instead of 3,987. Qwen4 35B-A3B, 8-bit against Avalon: writes 203 instead of 122 tokens per second, reads 6,095 instead of 4,068. Qwen4 35B-A3B, 3-bit against Avalon: writes 305 instead of 169 tokens per second, reads 6,691 instead of 5,321. Muse Glimmer 1.5 30B, 4-bit against Avalon: writes 165 instead of 84 tokens per second, reads 1,572 instead of 1,090. Muse Glimmer 1.5 30B, 3-bit against Avalon: writes 240 instead of 107 tokens per second, reads 1,502 instead of 1,074. Qwen3.8-Flash-Next, 4-bit against Avalon: writes 90 instead of 69 tokens per second, reads 2,716 instead of 2,022. DeepSeek V4.1 Flash, 2-bit, not compared: writes 48 tokens per second, reads 1,549.">
 </picture>
 
 Reading speed depends on the length of the prompt, and the lead shrinks with longer ones: with Qwen4 in 8 bits, the two engines are about equal at 32K tokens.

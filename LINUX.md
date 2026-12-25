@@ -1,6 +1,6 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast 0.5.10 through [`2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d).
+This fork includes AlienTekOrigin/Pyroclast 0.5.11 through [`675a616`](https://github.com/AlienTekOrigin/Pyroclast/commit/675a6161fdbcf6a3cd4f68d033f9fde772a8b074).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 92 GiB RAM.
 
@@ -114,6 +114,10 @@ Both launchers use `target/release/pyroclast` in this checkout and the same GPU 
 ## Glimmer Unbound on Mainframe
 
 The [Muse Glimmer 1.5 30B Unbound](https://huggingface.co/nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF/tree/219744f11c812a6c6db5e3afa82ae05d25859f98) profile runs on the RX 7900 XTX. It uses Q4_K_M weights, a Q4_0 DFlash draft model, the BF16 picture reader and FP16 keys and values. The [model guide](docs/MODELS.md#muse-glimmer-15-30b) covers the formats and the publisher's warning about exposing this Unbound model to other users.
+
+The separate [3-bit Glimmer release](docs/MODELS.md#the-3-bit-file)
+uses `--model muse-3bit`. It has its own files. The launcher below always
+selects Unbound Q4_K_M and checks its file sizes.
 
 ### Install the three pinned files
 

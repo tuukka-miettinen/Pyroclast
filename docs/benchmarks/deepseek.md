@@ -12,29 +12,29 @@ than graphics memory and RAM together: a third of its experts and its word table
 
 | Task | Pyroclast |
 | --- | ---: |
-| File edit | 52.8 |
 | Math | 52.3 |
-| JSON | 50.7 |
-| Summary | 49.0 |
-| Code | 47.9 |
-| Prose | 45.8 |
-| Reasoning | 42.5 |
-| Chat | 37.6 |
-| **Weighted average** | **47.5** |
+| JSON | 52.1 |
+| File edit | 52.0 |
+| Summary | 48.8 |
+| Code | 47.8 |
+| Prose | 45.1 |
+| Reasoning | 42.9 |
+| Chat | 37.4 |
+| **Weighted average** | **47.6** |
 
 **Reading** (prompt tokens per second, median of 8, nothing reused from earlier chats)
 
 | Prompt | Pyroclast |
 | --- | ---: |
-| 2K tokens | 639 |
-| 8K tokens | 1,342 |
-| 16K tokens | 1,715 |
-| 32K tokens | 1,878 |
+| 2K tokens | 628 |
+| 8K tokens | 1,449 |
+| 16K tokens | 1,942 |
+| 32K tokens | 2,176 |
 
-**Time to the first token:** 863 ms (weighted median).
+**Time to the first token:** 854 ms (weighted median).
 
 <!-- end of deepseek -->
 
 ## Settings and saved runs
 
-One quick run with version 0.5.9: [settings, checks and raw results](../bench-results/v0.5.9/README.md) · [the model](../MODELS.md#deepseek-v41-flash)
+One quick run with version 0.5.11: [settings, checks and raw results](../bench-results/v0.5.11/README.md) · [the model](../MODELS.md#deepseek-v41-flash)

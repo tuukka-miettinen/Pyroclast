@@ -46,6 +46,8 @@ template <int FMT> DEV Operand whole_numbers(const u32x4* v, u32x2 e, int h, int
     }
     return __builtin_bit_cast(Operand, p);
 }
+// Where the scales of 256 weights lie: like the weights, 128 rows side by side.
+DEV i64 sup_at(int K, int row, int c) { return ((i64)(row >> 7) * (K >> 8) + c) * 128 + (row & 127); }
 // What a lane reads for one step of 32 columns: its token's inputs and its row of each of Q groups of 16 rows.
 template <int FMT, int Q> struct Step { Operand x[2]; u32x4 v[Q][FMT == Q8T ? 2 : 1]; u32 sc[Q]; f16x2 sup[Q]; u32x2 e[Q]; f32x8 sx; };
 
@@ -78,7 +80,7 @@ template <int FMT, class S> DEV void mul16(const MulArgs& a, typename S::Parts& 
             } else {
                 o.v[q][0] = ((const u32x4*)p.low)[at];
                 o.sc[q] = p.sc[at];
-                o.sup[q] = ((const f16x2*)p.sup)[(i64)(row + q * 16) * (a.K >> 8) + (s >> 3)];
+                o.sup[q] = ((const f16x2*)p.sup)[sup_at(a.K, row + q * 16, s >> 3)];
                 if constexpr (FMT == K6T) o.e[q] = ((const u32x2*)p.ext)[at];
             }
         }
@@ -171,7 +173,9 @@ KERNEL WG(512) void d_ffn1(MulArgs a) { ffn<K4T>(a); }
 // ================================================================ prompts: matrix times many tokens
 // A workgroup takes 128 tokens x 128 rows, a tile of the weights, 32 columns at a time: a lane turns one block of 32 weights into f16,
 // four waves share the operands. As `gemm`, but for the way to the weights: 5 to 10% faster, with the same results to the last bit.
-// Tried without gain: larger and smaller groups, 64 columns at a time, fetching the next step's operands while this one multiplies.
+// Or 256 rows and eight waves (ROWS), the kernels named _tall: the inputs are fetched for twice as many rows, which leaves the card more of its
+// power for the products. For long prompts, as short ones make too few such groups.
+// Tried without gain: 256 tokens a group, smaller groups, 64 columns at a time, fetching the next step's operands while this one multiplies.
 struct Coded { u32x4 a, b; KScale k; f16 sc; u32 e0, e1; };
 template <int FMT> DEV Coded coded(const u8* w, const u8* s, const KParts& p, int K, int row, int col) {
     const i64 b = (i64)(row >> 7) * (K >> 5) * 128 + (i64)(col >> 5) * 128 + (row & 127);
@@ -180,7 +184,7 @@ template <int FMT> DEV Coded coded(const u8* w, const u8* s, const KParts& p, in
     else {
         constexpr int BITS = FMT == K4T ? 4 : 6;
         c.a = ((const u32x4*)p.low)[b];
-        c.k = kq_scale<BITS>(p.sc[b], ((const f16x2*)p.sup)[(i64)row * (K >> 8) + (col >> 8)]);
+        c.k = kq_scale<BITS>(p.sc[b], ((const f16x2*)p.sup)[sup_at(K, row, col >> 8)]);
         c.e0 = c.e1 = 0;
         if constexpr (BITS == 6) { const u32x2 e = ((const u32x2*)p.ext)[b]; c.e0 = e.x; c.e1 = e.y; }
     }
@@ -212,10 +216,10 @@ template <int FMT> DEV void decoded(const Coded& c, f16x8 (&e)[4]) {
             }
     }
 }
-template <int FMT, class Out> DEV void pmul(const MulArgs& a, Out out) {
-    LDS Tile<128, 128, 32> m;
+template <int FMT, int ROWS, class Out> DEV void pmul(const MulArgs& a, Out out) {
+    LDS Tile<128, ROWS, 32> m;
     const int l = tid(), wave = l >> 5, n = l & 15, K = a.K;
-    const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * 128, cnt = a.T - t0; // see `launch_mul`
+    const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * ROWS, cnt = a.T - t0; // see `launch_mul`
     const int tw = (wave & 1) * 64, rw = (wave >> 1) * 64; // the first token and row of this wave
     const KParts parts = kq_parts(a.w, (i64)a.N * K);
     Acc<4, 4> acc;
@@ -226,8 +230,8 @@ template <int FMT, class Out> DEV void pmul(const MulArgs& a, Out out) {
 #pragma unroll 1
     for (int k0 = 0; k0 < K; k0 += 32) {
 #pragma unroll
-        for (int i = 0; i < 4; ++i) {                      // a lane fetches 8 columns of 4 tokens and 32 of one row
-            const int q = l + i * 128, t = q >> 2, off = (q & 3) * 8;
+        for (int i = 0; i < 512 / ROWS; ++i) {             // a lane fetches 8 columns of a few tokens and 32 of one row
+            const int q = l + i * ROWS, t = q >> 2, off = (q & 3) * 8;
             f16x8 v = {0, 0, 0, 0, 0, 0, 0, 0};
             if (t < cnt) v = *(const f16x8*)(a.x + (i64)(t0 + t) * K + k0 + off);
             m.x[q & 3][t] = v;
@@ -260,16 +264,19 @@ template <int FMT, class Out> DEV void pmul(const MulArgs& a, Out out) {
     }
     out(t0, r0, acc);
 }
-template <int FMT> DEV void pmul_plain(const MulArgs& a) {
-    pmul<FMT>(a, [&](int t0, int r0, const Acc<4, 4>& c) {
+template <int FMT, int ROWS> DEV void pmul_plain(const MulArgs& a) {
+    pmul<FMT, ROWS>(a, [&](int t0, int r0, const Acc<4, 4>& c) {
         gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.stride) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * a.scale; });
     });
 }
-KERNEL WG(128) void p_mul_q8(MulArgs a) { pmul_plain<Q8T>(a); }
-KERNEL WG(128) void p_mul_k4(MulArgs a) { pmul_plain<K4T>(a); }
-KERNEL WG(128) void p_mul_k6(MulArgs a) { pmul_plain<K6T>(a); }
-KERNEL WG(128) void p_ffn1(MulArgs a) {
-    pmul<K4T>(a, [&](int t0, int r0, const Acc<4, 4>& c) {
+KERNEL WG(128) void p_mul_q8(MulArgs a) { pmul_plain<Q8T, 128>(a); }
+KERNEL WG(128) void p_mul_k4(MulArgs a) { pmul_plain<K4T, 128>(a); }
+KERNEL WG(128) void p_mul_k6(MulArgs a) { pmul_plain<K6T, 128>(a); }
+KERNEL WG(256) void p_mul_q8_tall(MulArgs a) { pmul_plain<Q8T, 256>(a); }
+KERNEL WG(256) void p_mul_k4_tall(MulArgs a) { pmul_plain<K4T, 256>(a); }
+KERNEL WG(256) void p_mul_k6_tall(MulArgs a) { pmul_plain<K6T, 256>(a); }
+template <int ROWS> DEV void pmul_ffn(const MulArgs& a) {
+    pmul<K4T, ROWS>(a, [&](int t0, int r0, const Acc<4, 4>& c) {
         const int l = tid(), wave = l >> 5, n = l & 31, at = r0 / 2 + (wave >> 1) * 32 + (n & 15);
 #pragma unroll
         for (int j = 0; j < 4; ++j)
@@ -282,6 +289,8 @@ KERNEL WG(128) void p_ffn1(MulArgs a) {
                 }
     });
 }
+KERNEL WG(128) void p_ffn1(MulArgs a) { pmul_ffn<128>(a); }
+KERNEL WG(256) void p_ffn1_tall(MulArgs a) { pmul_ffn<256>(a); }
 
 // ================================================================ the stream between the blocks
 // Lane l has the 32 values from l * 32 on; the last lanes have none. The root mean square of all of them.
@@ -476,19 +485,29 @@ KERNEL WG(128) void a_prep(AttnArgs a) {
 
 // One workgroup per token, 8 of its heads and eighth of the keys, 16 keys at a time, softmax on the fly: `flash` of qwen4.cpp,
 // where the comments are, for this model's sizes and with a window. a_sum joins the eighths.
+// Both kinds of kernels must round alike, so nothing here is left to the compiler. chance(x) = e^x for x <= 0: what it is off by, |x| e^x
+// of a unit in the last place of 1, is less than the sum of all chances is rounded by.
+DEV f32 chance(f32 x) { return __builtin_amdgcn_exp2f(x * 1.4426950408889634f); }
+DEV f32 whole_score(f32 parts, f32 down) {
+#pragma clang fp contract(off)
+    return parts * down;
+}
 DEV f32 lane_f32(f32 v, int lane) { return as_f32(__builtin_amdgcn_readlane(as_u32(v), lane)); }
 #define FA_SPLIT 8
-#define FA_W 2
-#define FA_S (HD / FA_W / 16)
-KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
-    LDS f32 ex[2][FA_W][32][8];
-    const int g = gid() & 3, sp = gid() >> 2, t = gidy(), l = tid(), w = l >> 5, n = l & 31, r = n & 15, half = n >> 4;
+// In the layers without a window all tokens of a pass share the keys and values they fetch. The keys are cut at multiples of `unit`, wherever the pass
+// begins: a_long does the whole units before it for 4 tokens at a time and for each token the rest, with the same steps, so
+// a token's result has the same bits whatever else is in its pass. `window` holds the unit there.
+DEV int far_units(const AttnArgs& a) { return a.pos / a.window; }
+DEV int all_units(const AttnArgs& a) { return (a.pos + a.T - 1) / a.window + 1; }
+template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, int t, f32 (&ex)[2][FA_W][32][8]) {
+    constexpr int FA_S = HD / FA_W / 16;
+    const int g = group & 3, sp = group >> 2, l = tid(), w = l >> 5, n = l & 31, r = n & 15, half = n >> 4;
     const bool tree = a.tree.on;
     const u64 way = tree ? a.tree.way[t] : 0;
-    const int pos = a.pos + (tree ? a.tree.depth[t] : t), lo = pos + 1 > a.window ? pos + 1 - a.window : 0, base = lo & ~15, all = pos + 1 - base;
-    const int span = ((all + FA_SPLIT - 1) / FA_SPLIT + 15) & ~15, k0 = base + sp * span, nk = pos + 1 < k0 + span ? pos + 1 : k0 + span;
+    const int pos = a.pos + (tree ? a.tree.depth[t] : t), lo = NEAR || pos + 1 <= a.window ? 0 : pos + 1 - a.window, base = lo & ~15, all = pos + 1 - base;
+    const int span = NEAR ? a.window : ((all + FA_SPLIT - 1) / FA_SPLIT + 15) & ~15, k0 = NEAR ? (far_units(a) + sp) * span : base + sp * span, nk = pos + 1 < k0 + span ? pos + 1 : k0 + span;
     const int d0 = w * (HD / FA_W);
-    const i64 at = ((i64)t * FA_SPLIT + sp) * HEADS + g * 8;
+    const i64 at = (NEAR ? (i64)t * all_units(a) + far_units(a) + sp : (i64)t * FA_SPLIT + sp) * HEADS + g * 8;
     const f32* q = a.q + ((i64)t * HEADS + g * 8 + (r & 7)) * HD + d0;
     f32 big = 0;
 #pragma unroll
@@ -498,6 +517,11 @@ KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
 #if RDNA4
     big = __builtin_fmaxf(big, as_f32(swap16(as_u32(big))));
 #endif
+    ex[0][w][n][0] = big;                                  // one exponent for the whole head: its waves' sums are added as they are
+    barrier();
+#pragma unroll
+    for (int v = 0; v < FA_W; ++v) big = __builtin_fmaxf(big, ex[0][v][n][0]);
+    barrier();
     const int ex2 = (int)((as_u32(big) >> 23) & 255) - 126;
     int e = big > 0 ? 15 - ex2 : 0;
     e = e < -100 ? -100 : e > 100 ? 100 : e;
@@ -558,7 +582,7 @@ KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
                 }
         f32* mine = ex[st & 1][w][n];
 #pragma unroll
-        for (int i = 0; i < 8; ++i) { sc[i] *= down; mine[i] = sc[i]; }
+        for (int i = 0; i < 8; ++i) mine[i] = sc[i];
         barrier();
         f32 s[8], mx = -3.4e38f;
 #pragma unroll
@@ -566,7 +590,7 @@ KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
             f32 h = ex[st & 1][0][n][i];
 #pragma unroll
             for (int v = 1; v < FA_W; ++v) h += ex[st & 1][v][n][i];
-            s[i] = h + as_f32(xmask<8>(as_u32(h)));
+            s[i] = whole_score(h + as_f32(xmask<8>(as_u32(h))), down);
         }
         const bool tail = i0 + 16 > nk;
         if (tail || i0 < lo)
@@ -576,19 +600,19 @@ KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
         for (int i = 0; i < 8; ++i) mx = __builtin_fmaxf(mx, s[i]);
         mx = __builtin_fmaxf(mx, as_f32(swap16(as_u32(mx))));
         const f32 mn = __builtin_fmaxf(m, mx);
-        const f32 alpha = __ocml_exp_f32(m - mn);
+        const f32 alpha = chance(m - mn);
         f32 ps = 0;
         f16 pv[8];
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const f32 p = __ocml_exp_f32(s[i] - mn);
+            const f32 p = chance(s[i] - mn);
             ps += p;
             const f32 v = p * 16384.0f;
             const f16 hi = (f16)v;
             pv[i] = r < 8 ? hi : (f16)(v - (f32)hi);
         }
         ps = ps + as_f32(swap16(as_u32(ps)));
-        sum = sum * alpha + ps;
+        sum = __builtin_fmaf(sum, alpha, ps);
         m = mn;
         Operand po;
 #if RDNA4
@@ -647,8 +671,9 @@ KERNEL WG(32 * FA_W) void a_flash(AttnArgs a) {
 #endif
     }
 }
+KERNEL WG(64) void a_flash(AttnArgs a) { LDS f32 ex[2][2][32][8]; one_token<2, false>(a, gid(), gidy(), ex); }
 // The eighths weighed by their maxima, divided by the sum, times the gate. One workgroup per head and token.
-template <int PARTS> DEV void join(const AttnArgs& a) {
+DEV __attribute__((always_inline)) void join(const AttnArgs& a, const int PARTS) {
     const int h = gid(), t = gidy(), d = tid();
     const i64 at = (i64)t * PARTS * HEADS + h;
     f32 mx = -3.4e38f;
@@ -667,7 +692,8 @@ template <int PARTS> DEV void join(const AttnArgs& a) {
     const f32 all = lane_sum<32>((f32)v);
     if ((d & 31) == 0) a.sx[(h * 4 + (d >> 5)) * 16 + slot_of(t)] = all;
 }
-KERNEL WG(128) void a_sum(AttnArgs a) { join<FA_SPLIT>(a); }
+KERNEL WG(128) void a_sum(AttnArgs a) { join(a, FA_SPLIT); }
+KERNEL WG(128) void a_long_sum(AttnArgs a) { join(a, all_units(a)); }
 // After a pass with branches: keys and values of the n tokens that came true go where they belong, token way[i] to place i.
 // A lane has one column of all of them and reads before it writes. One workgroup per 256 columns of a block's keys.
 struct Kept { f16* k; f16* v; i32 ring, width, from, pad; };
@@ -694,31 +720,44 @@ KERNEL WG(256) void m_move(MoveArgs a) {
 #define PA_SPLIT 2                                         // PROMPT_PARTS in src/muse/engine.rs
 #define PA 4
 #define PA_S (HD / PA / 16)
-KERNEL WG(32 * PA) void p_attn(AttnArgs a) {
-    LDS f32x8 ex[PA][PA][32];                              // [token][wave][lane]
+struct FarStep { Operand k[PA_S]; f16x4 v[PA_S][FA_OP / 4]; };
+template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours, f32x8 (&ex)[PA][PA][32]) {  // ex: [token][wave][lane]
     LDS Operand chances[PA][32];
+    alignas(16) LDS u32 fading[PA];                        // is any of the token's fades not 1?
     alignas(16) LDS f32 fades[PA][2][4];                   // [token][odd heads]; no vectors: their parts come from different lanes
-    const int g = gid() & 3, sp = gid() >> 2, t0 = gidy() * PA, l = tid(), w = l >> 5, n = l & 31, r = n & 15, half = n >> 4;
+    const int g = group & 3, sp = group >> 2, t0 = fours * PA, l = tid(), w = l >> 5, n = l & 31, r = n & 15, half = n >> 4;
     const int end = a.pos + (t0 + PA < a.T ? t0 + PA : a.T);  // past the last token's position
     auto low = [&](int p) { return p + 1 > a.window ? p + 1 - a.window : 0; };
-    const int base = low(a.pos + t0) & ~15, span = ((end - base + PA_SPLIT - 1) / PA_SPLIT + 15) & ~15, k0 = base + sp * span, nk = end < k0 + span ? end : k0 + span;
+    const int base = low(a.pos + t0) & ~15, span = ((end - base + PA_SPLIT - 1) / PA_SPLIT + 15) & ~15, k0 = FAR ? sp * a.window : base + sp * span, nk = FAR ? k0 + a.window : end < k0 + span ? end : k0 + span;
     const int mine = a.pos + t0 + w, lo = low(mine), top = t0 + w < a.T ? mine : -1;  // the keys token w may see: lo .. top
     const int d0 = w * (HD / PA);
-    f32 down[PA];
+    f32 down[PA], big[PA];
     Operand qo[PA][PA_S];
+    auto query = [&](int m) { return a.q + ((i64)(t0 + m < a.T ? t0 + m : t0) * HEADS + g * 8 + (r & 7)) * HD + d0; };
 #pragma unroll
     for (int m = 0; m < PA; ++m) {
-        const f32* q = a.q + ((i64)(t0 + m < a.T ? t0 + m : t0) * HEADS + g * 8 + (r & 7)) * HD + d0;
-        f32 big = 0;
+        const f32* q = query(m);
+        big[m] = 0;
 #pragma unroll
         for (int s = 0; s < PA_S; ++s)
 #pragma unroll
-            for (int j = 0; j < FA_OP; ++j) big = __builtin_fmaxf(big, __builtin_fabsf(q[s * 16 + fa_col(n, j)]));
+            for (int j = 0; j < FA_OP; ++j) big[m] = __builtin_fmaxf(big[m], __builtin_fabsf(q[s * 16 + fa_col(n, j)]));
 #if RDNA4
-        big = __builtin_fmaxf(big, as_f32(swap16(as_u32(big))));
+        big[m] = __builtin_fmaxf(big[m], as_f32(swap16(as_u32(big[m]))));
 #endif
-        const int ex2 = (int)((as_u32(big) >> 23) & 255) - 126;
-        int e = big > 0 ? 15 - ex2 : 0;
+        ex[0][w][n][m] = big[m];                           // one exponent for the whole head: its waves' sums are added as they are
+    }
+    barrier();
+#pragma unroll
+    for (int m = 0; m < PA; ++m)
+#pragma unroll
+        for (int v = 0; v < PA; ++v) big[m] = __builtin_fmaxf(big[m], ex[0][v][n][m]);
+    barrier();
+#pragma unroll
+    for (int m = 0; m < PA; ++m) {
+        const f32* q = query(m);
+        const int ex2 = (int)((as_u32(big[m]) >> 23) & 255) - 126;
+        int e = big[m] > 0 ? 15 - ex2 : 0;
         e = e < -100 ? -100 : e > 100 ? 100 : e;
         const f32 up = two_pow(e);
         down[m] = two_pow(-e) * 0.08838834764831845f;      // 1 / sqrt(HD)
@@ -737,99 +776,124 @@ KERNEL WG(32 * PA) void p_attn(AttnArgs a) {
 #pragma unroll
         for (int s = 0; s < PA_S; ++s) acc[m][s] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
     f32 m = -3.4e38f, sum = 0;                             // of token w's heads
-#pragma unroll 1
-    for (int i0 = k0; i0 < nk; i0 += 16) {
-        const u32 s0 = (u32)i0 % (u32)a.ring;              // `ring` is a multiple of 16: a step never runs over its end
-        const u32 kp = i0 + r < nk ? s0 + r : s0;          // slots nobody has written yet are not read
-        const f16* kr = a.k + ((i64)kp * KEYH + (g >> 1)) * HD + d0 + fa_col(n, 0);
-        Operand ko[PA_S];
+    const int seen = t0 + PA < a.T ? PA : a.T - t0;        // tokens there are
+    // Two steps' keys and values: one is worked on, the other on its way. Key row r of a step is its position r, value group q4 its
+    // positions fa_col(n, 4 q4) and the 3 after.
+    FarStep line[2];
+    const u32 per = KEYH * HD * 2, mine_k = ((g >> 1) * HD + d0 + fa_col(n, 0)) * 2, mine_v = ((g >> 1) * HD + d0 + r) * 8;
+    auto ahead = [&](int i0, FarStep& o) {
+        const u32 s0 = FAR ? (u32)i0 : (u32)i0 % (u32)a.ring;  // `ring` is a multiple of 16: a step never runs over its end
+        const char *kb = (const char*)a.k + (i64)s0 * per, *vb = (const char*)a.v + (i64)s0 * per;
+        const bool whole = FAR || i0 + 16 <= nk;           // slots nobody has written yet are not read
+        const u32 kp = (whole || i0 + r < nk ? r : 0) * per + mine_k;
 #pragma unroll
-        for (int s = 0; s < PA_S; ++s) ko[s] = *(const Operand*)(kr + s * 16);
-#pragma unroll
-        for (int t = 0; t < PA; ++t) {
-            f32x8 sc = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
-#pragma unroll
-            for (int s = 0; s < PA_S; ++s) sc = mmul(ko[s], qo[t][s], sc);
-            ex[t][w][n] = sc * down[t];
-        }
-        // the values: under way while the chances are worked out
-        f16x4 v4[PA_S][FA_OP / 4];
+        for (int s = 0; s < PA_S; ++s) o.k[s] = *(const Operand*)(kb + kp + s * 32);
 #pragma unroll
         for (int q4 = 0; q4 < FA_OP / 4; ++q4) {
-            const int first = fa_col(n, q4 * 4), valid = nk - i0 - first;
-            const f16* vg = a.v + (((i64)((valid > 0 ? s0 + first : s0) >> 2) * KEYH + (g >> 1)) * HD + d0 + r) * 4;
+            const int first = fa_col(n, q4 * 4);
+            const u32 vp = (whole || i0 + first < nk ? first : 0) * per + mine_v;
 #pragma unroll
-            for (int s = 0; s < PA_S; ++s) {
-                v4[s][q4] = *(const f16x4*)(vg + s * 16 * 4);
-                if (valid < 4)
+            for (int s = 0; s < PA_S; ++s) o.v[s][q4] = *(const f16x4*)(vb + vp + s * 128);
+        }
+        __atomic_signal_fence(__ATOMIC_ACQ_REL);           // else the compiler moves the loads to where they are used
+    };
+    auto work = [&](int i0, FarStep& o) __attribute__((always_inline)) {
 #pragma unroll
-                    for (int k = 0; k < 4; ++k) if (k >= valid) v4[s][q4][k] = (f16)0;
+        for (int t = 0; t < PA; ++t) if (t < seen) {
+            f32x8 sc = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll
+            for (int s = 0; s < PA_S; ++s) sc = mmul(o.k[s], qo[t][s], sc);
+            ex[t][w][n] = sc;
+        }
+        barrier();
+        if (w < seen) {
+            f32x8 s = ex[w][0][n];
+#pragma unroll
+            for (int v = 1; v < PA; ++v) s += ex[w][v][n];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) s[i] = whole_score(s[i] + as_f32(xmask<8>(as_u32(s[i]))), down[w]);  // the two parts of the query
+            if (!FAR && (i0 < lo || i0 + 15 > top))
+#pragma unroll
+                for (int i = 0; i < 8; ++i) if (i0 + fa_row(n, i) < lo || i0 + fa_row(n, i) > top) s[i] = -__builtin_inff();  // no chance, even if there is no other
+            f32 mx = -3.4e38f;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) mx = __builtin_fmaxf(mx, s[i]);
+            mx = __builtin_fmaxf(mx, as_f32(swap16(as_u32(mx))));
+            const f32 mn = __builtin_fmaxf(m, mx), alpha = chance(m - mn);
+            f32 ps = 0;
+            f16 pv[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const f32 p = chance(s[i] - mn);
+                ps += p;
+                const f32 v = p * 16384.0f;
+                const f16 hi = (f16)v;
+                pv[i] = r < 8 ? hi : (f16)(v - (f32)hi);
             }
-        }
-        barrier();
-        f32x8 s = ex[w][0][n];
-#pragma unroll
-        for (int v = 1; v < PA; ++v) s += ex[w][v][n];
-        f32 mx = -3.4e38f;
-        bool sees[8];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int at = i0 + fa_row(n, i);
-            s[i] += as_f32(xmask<8>(as_u32(s[i])));        // the two parts of the query
-            sees[i] = at >= lo && at <= top;
-            if (sees[i]) mx = __builtin_fmaxf(mx, s[i]);
-        }
-        mx = __builtin_fmaxf(mx, as_f32(swap16(as_u32(mx))));
-        const f32 mn = __builtin_fmaxf(m, mx), alpha = __ocml_exp_f32(m - mn);
-        f32 ps = 0;
-        f16 pv[8];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const f32 p = sees[i] ? __ocml_exp_f32(s[i] - mn) : 0.0f;
-            ps += p;
-            const f32 v = p * 16384.0f;
-            const f16 hi = (f16)v;
-            pv[i] = r < 8 ? hi : (f16)(v - (f32)hi);
-        }
-        sum = sum * alpha + ps + as_f32(swap16(as_u32(ps)));
-        m = mn;
-        if (n < 8) fades[w][n & 1][n >> 1] = alpha;
+            ps = ps + as_f32(swap16(as_u32(ps)));
+            sum = __builtin_fmaf(sum, alpha, ps);
+            m = mn;
+            if (n < 8) fades[w][n & 1][n >> 1] = alpha;
+            const u32 fade = __builtin_amdgcn_ballot_w32(alpha != 1.0f) != 0;
+            if (n == 0) fading[w] = fade;
+            Operand to;
 #if RDNA4
-        Operand mineo;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) mineo[j] = pv[j];
-        chances[w][n] = mineo;
+            for (int j = 0; j < 8; ++j) to[j] = pv[j];
+            chances[w][n] = to;
 #else
-        Operand mineo;
 #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const f16 o = __builtin_bit_cast(f16, (u16)swap16(__builtin_bit_cast(u16, pv[i])));
-            mineo[2 * i] = half ? o : pv[i];
-            mineo[2 * i + 1] = half ? pv[i] : o;
-        }
-        if (!half) chances[w][r] = mineo;
+            for (int i = 0; i < 8; i += 2) {               // lanes 0 .. 15 write; the columns of the others lie between theirs
+                const u32 own = __builtin_bit_cast(u32, (f16x2){pv[i], pv[i + 1]}), its = swap16(own);
+                const f16x2 x = __builtin_bit_cast(f16x2, own), y = __builtin_bit_cast(f16x2, its);
+                to[2 * i] = x.x; to[2 * i + 1] = y.x; to[2 * i + 2] = x.y; to[2 * i + 3] = y.y;
+            }
+            if (!half) chances[w][r] = to;
 #endif
+        }
         barrier();
+        const u32x4 f4 = *(const u32x4*)fading;
+        const bool fade = __builtin_amdgcn_ballot_w32((f4.x | f4.y | f4.z | f4.w) != 0) != 0;
+        if (!FAR && i0 + 16 > nk)
 #pragma unroll
-        for (int t = 0; t < PA; ++t) {
+            for (int q4 = 0; q4 < FA_OP / 4; ++q4)
+#pragma unroll
+                for (int k = 0; k < 4; ++k) if (i0 + fa_col(n, q4 * 4) + k >= nk)
+#pragma unroll
+                    for (int s = 0; s < PA_S; ++s) o.v[s][q4][k] = (f16)0;
+#pragma unroll
+        for (int t = 0; t < PA; ++t) if (t < seen) {
 #if RDNA4
-            const f32x4 e = *(const f32x4*)fades[t][0], o = *(const f32x4*)fades[t][1];
-            if (e.x != 1 || e.y != 1 || e.z != 1 || e.w != 1 || o.x != 1 || o.y != 1 || o.z != 1 || o.w != 1)
+            if (fade) {
+                const f32x4 e = *(const f32x4*)fades[t][0], o = *(const f32x4*)fades[t][1];
 #pragma unroll
                 for (int s = 0; s < PA_S; ++s) acc[t][s] *= (f32x8){e.x, o.x, e.y, o.y, e.z, o.z, e.w, o.w};
+            }
             const Operand po = chances[t][n];
 #else
-            const f32x4 f = *(const f32x4*)fades[t][half];                // component i of a result is head (2 i + half) % 8
-            if (f.x != 1 || f.y != 1 || f.z != 1 || f.w != 1)
+            if (fade) {
+                const f32x4 f = *(const f32x4*)fades[t][half];            // component i of a result is head (2 i + half) % 8
 #pragma unroll
                 for (int s = 0; s < PA_S; ++s) acc[t][s] *= (f32x8){f.x, f.y, f.z, f.w, f.x, f.y, f.z, f.w};
+            }
             const Operand po = chances[t][r];
 #endif
 #pragma unroll
-            for (int s = 0; s < PA_S; ++s) acc[t][s] = mmul(po, __builtin_bit_cast(Operand, v4[s]), acc[t][s]);
+            for (int s = 0; s < PA_S; ++s) acc[t][s] = mmul(po, __builtin_bit_cast(Operand, o.v[s]), acc[t][s]);
         }
+    };
+    if (l < PA) fading[l] = 0;
+    if (k0 < nk) ahead(k0, line[0]);
+#pragma unroll 1
+    for (int i0 = k0; i0 < nk; i0 += 32) {
+        if (i0 + 16 < nk) ahead(i0 + 16, line[1]);
+        work(i0, line[0]);
+        if (i0 + 16 >= nk) break;
+        if (i0 + 32 < nk) ahead(i0 + 32, line[0]);
+        work(i0 + 16, line[1]);
     }
-    auto at = [&](int t) { return ((i64)(t0 + t) * PA_SPLIT + sp) * HEADS + g * 8; };
+    const int parts = FAR ? all_units(a) : PA_SPLIT;
+    auto at = [&](int t) { return ((i64)(t0 + t) * parts + sp) * HEADS + g * 8; };
     if (n < 8 && t0 + w < a.T) { a.dots[(at(w) + n) * 2] = m; a.dots[(at(w) + n) * 2 + 1] = sum; }
 #pragma unroll
     for (int t = 0; t < PA; ++t) if (t0 + t < a.T)
@@ -848,7 +912,16 @@ KERNEL WG(32 * PA) void p_attn(AttnArgs a) {
 #endif
         }
 }
-KERNEL WG(128) void p_sum(AttnArgs a) { join<PA_SPLIT>(a); }
+KERNEL WG(32 * PA) void p_attn(AttnArgs a) { LDS f32x8 ex[PA][PA][32]; four_tokens<false>(a, gid(), gidy(), ex); }
+// Both kinds of groups in one launch, so that none waits for the last of the others.
+KERNEL WG(32 * PA) void a_long(AttnArgs a) {
+    LDS f32x8 ex[PA][PA][32];
+    const int fours = (a.T + PA - 1) / PA, far = far_units(a) * 4 * fours, i = gid() - far;
+    if (i < 0) four_tokens<true>(a, gid() / fours, gid() % fours, ex);
+    else one_token<PA, true>(a, i / a.T, i % a.T, *(f32(*)[2][PA][32][8])(void*)ex);
+}
+KERNEL WG(128) void p_sum(AttnArgs a) { join(a, PA_SPLIT); }
 
 #include "dflash.h"
+#include "mix.h"
 #include "museeyes.h"

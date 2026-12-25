@@ -1,8 +1,10 @@
-// The weights of Muse Glimmer 1.5 30B (Q4_K_M, or the INT4 file with all Q4_K): all in VRAM but the token table, which stays in RAM.
+// The weights of Muse Glimmer 1.5 30B: all in VRAM but the token table, which stays in RAM. Files in Q4_K_M and INT4 (all Q4_K) have
+// kernels of their own; files of other or changing formats go through those of kernels/mix.h, see mixed.rs.
 //
 // Matrices lie in tiles of 128 rows, a tile in steps of 32 columns (see kernels/muse.cpp). Nothing is rounded: the numbers of the
 // file are only put in another order.
-use crate::gguf::{Aligned, Gguf, Value, Q4_0, Q4_K, Q6_K, Q8_0};
+use super::mixed;
+use crate::gguf::{Aligned, Gguf, Value, BF16, Q4_0, Q4_K, Q6_K, Q8_0};
 use crate::hip::{self, Ptr, Stream};
 use crate::mem;
 use crate::qwen4::kq;
@@ -23,14 +25,23 @@ pub const WINDOW: usize = 2048;
 /// Every fourth block sees everything and does not turn its queries and keys; the others see the last WINDOW tokens.
 pub fn full(layer: usize) -> bool { layer % 4 == 3 }
 
-/// `n`: rows in memory, a multiple of 128; `rows`: the real ones.
+/// `n`: rows in memory, a multiple of 128; `rows`: the real ones. `mix`: laid out as in mixed.rs.
 #[derive(Clone, Copy)]
-pub struct Mat { pub w: Ptr, pub s: Ptr, pub k: usize, pub n: usize, pub rows: usize, pub ty: u32 }
+pub struct Mat { pub w: Ptr, pub s: Ptr, pub k: usize, pub n: usize, pub rows: usize, pub ty: u32, pub mix: bool }
 impl Mat {
-    fn size(ty: u32, n: usize) -> usize { match ty { Q8_0 => n / 32 * 34, Q4_0 => n / 32 * 18, _ => kq::size(ty, n) } }
+    fn size(ty: u32, mix: bool, n: usize) -> usize { if mix { return mixed::size(ty, n); } match ty { Q8_0 => n / 32 * 34, Q4_0 => n / 32 * 18, _ => kq::size(ty, n) } }
 }
 #[derive(Clone, Copy)]
-pub struct Block { pub norm: Ptr, pub qkgv: Mat, pub q_norm: Ptr, pub k_norm: Ptr, pub out: Mat, pub post: Ptr, pub ffn_norm: Ptr, pub pair: Mat, pub down: Mat, pub ffn_post: Ptr }
+pub struct Block { pub norm: Ptr, pub q_norm: Ptr, pub k_norm: Ptr, pub post: Ptr, pub ffn_norm: Ptr, pub ffn_post: Ptr, pub mats: Mats }
+/// The matrices of a block. `Same`: queries, gates, keys and values as one matrix, gate and up of the feed-forward as another. `Mixed`:
+/// every one in its own format: queries, gates, keys with values; then gate, up.
+#[derive(Clone, Copy)]
+pub enum Mats { Same { qkgv: Mat, out: Mat, pair: Mat, down: Mat }, Mixed { qkgv: [Mat; 3], out: Mat, pair: [Mat; 2], down: Mat } }
+impl Mats {
+    /// Do the kernels for the queries want the sums of their input?
+    pub fn sums(&self) -> bool { matches!(self, Mats::Same { qkgv, .. } if qkgv.ty == Q4_K) }
+    pub fn mixed(&self) -> bool { matches!(self, Mats::Mixed { .. }) }
+}
 /// A BF16 matrix row by row, as it lies in the draft model's file; the kernel reads it as it is.
 #[derive(Clone, Copy)]
 pub struct Bf16Mat { pub w: Ptr, pub k: usize, pub rows: usize }
@@ -68,18 +79,21 @@ impl<'a> Loader<'a> {
         self.s.sync();
         Ok(p)
     }
-    pub fn mat(&mut self, parts: &[(String, usize)], pair: bool, k: usize, kinds: &[u32]) -> Result<Mat, String> {
+    /// A matrix in the layout of mixed.rs, in any format that has.
+    pub fn mix(&mut self, parts: &[(String, usize)], k: usize) -> Result<Mat, String> { self.any(parts, false, k, &mixed::ALL, true) }
+    pub fn mat(&mut self, parts: &[(String, usize)], pair: bool, k: usize, kinds: &[u32]) -> Result<Mat, String> { self.any(parts, pair, k, kinds, false) }
+    fn any(&mut self, parts: &[(String, usize)], pair: bool, k: usize, kinds: &[u32], mix: bool) -> Result<Mat, String> {
         let ty = self.g.tensor(&parts[0].0)?.ty;
         for (name, rows) in parts {
             let t = self.g.tensor(name)?;
-            if !kinds.contains(&t.ty) || t.ty != ty { return Err(format!("{name}: numbers of type {} are not supported here (the Q4_K_M and INT4 files are)", t.ty)); }
+            if !kinds.contains(&t.ty) || t.ty != ty { return Err(format!("{name}: numbers of type {} are not supported here", t.ty)); }
             // the file may name further dimensions of 1
             if t.dims[0] != k || t.count() != k * rows { return Err(format!("{name}: expected {k} x {rows}, found {:?}", t.dims)); }
         }
         let rows: usize = parts.iter().map(|p| p.1).sum();
         let n = rows.next_multiple_of(128);
-        let w = self.get(Mat::size(ty, n * k))?;
-        let to = Mat { w, s: match ty { Q8_0 => w + (n * k) as Ptr, Q4_0 => w + (n * k / 2) as Ptr, _ => 0 }, k, n, rows, ty };
+        let w = self.get(Mat::size(ty, mix, n * k))?;
+        let to = Mat { w, s: match ty { _ if mix => 0, Q8_0 => w + (n * k) as Ptr, Q4_0 => w + (n * k / 2) as Ptr, _ => 0 }, k, n, rows, ty, mix };
         let step = ((8 << 20) / (128 * k)).max(1);
         for t0 in (0..n / 128).step_by(step) { self.jobs.push(Job { parts: parts.to_vec(), pair, to, t0, t1: (t0 + step).min(n / 128) }); }
         Ok(to)
@@ -107,7 +121,7 @@ impl<'a> Loader<'a> {
 fn arrange(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8) -> Result<(), String> {
     let (k, ty, first) = (j.to.k, j.to.ty, j.t0 * 128);
     let rows = (j.t1 - j.t0) * 128;
-    unsafe { std::ptr::write_bytes(stage, 0, Mat::size(ty, rows * k)) };
+    unsafe { std::ptr::write_bytes(stage, 0, Mat::size(ty, j.to.mix, rows * k)) };
     for (i, buf) in bufs.iter_mut().enumerate().take(j.parts.len()) {
         // rows of this part, in rising order without gaps
         let mine: Vec<(usize, usize)> = (0..rows).filter_map(|r| source(&j.parts, j.pair, first + r).filter(|x| x.0 == i).map(|x| (r, x.1))).collect();
@@ -118,7 +132,11 @@ fn arrange(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8) -> Result<()
         for (at, &(r, src)) in mine.iter().enumerate() {
             debug_assert_eq!(src, from + at);
             let d = &d[at * row..(at + 1) * row];
-            if ty == Q8_0 {
+            if j.to.mix {
+                let p = mixed::places(ty, rows * k);
+                let to = std::array::from_fn(|i| unsafe { stage.add(p[i]) });
+                for (q, x) in d.chunks_exact(t.bytes_of(256)).enumerate() { unsafe { mixed::store(ty, &mixed::read(ty, x), to, block_at(k / 8, r, q), |c| block_at(k, r, q * 8 + c)) }; }
+            } else if ty == Q8_0 {
                 for (c, x) in d.chunks_exact(34).enumerate() {
                     let b = block_at(k, r, c);
                     unsafe { std::ptr::copy_nonoverlapping(x.as_ptr(), stage.add(rows * k + b * 2), 2); std::ptr::copy_nonoverlapping(x.as_ptr().add(2), stage.add(b * 32), 32); }
@@ -130,7 +148,7 @@ fn arrange(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8) -> Result<()
                 }
             } else {
                 let to = kq::parts(stage, rows * k);
-                for (q, x) in d.chunks_exact(t.bytes_of(256)).enumerate() { unsafe { kq::store(ty, &kq::read(ty, x), to, r * (k / 256) + q, |c| block_at(k, r, q * 8 + c)) }; }
+                for (q, x) in d.chunks_exact(t.bytes_of(256)).enumerate() { unsafe { kq::store(ty, &kq::read(ty, x), to, block_at(k / 8, r, q), |c| block_at(k, r, q * 8 + c)) }; }
             }
         }
     }
@@ -140,7 +158,10 @@ fn run(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8, s: &Stream) -> R
     arrange(g, j, bufs, stage)?;
     let (k, all, first, n) = (j.to.k, j.to.n * j.to.k, j.t0 * 128 * j.to.k, (j.t1 - j.t0) * 128 * j.to.k);
     debug_assert_eq!(k % 256, 0);
-    if j.to.ty == Q8_0 || j.to.ty == Q4_0 {
+    if j.to.mix {
+        let (from, to, per) = (mixed::places(j.to.ty, n), mixed::places(j.to.ty, all), mixed::sizes(j.to.ty));
+        for i in 0..4 { if per[i] > 0 { s.copy_h2d(j.to.w + (to[i] + first / if i < 3 { 32 } else { 256 } * per[i]) as Ptr, unsafe { stage.add(from[i]) }, from[i + 1] - from[i]); } }
+    } else if j.to.ty == Q8_0 || j.to.ty == Q4_0 {
         let per = if j.to.ty == Q8_0 { 1 } else { 2 }; // weights in a byte
         s.copy_h2d(j.to.w + (first / per) as Ptr, stage, n / per);
         s.copy_h2d(j.to.s + (first / 16) as Ptr, unsafe { stage.add(n / per) }, n / 16);
@@ -180,21 +201,34 @@ impl Model {
         let number = |k: &str| match g.meta.get(&format!("muse-glimmer.{k}")) { Some(Value::Float(x)) => *x, _ => 0.0 };
         if number("rope.freq_base") != 500000.0 || number("final_logit_softcapping") != 20.0 { return Err("this model turns its positions or bends its scores in an unknown way".into()); }
         let mut l = Loader::new(g);
+        // the files with kernels of their own; everything else is `mixed`
+        let is = |i: usize, x: &str, kinds: &[u32]| g.tensor(&format!("blk.{i}.{x}.weight")).map(|t| t.ty).is_ok_and(|ty| kinds.contains(&ty));
+        let same = |i: usize| [Q8_0, Q4_K].iter().any(|&ty| ["attn_q", "attn_gate", "attn_k", "attn_v"].iter().all(|x| is(i, x, &[ty]))) && is(i, "attn_output", &[Q8_0, Q4_K]) && is(i, "ffn_gate", &[Q4_K]) && is(i, "ffn_up", &[Q4_K]) && is(i, "ffn_down", &[Q4_K, Q6_K]);
+        let plain = (0..LAYERS).all(same) && matches!(g.tensor("output.weight")?.ty, Q8_0 | Q4_K);
         let mut blocks = vec![];
         for i in 0..LAYERS {
             let n = |x: &str| format!("blk.{i}.{x}.weight");
+            let mats = if plain {
+                Mats::Same {
+                    qkgv: l.mat(&[(n("attn_q"), ATT), (n("attn_gate"), ATT), (n("attn_k"), KEYS), (n("attn_v"), KEYS)], false, H, &[Q8_0, Q4_K])?, out: l.mat(&[(n("attn_output"), H)], false, ATT, &[Q8_0, Q4_K])?,
+                    pair: l.mat(&[(n("ffn_gate"), MIDDLE), (n("ffn_up"), MIDDLE)], true, H, &[Q4_K])?, down: l.mat(&[(n("ffn_down"), H)], false, MIDDLE, &[Q4_K, Q6_K])?,
+                }
+            } else {
+                Mats::Mixed {
+                    qkgv: [l.mix(&[(n("attn_q"), ATT)], H)?, l.mix(&[(n("attn_gate"), ATT)], H)?, l.mix(&[(n("attn_k"), KEYS), (n("attn_v"), KEYS)], H)?], out: l.mix(&[(n("attn_output"), H)], ATT)?,
+                    pair: [l.mix(&[(n("ffn_gate"), MIDDLE)], H)?, l.mix(&[(n("ffn_up"), MIDDLE)], H)?], down: l.mix(&[(n("ffn_down"), H)], MIDDLE)?,
+                }
+            };
             blocks.push(Block {
                 norm: l.floats(&n("attn_norm"), H)?, q_norm: l.floats(&n("attn_q_norm"), HD)?, k_norm: l.floats(&n("attn_k_norm"), HD)?,
-                qkgv: l.mat(&[(n("attn_q"), ATT), (n("attn_gate"), ATT), (n("attn_k"), KEYS), (n("attn_v"), KEYS)], false, H, &[Q8_0, Q4_K])?,
-                out: l.mat(&[(n("attn_output"), H)], false, ATT, &[Q8_0, Q4_K])?, post: l.floats(&n("post_attention_norm"), H)?,
-                ffn_norm: l.floats(&n("ffn_norm"), H)?, pair: l.mat(&[(n("ffn_gate"), MIDDLE), (n("ffn_up"), MIDDLE)], true, H, &[Q4_K])?,
-                down: l.mat(&[(n("ffn_down"), H)], false, MIDDLE, &[Q4_K, Q6_K])?, ffn_post: l.floats(&n("post_ffw_norm"), H)?,
+                post: l.floats(&n("post_attention_norm"), H)?, ffn_norm: l.floats(&n("ffn_norm"), H)?, ffn_post: l.floats(&n("post_ffw_norm"), H)?, mats,
             });
         }
         let norm = l.floats("output_norm.weight", H)?;
-        let head = l.mat(&[("output.weight".into(), VOCAB)], false, H, &[Q8_0, Q4_K])?;
+        let head = [("output.weight".to_string(), VOCAB)];
+        let head = if plain { l.mat(&head, false, H, &[Q8_0, Q4_K])? } else { l.mix(&head, H)? };
         let t = g.tensor("token_embd.weight")?;
-        if !matches!(t.ty, Q8_0 | Q4_K) || t.count() != VOCAB * H { return Err("token_embd.weight: expected Q8_0 or Q4_K".into()); }
+        if !matches!(t.ty, Q8_0 | Q4_K | BF16) || t.count() != VOCAB * H { return Err(format!("token_embd.weight: numbers of type {} are not supported here: Q8_0, Q4_K and BF16 are", t.ty)); }
         let table_bytes = t.bytes_of(VOCAB * H).next_multiple_of(4096);
         let (host, table) = mem::gpu_host(table_bytes)?;
 

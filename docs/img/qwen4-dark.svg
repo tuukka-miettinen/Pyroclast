@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 1308" font-family="'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" role="img" aria-label="Qwen4 35B-A3B, 8-bit, Pyroclast against Avalon: 203.4 tokens per second writing, 1.66 times as fast; reading 1.05x to 4.96x as fast. All numbers are in the tables of docs/benchmarks.">
 <rect width="880" height="1308" rx="14" fill="#0a0a0a"/>
+<defs><linearGradient id="fire"><stop offset="0" stop-color="#d8420f"/><stop offset="1" stop-color="#f99a3a"/></linearGradient></defs>
 <text x="24.0" y="52.0" font-size="30" font-weight="600" fill="#f2f2f2">Qwen4 35B-A3B, 8-bit: Pyroclast vs Avalon</text>
 <text x="24.0" y="78.0" font-size="14" font-weight="400" fill="#9c9c9c">UD-Q8_K_XL · one RX 7900 XTX · results from BetterBench</text>
 <rect x="20.5" y="100.5" width="269.6666666666667" height="101" rx="12" fill="#191919" stroke="#2e2e2e"/>
@@ -17,9 +18,9 @@
 <rect x="20.5" y="218.5" width="839" height="643" rx="12" fill="#191919" stroke="#2e2e2e"/>
 <text x="44.0" y="258.0" font-size="21" font-weight="600" fill="#f2f2f2">Writing</text>
 <text x="44.0" y="282.0" font-size="13" font-weight="400" fill="#9c9c9c">Tokens per second · median of 5 passes · temperature 0.7 · higher is better</text>
-<rect x="44" y="306" width="12" height="12" rx="3" fill="#338ced"/>
+<rect x="44" y="306" width="12" height="12" rx="3" fill="url(#fire)"/>
 <text x="62.0" y="316.5" font-size="13" font-weight="400" fill="#9c9c9c">Pyroclast</text>
-<rect x="143.6" y="306" width="12" height="12" rx="3" fill="#e76624"/>
+<rect x="143.6" y="306" width="12" height="12" rx="3" fill="#338ced"/>
 <text x="161.6" y="316.5" font-size="13" font-weight="400" fill="#9c9c9c">Avalon</text>
 <text x="836.0" y="316.5" font-size="12.5" font-weight="500" fill="#9c9c9c" text-anchor="end">Speedup</text>
 <path d="M178.0 338V824" stroke="#2e2e2e"/>
@@ -36,67 +37,67 @@
 <text x="694.0" y="843" font-size="12" fill="#9c9c9c" text-anchor="middle">250</text>
 <text x="44.0" y="365.5" font-size="14" font-weight="400" fill="#f2f2f2">Summary</text>
 <text x="836.0" y="366.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.90x</text>
-<path d="M178.0 346h465.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-465.5z" fill="#338ced"/>
+<path d="M178.0 346h465.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-465.5z" fill="url(#fire)"/>
 <text x="655.5" y="357.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">227.5</text>
 <text x="699.5" y="357.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Pyroclast</text>
-<path d="M178.0 362h243.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-243.5z" fill="#e76624"/>
+<path d="M178.0 362h243.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-243.5z" fill="#338ced"/>
 <text x="433.5" y="373.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">119.9</text>
 <text x="477.5" y="373.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Avalon</text>
 <text x="44.0" y="417.5" font-size="14" font-weight="400" fill="#f2f2f2">Math</text>
 <text x="836.0" y="418.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.59x</text>
-<path d="M178.0 398h445.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-445.4z" fill="#338ced"/>
+<path d="M178.0 398h445.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-445.4z" fill="url(#fire)"/>
 <text x="635.4" y="409.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">217.7</text>
-<path d="M178.0 414h277.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-277.9z" fill="#e76624"/>
+<path d="M178.0 414h277.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-277.9z" fill="#338ced"/>
 <text x="467.9" y="425.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">136.6</text>
 <text x="44.0" y="469.5" font-size="14" font-weight="400" fill="#f2f2f2">Code</text>
 <text x="836.0" y="470.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.69x</text>
-<path d="M178.0 450h435.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-435.8z" fill="#338ced"/>
+<path d="M178.0 450h435.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-435.8z" fill="url(#fire)"/>
 <text x="625.8" y="461.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">213.1</text>
-<path d="M178.0 466h256.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-256.7z" fill="#e76624"/>
+<path d="M178.0 466h256.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-256.7z" fill="#338ced"/>
 <text x="446.7" y="477.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">126.3</text>
 <text x="44.0" y="521.5" font-size="14" font-weight="400" fill="#f2f2f2">File edit</text>
 <text x="836.0" y="522.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.67x</text>
-<path d="M178.0 502h432.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-432.5z" fill="#338ced"/>
+<path d="M178.0 502h432.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-432.5z" fill="url(#fire)"/>
 <text x="622.5" y="513.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">211.5</text>
-<path d="M178.0 518h257.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-257.3z" fill="#e76624"/>
+<path d="M178.0 518h257.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-257.3z" fill="#338ced"/>
 <text x="447.3" y="529.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">126.6</text>
 <text x="44.0" y="573.5" font-size="14" font-weight="400" fill="#f2f2f2">Reasoning</text>
 <text x="836.0" y="574.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.62x</text>
-<path d="M178.0 554h406.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-406.7z" fill="#338ced"/>
+<path d="M178.0 554h406.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-406.7z" fill="url(#fire)"/>
 <text x="596.7" y="565.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">199.0</text>
-<path d="M178.0 570h249.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-249.5z" fill="#e76624"/>
+<path d="M178.0 570h249.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-249.5z" fill="#338ced"/>
 <text x="439.5" y="581.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">122.8</text>
 <text x="44.0" y="625.5" font-size="14" font-weight="400" fill="#f2f2f2">JSON</text>
 <text x="836.0" y="626.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.54x</text>
-<path d="M178.0 606h406.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-406.5z" fill="#338ced"/>
+<path d="M178.0 606h406.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-406.5z" fill="url(#fire)"/>
 <text x="596.5" y="617.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">198.9</text>
-<path d="M178.0 622h262.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-262.7z" fill="#e76624"/>
+<path d="M178.0 622h262.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-262.7z" fill="#338ced"/>
 <text x="452.7" y="633.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">129.2</text>
 <text x="44.0" y="677.5" font-size="14" font-weight="400" fill="#f2f2f2">Chat</text>
 <text x="836.0" y="678.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.70x</text>
-<path d="M178.0 658h369.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-369.3z" fill="#338ced"/>
+<path d="M178.0 658h369.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-369.3z" fill="url(#fire)"/>
 <text x="559.3" y="669.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">180.9</text>
-<path d="M178.0 674h215.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.2z" fill="#e76624"/>
+<path d="M178.0 674h215.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.2z" fill="#338ced"/>
 <text x="405.2" y="685.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">106.2</text>
 <text x="44.0" y="729.5" font-size="14" font-weight="400" fill="#f2f2f2">Prose</text>
 <text x="836.0" y="730.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.62x</text>
-<path d="M178.0 710h352.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-352.5z" fill="#338ced"/>
+<path d="M178.0 710h352.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-352.5z" fill="url(#fire)"/>
 <text x="542.5" y="721.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">172.7</text>
-<path d="M178.0 726h215.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.9z" fill="#e76624"/>
+<path d="M178.0 726h215.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-215.9z" fill="#338ced"/>
 <text x="405.9" y="737.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">106.6</text>
 <path d="M44 762.5H836" stroke="#9c9c9c" stroke-opacity=".5"/>
 <text x="44.0" y="797.5" font-size="14" font-weight="600" fill="#f2f2f2">Weighted average</text>
 <text x="836.0" y="798.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.66x</text>
-<path d="M178.0 778h415.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-415.7z" fill="#338ced"/>
+<path d="M178.0 778h415.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-415.7z" fill="url(#fire)"/>
 <text x="605.7" y="789.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">203.4</text>
-<path d="M178.0 794h248.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-248.8z" fill="#e76624"/>
+<path d="M178.0 794h248.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-248.8z" fill="#338ced"/>
 <text x="438.8" y="805.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">122.5</text>
 <rect x="20.5" y="878.5" width="839" height="367" rx="12" fill="#191919" stroke="#2e2e2e"/>
 <text x="44.0" y="918.0" font-size="21" font-weight="600" fill="#f2f2f2">Reading</text>
 <text x="44.0" y="942.0" font-size="13" font-weight="400" fill="#9c9c9c">Prompt tokens per second · median of 8 prompts · nothing reused · higher is better</text>
-<rect x="44" y="966" width="12" height="12" rx="3" fill="#338ced"/>
+<rect x="44" y="966" width="12" height="12" rx="3" fill="url(#fire)"/>
 <text x="62.0" y="976.5" font-size="13" font-weight="400" fill="#9c9c9c">Pyroclast</text>
-<rect x="143.6" y="966" width="12" height="12" rx="3" fill="#e76624"/>
+<rect x="143.6" y="966" width="12" height="12" rx="3" fill="#338ced"/>
 <text x="161.6" y="976.5" font-size="13" font-weight="400" fill="#9c9c9c">Avalon</text>
 <text x="836.0" y="976.5" font-size="12.5" font-weight="500" fill="#9c9c9c" text-anchor="end">Speedup</text>
 <path d="M178.0 998V1208" stroke="#2e2e2e"/>
@@ -117,29 +118,29 @@
 <text x="694.0" y="1227" font-size="12" fill="#9c9c9c" text-anchor="middle">7,000</text>
 <text x="44.0" y="1025.5" font-size="14" font-weight="400" fill="#f2f2f2">2K tokens</text>
 <text x="836.0" y="1026.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">4.96x</text>
-<path d="M178.0 1006h345.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-345.7z" fill="#338ced"/>
+<path d="M178.0 1006h345.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-345.7z" fill="url(#fire)"/>
 <text x="535.7" y="1017.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">4,744</text>
 <text x="579.7" y="1017.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Pyroclast</text>
-<path d="M178.0 1022h66.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-66.5z" fill="#e76624"/>
+<path d="M178.0 1022h66.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-66.5z" fill="#338ced"/>
 <text x="256.5" y="1033.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">956</text>
 <text x="286.1" y="1033.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Avalon</text>
 <text x="44.0" y="1077.5" font-size="14" font-weight="400" fill="#f2f2f2">8K tokens</text>
 <text x="836.0" y="1078.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.94x</text>
-<path d="M178.0 1058h451.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-451.0z" fill="#338ced"/>
+<path d="M178.0 1058h451.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-451.0z" fill="url(#fire)"/>
 <text x="641.0" y="1069.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6,173</text>
-<path d="M178.0 1074h230.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-230.0z" fill="#e76624"/>
+<path d="M178.0 1074h230.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-230.0z" fill="#338ced"/>
 <text x="420.0" y="1085.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">3,174</text>
 <text x="44.0" y="1129.5" font-size="14" font-weight="400" fill="#f2f2f2">16K tokens</text>
 <text x="836.0" y="1130.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.17x</text>
-<path d="M178.0 1110h496.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.2z" fill="#338ced"/>
+<path d="M178.0 1110h496.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.2z" fill="url(#fire)"/>
 <text x="686.2" y="1121.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6,786</text>
-<path d="M178.0 1126h422.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-422.6z" fill="#e76624"/>
+<path d="M178.0 1126h422.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-422.6z" fill="#338ced"/>
 <text x="612.6" y="1137.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">5,787</text>
 <text x="44.0" y="1181.5" font-size="14" font-weight="400" fill="#f2f2f2">32K tokens</text>
 <text x="836.0" y="1182.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.05x</text>
-<path d="M178.0 1162h488.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-488.2z" fill="#338ced"/>
+<path d="M178.0 1162h488.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-488.2z" fill="url(#fire)"/>
 <text x="678.2" y="1173.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6,677</text>
-<path d="M178.0 1178h464.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-464.4z" fill="#e76624"/>
+<path d="M178.0 1178h464.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-464.4z" fill="#338ced"/>
 <text x="654.4" y="1189.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">6,354</text>
 <text x="24.0" y="1272.0" font-size="12.5" font-weight="400" fill="#9c9c9c">Speedup = Pyroclast divided by Avalon.</text>
 <text x="24.0" y="1291.0" font-size="12.5" font-weight="400" fill="#9c9c9c">github.com/AlienTekOrigin/Pyroclast</text>
