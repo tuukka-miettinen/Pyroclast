@@ -172,6 +172,14 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     let mut start = Start::Text;
     let mut begun = vec![];
     if !open {
+        // A prior invocation is an example of DSML even after removing
+        // tool schemas. Explain this turn's restriction as well as masking
+        // the control token, or the model may imitate a call in plain text.
+        if no_tools && form.is_none() && msgs.iter().any(|m| role(m) == "tool"
+            || m.get("tool_calls").is_some_and(|v| !v.arr().is_empty())) {
+            o.special(SYSTEM);
+            o.text("Tools are disabled for this response. Answer the user directly without calling tools or writing tool-call markup.");
+        }
         o.special(ASSISTANT);
         let named = choice.and_then(|c| c.get("function").unwrap_or(c).get("name")).and_then(|n| n.str());
         if let Some(n) = named {

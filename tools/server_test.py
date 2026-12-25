@@ -90,7 +90,7 @@ c, r = post({"messages": [u("Hello there! I fly to Paris tomorrow.")], "tools": 
 check("forced tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather" and r["choices"][0]["finish_reason"] == "tool_calls")
 c, r = post({"messages": [u("Weather in Rome?")], "tools": T, "tool_choice": "required", "temperature": 0})
 check("required tool", c == 200 and r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "get_weather")
-if arch in ("nemochonk", "qwen4"):
+if arch in ("nemochonk", "qwen4", "deepseek"):
     # Even without tool schemas NemoChonk sometimes emits a tool call on this request.
     system = ("[DELTA-1-3-0] You are a coding agent working in an existing Python and Rust project. "
               "Preserve unrelated code, indentation and blank lines. In tool results, strip the line "

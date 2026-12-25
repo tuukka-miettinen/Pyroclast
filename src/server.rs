@@ -787,10 +787,15 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
             let over = p.begun.contains(&tk.c.think_end);
             Some(Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?)
         }
-        // Hiding the schemas alone still lets the model invent a call.
-        // NemoChonk and Qwen4 start every tool call with a dedicated token.
-        None if matches!(tk.family, Family::Tekken | Family::Qwen)
-            && b.get("tool_choice").and_then(J::str) == Some("none") => Some(Rules::no_calls(tk.c.calls)),
+        // Prior tool results can elicit another call even with the schemas
+        // hidden. DeepSeek spells the opening tag with '<' and DSML, so
+        // forbid its control token, leaving ordinary '<' available for code.
+        // DeepSeek has no single call opener and sets c.calls to PAD.
+        None if b.get("tool_choice").and_then(J::str) == Some("none") => match tk.family {
+            Family::DeepSeek => Some(Rules::no_calls(crate::tok::deepseek::DSML)),
+            Family::Tekken | Family::Qwen => Some(Rules::no_calls(tk.c.calls)),
+            Family::Muse => None,
+        },
         _ => None,
     };
     // llama.cpp's names and meaning: 0 = no thoughts, -1 = no limit

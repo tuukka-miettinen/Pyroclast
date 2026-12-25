@@ -1,4 +1,4 @@
-"""Check per-request output rules on an idle, eight-slot NemoChonk server.
+"""Check per-request output rules on an idle, eight-slot NemoChonk or DeepSeek server.
 
 Optionally pass two ports of the same process. No proposed tool call is run.
 """
@@ -30,7 +30,10 @@ def request(marker, agent, mode, path, priority):
                 return False
             if mode == "schema":
                 return json.loads(answer["text"]) == {"path": path}
-            return path in answer["text"]
+            # A malformed text rendering of the old call may still
+            # contain the right path. This mode asks for a direct answer.
+            return path in answer["text"] and not any(tag in answer["text"] for tag in
+                ("DSML", "< calls>", "< invoke ", "<tool_call", "<function="))
     if mode == "schema":
         schema = {"type": "object", "properties": {"path": {"const": path}},
                   "required": ["path"], "additionalProperties": False}
@@ -42,7 +45,7 @@ def request(marker, agent, mode, path, priority):
 def verify(ports):
     clients = [Client(f"http://127.0.0.1:{port}") for port in ports]
     for client in clients:
-        assert client.get("/health")["arch"] == "nemochonk"
+        assert client.get("/health")["arch"] in ("nemochonk", "deepseek")
         assert client.get("/props")["total_slots"] == 8
         assert not client.get("/stats")["active"]
     marker = str(time.monotonic_ns())
