@@ -89,6 +89,8 @@ struct Parked { tokens: Vec<u32>, kv: *mut u8, size: usize, marks: Vec<Checkpoin
 struct Flash { d: Draft, kv: Vec<(Ptr, Ptr)>, taps: Ptr, pad: Ptr, seen: (usize, usize), top: usize, ids: *mut u32, best: *mut u32, scores: *mut f32, flag: *mut u32, seq: u32 }
 
 pub struct Engine {
+    #[cfg(target_os = "linux")]
+    hotspot: Option<crate::thermal::Pacer>,
     flash: Option<Flash>,
     m: Model,
     k: Kernels,
@@ -138,6 +140,8 @@ impl Engine {
         if opt.kv != crate::run::Kv::F16 { return Err(format!("--kv {}: Muse keeps its keys and values as f16 only", opt.kv.name())); }
         if opt.kv_spill != 0 || opt.kv_window != 0 { return Err("--kv-spill and --kv-window: Muse keeps its whole context in VRAM and has no host spill".into()); }
         hip::bind_thread();
+        #[cfg(target_os = "linux")]
+        let hotspot = crate::thermal::Pacer::from_env(&hip::gpu().pci)?;
         if crate::hip::gpu().rdna4() || crate::hip::gpu().rdna2() { crate::probe::matrix_units()?; } // rather no answer than a wrong one
         let module = Module::load(hip::gpu().muse())?;
         let k = Kernels::new(&module);
@@ -188,6 +192,8 @@ impl Engine {
         main.sync();
         let spare = (0..opt.checkpoints.clamp(2, 8)).map(|_| hip::try_host_alloc(HELD + if flash.is_some() { DHELD } else { 0 }, false)).collect::<Result<_, _>>()?;
         Ok(Engine {
+            #[cfg(target_os = "linux")]
+            hotspot,
             flash,
             k, _module: module, main, sc, kv, ctx, ring, tree: LINE, kept: (kept_at, kept.len() as u32), held: (0, 0), tokens: vec![], marks: vec![], spare, parked: vec![], clock: 0, pictures: vec![], eyes: None, spared, desk, splits: vec![],
             h_ids: hip::try_host_alloc((ctx + WIDEST) * 4, true)? as _, outs: hip::try_host_alloc(WIDEST * 64, true)? as _, h_adjust: std::ptr::null_mut(),
@@ -224,7 +230,7 @@ impl Engine {
     }
     /// One pass over the `n` tokens whose ids are at `ids`, from position `pos` on. Afterwards sc.x has the input of the output
     /// head, unless `blind`: then only the caches are of interest.
-    fn graph(&self, ids: Ptr, pos: usize, n: usize, prompt: bool, blind: bool) {
+    fn graph(&mut self, ids: Ptr, pos: usize, n: usize, prompt: bool, blind: bool) {
         use crate::gguf::Q4_K;
         let (m, s, k, sc) = (&self.m, &self.main, &self.k, &self.sc);
         let t = n as u32;
@@ -233,6 +239,14 @@ impl Engine {
         self.place_pictures(pos, n);
         turn(0, 0, m.blocks[0].norm, !prompt && m.blocks[0].qkgv.ty == Q4_K, 1, 0);
         for (i, b) in m.blocks.iter().enumerate() {
+            // A whole prompt chunk can keep the card busy for hundreds of
+            // milliseconds after the CPU finishes queueing it. Only with
+            // pacing enabled, bound the backlog before checking the sensor.
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot {
+                if prompt && i % 2 == 0 { s.sync(); }
+                if prompt || i == 0 { pacer.tick(*s); }
+            }
             // Queued work reaches the GPU only when it is handed over: the first blocks go at once.
             if !prompt && matches!(i, 1 | 6 | 20) { s.hand_over(self.ev[3]); }
             // a_sum and m_turn already leave the block sums of sc.att and sc.x, so Q4_K matmuls take them from there

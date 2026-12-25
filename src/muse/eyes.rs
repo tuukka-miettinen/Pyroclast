@@ -71,12 +71,28 @@ fn learned(table: &[f32], gw: usize, gh: usize, x: usize, y: usize, out: &mut [f
     } }
 }
 
-pub struct Eyes { w: *mut u8, locked: bool, first: Vec<f32>, places: Vec<f32>, start: Vec<f32>, eps: f32, k: Kernels, quant: Option<Quant>, layer_stride: usize, tail_off: usize }
+pub struct Eyes {
+    #[cfg(target_os = "linux")]
+    hotspot: Option<std::cell::RefCell<crate::thermal::Pacer>>,
+    w: *mut u8, locked: bool, first: Vec<f32>, places: Vec<f32>, start: Vec<f32>,
+    eps: f32, k: Kernels, quant: Option<Quant>, layer_stride: usize, tail_off: usize,
+}
 unsafe impl Send for Eyes {}
 #[derive(Clone, Copy)]
 struct Kernels { norm: Kernel, gemm: Kernel, gemm_q: Kernel, split: Kernel, dot: Kernel, soft: Kernel, val: Kernel, sum: Kernel, fold: Kernel, act: Kernel }
 
 impl Eyes {
+    // The picture reader also runs on its own in `see`. Weight staging
+    // already limits the queue to two layers. For large pictures even
+    // one attention layer can span several sensor intervals.
+    #[cfg(target_os = "linux")]
+    fn pace(&self, main: Stream, large: bool) {
+        if let Some(pacer) = &self.hotspot {
+            if large { main.sync(); }
+            pacer.borrow_mut().tick(main);
+        }
+    }
+
     /// Hands out the working memory for `gw` x `gh` patches from `at` on; returns it and where it ends.
     fn lay(at: Ptr, gw: usize, gh: usize) -> ([Ptr; 16], Ptr) {
         let n = gw * gh;
@@ -93,6 +109,8 @@ impl Eyes {
 
 impl Reader for Eyes {
     fn load(file: &Path) -> Result<Eyes, String> {
+        #[cfg(target_os = "linux")]
+        let hotspot = crate::thermal::Pacer::from_env(&hip::gpu().pci)?.map(std::cell::RefCell::new);
         let g = Gguf::open(file)?;
         let int = |k: &str| g.int(&format!("clip.vision.{k}")).unwrap_or(-1) as usize;
         if (int("block_count"), int("embedding_length"), int("feed_forward_length"), int("attention.head_count"), int("patch_size"), int("spatial_merge_size"), int("projection_dim")) != (LAYERS, D, F, HEADS, PATCH, 2, H) || Kind::of(&g) != Some(Kind::Muse) {
@@ -181,7 +199,11 @@ impl Reader for Eyes {
         let k = Kernels { norm: k("v_norm"), gemm: k("v_mul"), gemm_q: k("v_mul_q"), split: k("v_split"), dot: k("v_dot"), soft: k("v_soft"), val: k("v_val"), sum: k("v_sum"), fold: k("v_fold"), act: k("v_act") };
         std::mem::forget(module);
         let eps = match g.meta.get("clip.vision.attention.layer_norm_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
-        Ok(Eyes { w, locked, first, places: floats("v.position_embd.weight", SIDE * SIDE * D)?, start: [floats("v.pre_ln.weight", D)?, floats("v.pre_ln.bias", D)?].concat(), eps, k, quant, layer_stride, tail_off })
+        Ok(Eyes {
+            #[cfg(target_os = "linux")]
+            hotspot,
+            w, locked, first, places: floats("v.position_embd.weight", SIDE * SIDE * D)?, start: [floats("v.pre_ln.weight", D)?, floats("v.pre_ln.bias", D)?].concat(), eps, k, quant, layer_stride, tail_off,
+        })
     }
 
     fn room(p: &Picture) -> usize { Self::lay(0, p.gw * 2, p.gh * 2).1 as usize }
@@ -265,6 +287,8 @@ impl Reader for Eyes {
                 let (cnt_all, np, off) = (s0.n as usize, s0.np as usize, (s0.at as usize * 2 * HEADS * HD * 2) as Ptr);
                 let most = if np <= SQUARE { SQUARE } else { QUERIES };
                 for q0 in (0..cnt_all).step_by(most) {
+                    #[cfg(target_os = "linux")]
+                    if cnt_all > 4096 && q0 % 2048 == 0 { self.pace(main, true); }
                     let cnt = most.min(cnt_all - q0);
                     let a = Look { q: q + off, k: kk + off, v: v + off, s, p, z, part, o: 0, n: s0.n, np: s0.np, q0: q0 as i32, cnt: cnt as i32, parts: np.div_ceil(PART) as i32, most: most as i32 };
                     main.launch(k.dot, ((HEADS * most / 128) as u32, g(cnt_all, 128)), 256, &a);
@@ -281,6 +305,8 @@ impl Reader for Eyes {
             norm(norms_at + (2 * D * 4) as Ptr, h);
             for o in (0..n).step_by(WIDE) {
                 let (c, off) = (WIDE.min(n - o), (o * D * 4) as Ptr);
+                #[cfg(target_os = "linux")]
+                if n > 4096 && o % 4096 == 0 { self.pace(main, true); }
                 if let Some((parts, _)) = &qp {
                     qmul(parts[4], w, c, h + off, ta, 0, F);
                     act(ta, c * F);
@@ -292,6 +318,8 @@ impl Reader for Eyes {
                 }
             }
             main.record(done[i]);
+            #[cfg(target_os = "linux")]
+            self.pace(main, n > 4096);
         }
         // four patches become one, then the model's own width
         main.sync();

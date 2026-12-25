@@ -1,4 +1,4 @@
-"""Test the configured NemoChonk context limit on an idle HTTP server.
+"""Test the configured NemoChonk or Muse context limit on an idle HTTP server.
 
 One long synthetic request reads three records at 1%, 50% and 99%.
 This can occupy the engine for several minutes. Only measurements are
@@ -83,14 +83,16 @@ def idle(client):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8083")
+    parser.add_argument("--arch", choices=("nemochonk", "muse"), default="nemochonk",
+                        help="Require a matching model before sending a long request")
     parser.add_argument("--seed", type=int, default=1427)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--settings", required=True, help="Record hardware, build and server flags")
     args = parser.parse_args()
     client = Client(args.base)
     health = client.get("/health")
-    if health["status"] != "ok" or health["arch"] != "nemochonk" or health["max_ctx"] < 65536:
-        parser.error("Use a ready NemoChonk server with a context of at least 65536")
+    if health["status"] != "ok" or health["arch"] != args.arch or health["max_ctx"] < 65536:
+        parser.error(f"Use a ready {args.arch} server with a context of at least 65536")
     if args.out.exists():
         parser.error("Choose a new output file")
     args.out.parent.mkdir(parents=True, exist_ok=True)
