@@ -56,6 +56,7 @@ Glimmer can reuse more work during long chats and choose between short
 and wide draft passes. The [3-bit model](docs/MODELS.md#the-3-bit-file)
 has a separate `--model muse-3bit` option. The Mainframe launcher keeps
 the Unbound Q4_K_M model, its DFlash draft and its temperature settings.
+The [Mainframe checks and timings](docs/bench-results/mainframe-upstream-0511-20261225/README.md) cover all three models on the 7900 XTX and Ryzen 7 5700X.
 The [upstream benchmarks](docs/bench-results/v0.5.11/README.md) use a different CPU and runtime setup.
 
 ### Previous merge at 0.5.10

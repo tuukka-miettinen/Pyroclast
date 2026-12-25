@@ -1,0 +1,154 @@
+{
+  "commit": "4c7a5e0a5228e8c42449a0212b27b3896cc30255",
+  "tree": "1bd921d06b4fe5857e0df2304eeb2b0cb84a0f03",
+  "upstream": "a9607a6c94527686706f4326c934672d8da57633",
+  "release_sha256": "61cd437a4f950ad78b9c38e7b7a168fdb0d17cb70c40ca75e7c9ecf83170cd60",
+  "system": "Linux gfx1100, RX 7900 XTX 24 GiB, Ryzen 7 5700X AVX2, 96 GB DDR4-2133",
+  "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "tests": {
+    "rust": 257,
+    "rust_ignored": 10,
+    "rust_extra_with_model_files": 10,
+    "python": 49
+  },
+  "gpu": {
+    "kernels": 2432,
+    "objects": 11,
+    "vgpr_spills": {
+      "muse": 0,
+      "deepseek": 0
+    },
+    "gfx": "gfx1100",
+    "vgpr_spills_note": "Only Muse and DeepSeek reported here. Other GPU modules matched the previous release."
+  },
+  "models": {
+    "nemochonk": {
+      "model": "NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE",
+      "context": 524288,
+      "slots": 8,
+      "api": 50,
+      "top_token_matches": 24,
+      "draft_token_matches": 600,
+      "peak_c": {
+        "edge": 61.0,
+        "junction": 87.0,
+        "mem": 80.0
+      },
+      "cli_peak_c": {
+        "edge": 60.0,
+        "junction": 80.0,
+        "mem": 78.0
+      },
+      "concurrency": 9,
+      "responses": 2,
+      "tools": 1,
+      "hermes": 1
+    },
+    "muse": {
+      "model": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+      "context": 131072,
+      "slots": 1,
+      "api": 47,
+      "peak_c": {
+        "edge": 62.0,
+        "junction": 85.0,
+        "mem": 84.0
+      },
+      "reserved_gpu": true,
+      "restored_nemochonk": true,
+      "workflow_requests": 9,
+      "explicit_final_replies": 6,
+      "cli_peak_c": {
+        "edge": 60.0,
+        "junction": 84.0,
+        "mem": 84.0
+      },
+      "top_token_matches": 312,
+      "positions": [
+        1,
+        60,
+        120,
+        248,
+        1500,
+        2040,
+        2200,
+        3000,
+        4088,
+        5000,
+        8184,
+        8440,
+        16888
+      ],
+      "decode_widths": [
+        2,
+        16
+      ],
+      "draft_token_matches": 1488
+    },
+    "deepseek": {
+      "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+      "context": 131072,
+      "slots": 8,
+      "api": 50,
+      "peak_c": {
+        "edge": 64.0,
+        "junction": 86.0,
+        "mem": 82.0
+      },
+      "reserved_gpu": true,
+      "restored_nemochonk": true,
+      "agent_requests": 32,
+      "responses": 2,
+      "cli_peak_c": {
+        "edge": 60.0,
+        "junction": 80.0,
+        "mem": 74.0
+      },
+      "top_token_matches": 24,
+      "draft_token_matches": 600,
+      "packed_token_matches": 590,
+      "paged_matrix_checks": 6,
+      "dspark_cli_commit": "0afffd6bb3b6e26dc6cea597601518a80916a39a",
+      "dspark_cli_binary_sha256": "fa41d08a02ce0ed206751a1494f80ae128fbc1ddf246183ba8ed7ff32eb3910f"
+    }
+  },
+  "tested_at": "2026-12-25",
+  "version": "0.5.11",
+  "thermal": {
+    "server_target_c": 77,
+    "deepseek_cli_target_c": 74,
+    "cutoff_c": 90,
+    "sensors": [
+      "edge",
+      "junction",
+      "mem"
+    ]
+  },
+  "total_api_checks": 147,
+  "peak_server_c": 87.0,
+  "peak_c": 87.0,
+  "clang": "21.1.8",
+  "later_upstream_merge": {
+    "commit": "3a63d4ad74667aedd7a12f97f25018ed9dd4ec94",
+    "upstream": "19f313592450b6d4a5fc703ce1decfa5a996d892",
+    "native_sha256": "a931e1343a8ab53ebb92ca394d30c834f403842c717b658e337235d3151825dd",
+    "as_rdna4_sha256": "c5427a6fd3e18f86f64c646d6e05ca68cd6fae0dc673fdb5d3454b81e31fc6a1",
+    "matching_native_gpu_functions": 2432,
+    "rust_native": 257,
+    "rust_as_rdna4": 257,
+    "rdna4_emulated_on_gfx1100": true,
+    "rdna4_physical_device": false,
+    "rdna4_compile_only": [
+      "gfx1200",
+      "gfx1201"
+    ],
+    "deepseek_paged_matrix_native": 6,
+    "deepseek_paged_matrix_as_rdna4": 6,
+    "top_token_matches_native": 24,
+    "peak_c": {
+      "edge": 57.0,
+      "junction": 75.0,
+      "mem": 70.0
+    }
+  }
+}
