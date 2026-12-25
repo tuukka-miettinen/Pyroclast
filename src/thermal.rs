@@ -50,6 +50,12 @@ impl Pacer {
     /// Check only at layer or pass boundaries. Synchronize before sleeping so the
     /// queue cannot hide the pause. Never charge idle time to the next request.
     pub fn tick(&mut self, stream: crate::hip::Stream) {
+        self.tick_at_most(stream, self.target);
+    }
+
+    /// Allow a graph to request a cooler interval without raising the
+    /// configured target or carrying a new setting into the next request.
+    pub fn tick_at_most(&mut self, stream: crate::hip::Stream, ceiling: f64) {
         let elapsed = self.last.elapsed().as_secs_f64();
         if elapsed < 0.020 { return; }
         let t = read(&self.sensor);
@@ -61,7 +67,7 @@ impl Pacer {
         let fraction = match t {
             None => 0.35,
             Some(c) if c >= 92.0 => 0.60,
-            Some(c) => control(&mut self.bias, c - self.target, elapsed),
+            Some(c) => control(&mut self.bias, c - self.target.min(ceiling), elapsed),
         };
         if fraction > 0.0 && elapsed < 0.5 {
             stream.sync();

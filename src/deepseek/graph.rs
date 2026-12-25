@@ -548,6 +548,9 @@ impl Engine {
         let text = self.place_pictures(ids, pos);
         debug_assert!(self.packed.is_empty() || more.is_none() && text == 0);
         self.flush();
+        let spans: Vec<_> = self.spans(pos, t).collect();
+        #[cfg(target_os = "linux")]
+        let sustained = t >= PSUB && spans.iter().any(|r| r.pos + r.len > 65536);
         let mut how = 1;
         for (b, blk) in m.blocks.iter().enumerate() {
             let (from, full) = (if b == 0 { 0 } else { whole(b - 1) }, whole(b));
@@ -555,7 +558,7 @@ impl Engine {
             let near = blk.table.map(|x| { let (at, f) = &rows[TABLES.iter().position(|&l| l == b).unwrap()]; f.wait(); (x, *at) });
             // Only the temporary ring is shared. Restore and write back the
             // correct lane around its attention, then route all rows together.
-            for r in self.spans(pos, t) {
+            for &r in &spans {
                 if r.pos + from < WINDOW_KEYS {
                     s.zero(self.sc.win + ((PWIN - WINDOW_KEYS) * HD * 2) as Ptr, WINDOW_KEYS * HD * 2);
                 }
@@ -573,6 +576,16 @@ impl Engine {
                     self.half_many(how, o, n, &blk.attn, k.p_fin, sc.xs);
                     self.stamp("streams");
                     self.look(blk, b, r, o, n, full.saturating_sub(start).min(n));
+                    // Long contexts scan many more keys. A full layer can
+                    // now outlast the controller's sampling interval. Bound
+                    // queued attention work and measure after it runs.
+                    #[cfg(target_os = "linux")]
+                    if sustained && (start + n == r.len || (start + n - from) % (2 * PSUB) == 0) {
+                        if let Some(pacer) = &mut self.hotspot {
+                            s.sync();
+                            pacer.tick_at_most(s, 70.0);
+                        }
+                    }
                 }
                 self.rings(b, blk, r.state, r.pos + r.len, false);
                 if let (Some(d), Some(i)) = (&m.draft, (b + GUESS_LAYERS).checked_sub(BLOCKS)) {
@@ -615,7 +628,9 @@ impl Engine {
             s.launch(k.p_merge, (n as u32, 1), 256, &PMergeArgs { wts: p(self.h_wts), on: p(self.h_on), part: self.sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, u });
             self.stamp("sum of the experts");
             #[cfg(target_os = "linux")]
-            if let Some(pacer) = &mut self.hotspot { pacer.tick(s); }
+            if let Some(pacer) = &mut self.hotspot {
+                if sustained { pacer.tick_at_most(s, 70.0); } else { pacer.tick(s); }
+            }
         }
         s.sync();
         if stamps().is_some() { println!("{} experts from the SSD", self.svc.fetch.count.load(Relaxed) - read0); }

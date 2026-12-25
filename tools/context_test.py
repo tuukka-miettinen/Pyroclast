@@ -1,7 +1,7 @@
 """Test the configured NemoChonk or DeepSeek context limit on an idle HTTP server.
 
 One long synthetic request reads three records at 1%, 50% and 99%.
-This can occupy the engine for several minutes. Only measurements are
+This can occupy the engine for over an hour. Only measurements are
 saved. The test does not change settings or start another model.
 """
 import argparse
@@ -32,14 +32,13 @@ def archive(count, codes, seed):
             "the question below.\n\n" + "".join(lines) + "\nEnd of records. Padding:")
 
 
-def post(client, prefix, padding, limit):
+def post(client, prefix, padding, limit, timeout=2400):
     body = dict(messages=[dict(role="user", content=prefix + " z" * padding + QUESTION)],
                 priority=-100, max_tokens=limit, temperature=0, seed=1, reasoning_effort="none", stream=False)
     request = urllib.request.Request(client.base + "/v1/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
     try:
-        # A million-token prompt with experts on NVMe can take over 40 minutes.
-        with urllib.request.urlopen(request, timeout=4800) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)
@@ -85,6 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8083")
     parser.add_argument("--seed", type=int, default=1427)
+    parser.add_argument("--timeout", type=int, help="Seconds to wait for the full input (DeepSeek 14400, NemoChonk 2400)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--settings", required=True, help="Record hardware, build and server flags")
     args = parser.parse_args()
@@ -92,6 +92,9 @@ def main():
     health = client.get("/health")
     if health["status"] != "ok" or health["arch"] not in ("nemochonk", "deepseek") or health["max_ctx"] < 65536:
         parser.error("Use a ready NemoChonk or DeepSeek server with a context of at least 65536")
+    if args.timeout is not None and args.timeout < 1:
+        parser.error("--timeout must be positive")
+    timeout = args.timeout or (14400 if health["arch"] == "deepseek" else 2400)
     if args.out.exists():
         parser.error("Choose a new output file")
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -102,7 +105,7 @@ def main():
     before = idle(client)
     print("Rejected", context - 63, "tokens. Testing", context - 64, "input tokens.", flush=True)
     start = time.monotonic()
-    status, result = post(client, prefix, padding, 48)
+    status, result = post(client, prefix, padding, 48, timeout=timeout)
     wall = time.monotonic() - start
     if status != 200:
         raise RuntimeError(f"Expected a complete answer, got HTTP {status}")
