@@ -44,8 +44,10 @@ speed of each stream on the December 23 Mainframe build.
 
 ## Upstream 0.5.11
 
-The Linux fork includes [AlienTekOrigin/Pyroclast at `a9607a6`](https://github.com/AlienTekOrigin/Pyroclast/commit/a9607a6c94527686706f4326c934672d8da57633).
+The Linux fork includes [AlienTekOrigin/Pyroclast at `19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892).
 On RDNA 3, DeepSeek uses matrix instructions for prompt attention.
+The [experimental RDNA 4 path](docs/HARDWARE.md#deepseek-on-an-rx-9000-card-testers-wanted)
+requires `PYROCLAST_MATRIX_ATTN=1` on those cards.
 The fork passes each request's own KV page table to that kernel. With
 DSpark enabled, the draft uses the request's seed and token position
 when sampling from the full vocabulary.

@@ -726,8 +726,8 @@ impl Engine {
             }
             self.stamp("attention, search");
         }
-        // the matrix units do it with fewer instructions; measured on RDNA 3
-        let (kernel, wide, lanes) = if !(hip::gpu().rdna2() || hip::gpu().rdna4()) { (k.p_attn_mm, 4, 320) } else { (k.p_attn, 16, 160) };
+        // the matrix units do it with fewer instructions
+        let (kernel, wide, lanes) = if matrix_attention() { (k.p_attn_mm, 4, 320) } else { (k.p_attn, 16, 160) };
         s.launch(kernel, (wide, t as u32), lanes, &AttnArgs { q: sc.q, win: sc.win, end: r.kv, list: if search { picks } else { 0 }, blocks: if search && later { blocks } else { 0 }, sink: blk.sinks, turns, o: sc.o, src, pos: at as i32, n0: at as i32 + 1, div: div as i32, stride: QS as i32, ring });
         self.stamp("attention");
         self.gemm(k.p_outa, blk.outa.w, (4096, blk.outa.n), sc.o, sc.oa, t, blk.outa.n);
@@ -735,4 +735,11 @@ impl Engine {
         self.gemm(k.p_mul_k, blk.outb.w, (blk.outb.k, blk.outb.n), sc.oa, sc.u + (o * H * 4) as Ptr, t, H);
         self.stamp("attention, last matrices");
     }
+}
+
+/// Whether prompts do their attention on the matrix units: always on RDNA 3, where it was measured, never on RDNA 2, which has none. RDNA 4
+/// has its own version, whose results are checked but whose speed nobody has measured yet: PYROCLAST_MATRIX_ATTN=1 switches it on there.
+fn matrix_attention() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !hip::gpu().rdna2() && (!hip::gpu().rdna4() || std::env::var("PYROCLAST_MATRIX_ATTN").is_ok_and(|v| v == "1")))
 }

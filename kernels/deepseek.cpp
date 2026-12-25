@@ -786,11 +786,12 @@ template <class O, int NEW = 0> DEV void attn(const AttnArgs& a) {
 KERNEL WG(160) void d_attn(AttnArgs a) { attn<f32>(a); }
 KERNEL WG(160) void p_attn(AttnArgs a) { attn<f16>(a); }
 
-// The same for prompts on the matrix units of RDNA 3. A group does 16 heads, so that a key is unpacked for 16 heads at once: wave w has the
+// The same for prompts on the matrix units of RDNA 3 and 4. A group does 16 heads, so that a key is unpacked for 16 heads at once: wave w has the
 // keys 64 w .. + 64 of the 128 in the window and the 512 kept ones, in four rows of 16. Queries and chances are split into two f16 parts
 // each, whose products are summed in f32: nothing is lost by the f16. 4 groups per token.
+// On RDNA 4 a lane holds 8 of an operand's 16 columns (see `mmul`): columns 8 half .. + 8 of row r. Its results are keys (heads) 8 half + i.
 KERNEL WG(320) void p_attn_mm(AttnArgs a) {
-#if !RDNA4 && !RDNA2
+#if !RDNA2
     constexpr int WAVES = 10, SEGS = HD / 16;
     LDS union { f16x16 q[SEGS][2][16]; f32 out[16][HD]; } big;                // queries: [16 columns][8 heads][row]; later the results
     LDS f32 best[WAVES][16], down[16];
@@ -842,6 +843,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
         if (chosen && a.blocks) at = a.blocks[(i64)t * BLOCKS2 + (at >> 3)] * 8 + (at & 7);
         far[m] = key_at(a.end, a.src < 0 ? 0 : a.src, at);
     }
+#if !RDNA4
     auto unpack = [&](u32 w0, u32 w1, auto&& scale) {                         // number j of 16: byte j & 7, its upper half from 8 on
         const u32 v[4] = {mx_hi(w0, w0 << 4), mx_hi(w1, w1 << 4), mx_hi(w0 >> 4, w0), mx_hi(w1 >> 4, w1)};
         Row o;
@@ -849,6 +851,17 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
         for (int i = 0; i < 4; ++i) { o.w[i * 2] = __builtin_bit_cast(u32, (f16x2)(pair_lo(v[i]) * scale(i * 2))); o.w[i * 2 + 1] = __builtin_bit_cast(u32, (f16x2)(pair_hi(v[i]) * scale(i * 2 + 1))); }
         return __builtin_bit_cast(f16x16, o);
     };
+#else
+    struct Half { u32 w[4]; };
+    // 8 numbers from the lower half of each byte
+    auto unpack8 = [&](u32 w0, u32 w1, auto&& scale) {
+        const u32 v[2] = {mx_hi(w0, w0 << 4), mx_hi(w1, w1 << 4)};
+        Half o;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) { o.w[i * 2] = __builtin_bit_cast(u32, (f16x2)(pair_lo(v[i]) * scale(i * 2))); o.w[i * 2 + 1] = __builtin_bit_cast(u32, (f16x2)(pair_hi(v[i]) * scale(i * 2 + 1))); }
+        return __builtin_bit_cast(f16x8, o);
+    };
+#endif
     f32x8 sc[4][2];
 #pragma unroll
     for (int m = 0; m < 4; ++m)
@@ -857,20 +870,28 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
     if (have > 0)
 #pragma unroll 1
         for (int s = 0; s < SEGS; ++s) {
+#if RDNA4
+            const f16x8 q0 = ((const f16x8*)&big.q[s][0][r])[half], q1 = ((const f16x8*)&big.q[s][1][r])[half];
+#else
             const f16x16 q0 = big.q[s][0][r], q1 = big.q[s][1][r];
+#endif
 #pragma unroll
             for (int m = 0; m < 4; ++m) {
-                f16x16 k;
-                if (window) k = *(const f16x16*)(near[m] + s * 16);
+                Operand k;
+                if (window) k = ((const Operand*)(near[m] + s * 16))[RDNA4 ? half : 0];
                 else {
                     const u32x2 v = ((const u32x2*)far[m].key)[s];
                     const f16 z = (f16)(0.5f * e4m3_value(far[m].scale[s]));
+#if RDNA4
+                    k = unpack8(half ? v.x >> 4 : v.x, half ? v.y >> 4 : v.y, [&](int) { return (f16x2){z, z}; });
+#else
                     k = unpack(v.x, v.y, [&](int) { return (f16x2){z, z}; });
+#endif
                 }
                 sc[m][0] = mmul(k, q0, sc[m][0]); sc[m][1] = mmul(k, q1, sc[m][1]);
             }
         }
-    // component i of a result: key 2 i + half of the 16, head r & 7 of the 8; the two parts of the query lie 8 lanes apart
+    // component i of a result: key 2 i + half of the 16 (RDNA 4: 8 half + i), head r & 7 of the 8; the two parts of the query lie 8 lanes apart
     f32 top[2];
 #pragma unroll
     for (int o = 0; o < 2; ++o) {
@@ -880,7 +901,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
         for (int m = 0; m < 4; ++m)
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                const int c = m * 16 + 2 * i + half;
+                const int c = mm_token(m * 16, n, i);
                 const f32 v = (sc[m][o][i] + as_f32(xmask<8>(as_u32(sc[m][o][i])))) * z;
                 sc[m][o][i] = c < have && (!window || pos - (WIN - 1) + first + c >= 0) ? v : -__builtin_inff();
                 mx = __builtin_fmaxf(mx, sc[m][o][i]);
@@ -910,7 +931,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
         if (n < 8) best[w][o * 8 + n] = z;
     }
     barrier();
-    f16x16 p[4][2];                                                          // chances: rows are heads, first their upper parts; columns keys
+    Operand p[4][2];                                                         // chances: rows are heads, first their upper parts; columns keys
 #pragma unroll
     for (int o = 0; o < 2; ++o) {
         f32 z = __ocml_exp_f32(sink[o] - top[o]);
@@ -922,6 +943,12 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
             f16 part[8];
 #pragma unroll
             for (int i = 0; i < 8; ++i) { const f32 v = sc[m][o][i] * z; const f16 hi = (f16)v; part[i] = r < 8 ? hi : (f16)(v - (f32)hi); }
+#if RDNA4
+            Half x;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) x.w[i] = __builtin_bit_cast(u32, (f16x2){part[i * 2], part[i * 2 + 1]});
+            p[m][o] = __builtin_bit_cast(f16x8, x);
+#else
             Row x;
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
@@ -930,6 +957,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
                 x.w[i * 2 + 1] = __builtin_amdgcn_perm(odd, even, 0x07060302u);
             }
             p[m][o] = __builtin_bit_cast(f16x16, x);
+#endif
         }
     }
     barrier();
@@ -940,6 +968,12 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
     const u32 two = r & 2 ? 0x03020706u : 0x05040100u, one = r & 1 ? 0x03070105u : 0x06020400u; // which bytes of [the other's, one's own]
     const bool b2 = r & 4, b3 = r & 8;
     auto pair16 = [&](u32 v) { return __builtin_amdgcn_perm(xmask<2>(v), v, two); };
+#if RDNA4
+    // Here a lane needs column r of the keys 8 half .. + 8 only: it starts from key 8 half + (r & 7) and columns 8 b3 .. + 8, and bits 0 to 2 change roles.
+    if (window)
+#pragma unroll
+        for (int m = 0; m < 4; ++m) near[m] = a.win + (i64)((pos - (WIN - 1) + first + m * 16 + 8 * half + (r & 7)) & a.ring) * HD + (b3 ? 8 : 0);
+#endif
 #pragma unroll 1
     for (int j = 0; j < SEGS; ++j) {
         const int s = (j + 3 * w) & (SEGS - 1);                               // no two waves add to the same columns at once, and each time in the same order
@@ -953,7 +987,33 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
             }
 #pragma unroll
             for (int m = 0; m < 4; ++m) {
-                f16x16 k;
+                Operand k;
+#if RDNA4
+                if (window) {
+                    const u32x4 y = *(const u32x4*)(near[m] + s * 16);
+                    Half x = {{y.x, y.y, y.z, y.w}};
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) { const u32 o = xmask<4>(b2 ? x.w[i] : x.w[i + 2]); x.w[i] = b2 ? o : x.w[i]; x.w[i + 2] = b2 ? x.w[i + 2] : o; }
+#pragma unroll
+                    for (int i = 0; i < 4; i += 2) { const bool b1 = r & 2; const u32 o = xmask<2>(b1 ? x.w[i] : x.w[i + 1]); x.w[i] = b1 ? o : x.w[i]; x.w[i + 1] = b1 ? x.w[i + 1] : o; }
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) x.w[i] = __builtin_amdgcn_perm(xmask<1>(x.w[i]), x.w[i], r & 1 ? 0x03020706u : 0x05040100u);
+                    k = __builtin_bit_cast(f16x8, x);
+                } else {
+                    u32 x = v[m].x, y = v[m].y;
+                    const u32 ox = xmask<8>(x), oy = xmask<8>(y), M = 0x0F0F0F0Fu;
+                    const bool own = b3 == (half != 0);
+                    x = own ? x : ox; y = own ? y : oy;
+                    x = (b3 ? x >> 4 : x) & M; y = (b3 ? y >> 4 : y) & M;
+                    const u32 o = xmask<4>(b2 ? x : y);
+                    x = b2 ? o : x; y = b2 ? y : o;
+                    x = pair16(x); y = pair16(y);
+                    x = __builtin_amdgcn_perm(xmask<1>(x), x, one); y = __builtin_amdgcn_perm(xmask<1>(y), y, one);
+                    const u32x4 z0 = ((const u32x4*)scales[w][m])[half];
+                    const Half zs = {{z0.x, z0.y, z0.z, z0.w}};
+                    k = unpack8(x, y, [&](int i) { const u32 q = zs.w[i]; return __builtin_bit_cast(f16x2, q); });
+                }
+#else
                 if (window) {
                     const u32x4 y0 = ((const u32x4*)(near[m] + s * 16))[0], y1 = ((const u32x4*)(near[m] + s * 16))[1];
                     Row x = {{y0.x, y0.y, y0.z, y0.w, y1.x, y1.y, y1.z, y1.w}};   // a bit cast from f16x16 would repeat the first two
@@ -979,13 +1039,23 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
                     const Row zs = {{z0.x, z0.y, z0.z, z0.w, z1.x, z1.y, z1.z, z1.w}};
                     k = unpack(x, y, [&](int i) { const u32 q = zs.w[i]; return __builtin_bit_cast(f16x2, q); });
                 }
+#endif
                 o0 = mmul(p[m][0], k, o0); o1 = mmul(p[m][1], k, o1);
             }
+#if RDNA4
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {                                    // head 4 half + i, column r; the other half of the wave has the other part
+                const f32 u0 = half ? o0[i + 4] : o0[i], g0 = half ? o0[i] : o0[i + 4], u1 = half ? o1[i + 4] : o1[i], g1 = half ? o1[i] : o1[i + 4];
+                big.out[4 * half + i][s * 16 + r] += u0 + as_f32(swap16(as_u32(g0)));
+                big.out[8 + 4 * half + i][s * 16 + r] += u1 + as_f32(swap16(as_u32(g1)));
+            }
+#else
 #pragma unroll
             for (int i = 0; i < 4; ++i) {                                    // head 2 i + half, column r
                 big.out[2 * i + half][s * 16 + r] += o0[i] + o0[i + 4];
                 big.out[8 + 2 * i + half][s * 16 + r] += o1[i] + o1[i + 4];
             }
+#endif
         }
         barrier();
     }

@@ -7,7 +7,7 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 | Area | How the fork differs from upstream | Implementation |
 | --- | --- | --- |
 | Concurrent requests | One NemoChonk or DeepSeek process accepts up to eight slots with `--parallel`. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
-| DeepSeek | Each request keeps its own attention windows, Engram histories and DSpark inputs. The RDNA 3 attention kernel follows the selected slot’s page table. Batched DSpark proposals use each request’s sampling parameters and position. The AVX2 path batches two to six inputs per expert. The foreground launcher switches models only when NemoChonk is idle and restores its service on exit. | [DeepSeek graph](../src/deepseek/graph.rs), [GPU kernels](../kernels/deepseek.cpp), [launcher](../tools/mainframe-deepseek.sh), [temperature guard](../tools/deepseek_guard.py) and [measurements](bench-results/mainframe-deepseek-20261225/README.md) |
+| DeepSeek | Each request keeps its own attention windows, Engram histories and DSpark inputs. The matrix attention kernel follows the selected slot’s page table on RDNA 3 and on the optional RDNA 4 path. Batched DSpark proposals use each request’s sampling parameters and position. The AVX2 path batches two to six inputs per expert. The foreground launcher switches models only when NemoChonk is idle and restores its service on exit. | [DeepSeek graph](../src/deepseek/graph.rs), [GPU kernels](../kernels/deepseek.cpp), [launcher](../tools/mainframe-deepseek.sh), [temperature guard](../tools/deepseek_guard.py) and [measurements](bench-results/mainframe-deepseek-20261225/README.md) |
 | Glimmer Unbound | The foreground launcher switches models while NemoChonk is idle. Both Glimmer ports share one slot. Linux thermal feedback covers Muse text and images. A separate guard watches all three GPU temperatures. | [Launcher](../tools/mainframe-glimmer.sh), [guard](../tools/glimmer_guard.py) and [validation](bench-results/mainframe-glimmer-20261225/README.md) |
 | Prompt processing | Independent prompts can share a prefill batch. DeepSeek yields between chunks. NemoChonk can yield between layers and resume from GPU scratch or RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
 | Agent priority | Both chat completions and the Responses API accept integer `priority` from −100 to 100. Higher values enter first. A foreground job can displace an eligible background job when the RAM parking budget allows. | [Scheduling rules](../LINUX.md#scheduling) |
@@ -67,8 +67,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory a9607a6c94527686706f4326c934672d8da57633 -->
-Compared with [AlienTekOrigin at `a9607a6`](https://github.com/AlienTekOrigin/Pyroclast/commit/a9607a6c94527686706f4326c934672d8da57633). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/a9607a6c94527686706f4326c934672d8da57633...linux-avx2).
+<!-- fork-inventory 19f313592450b6d4a5fc703ce1decfa5a996d892 -->
+Compared with [AlienTekOrigin at `19f3135`](https://github.com/AlienTekOrigin/Pyroclast/commit/19f313592450b6d4a5fc703ce1decfa5a996d892). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/19f313592450b6d4a5fc703ce1decfa5a996d892...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |

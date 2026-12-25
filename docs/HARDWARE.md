@@ -213,3 +213,16 @@ An older processor also has slower cores and often slower RAM, so it loses more 
 Ryzen 9 5950X on Linux wrote [about a quarter slower](bench-results/2026-12-21-avx2/README.md#a-processor-without-avx-512), at 110 to 127 tok/s, and read 7% slower at 16K tokens and 21% slower at 4K.
 
 **Intel processors with fast and slow cores:** Pyroclast uses up to 16 cores, the fast ones first. If it seems slow, try `--threads` with the number of fast cores.
+
+## DeepSeek on an RX 9000 card: testers wanted
+
+DeepSeek V4.1 Flash can do its attention for prompts on the matrix units of RDNA 4. On an RX 7900 XTX that imitates RDNA 4 the results are
+as close to the exact reference as without them. That imitation says nothing about speed, so the switch is off until somebody
+with such a card has measured it. Run both and compare the lines that begin with `round`:
+
+```powershell
+$env:PYROCLAST_MATRIX_ATTN = "0"; .\target\release\pyroclast.exe bench --model FILE --pp 8192 --tg 1 --rounds 3
+$env:PYROCLAST_MATRIX_ATTN = "1"; .\target\release\pyroclast.exe bench --model FILE --pp 8192 --tg 1 --rounds 3
+```
+
+`FILE` is the first part of the model. [What the model needs](MODELS.md).

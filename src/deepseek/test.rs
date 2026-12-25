@@ -353,7 +353,7 @@ fn attention(l: &mut Lab) {
         l.told(&format!("{what}: paged prompt attention"), l.get::<u16>(half, reference.len()) == reference, String::new());
         let (different, zero_signs) = prompt_attention_diff(&l.get::<u16>(half, T * HEADS * HD), &got);
         l.told(&format!("{what}: attention for prompts"), different == 0, format!("{different} unequal, {zero_signs} zero signs differ"));
-        if !(hip::gpu().rdna2() || hip::gpu().rdna4()) {
+        if !hip::gpu().rdna2() {
             l.run("p_attn_mm", (4, T), 320, &AttnArgs { o: half, ..args });
             let contiguous = l.get::<u16>(half, T * HEADS * HD);
             l.s.zero(half, T * HEADS * HD * 2);
