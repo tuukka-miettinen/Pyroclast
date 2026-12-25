@@ -1,0 +1,39 @@
+{
+  "flags": [
+    "--256k"
+  ],
+  "ports": [
+    18083,
+    18082
+  ],
+  "settings": {
+    "model_path": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+    "total_slots": 1,
+    "default_generation_settings": {
+      "n_ctx": 262144
+    },
+    "modalities": {
+      "vision": true,
+      "audio": false
+    }
+  },
+  "guard": {
+    "child_status": -15,
+    "cutoff_c": 90,
+    "elapsed_s": 12.0,
+    "error": null,
+    "peak_c": {
+      "edge": 54.0,
+      "junction": 74.0,
+      "mem": 73.0
+    },
+    "samples": 117,
+    "signal": 15,
+    "target_c": 74
+  },
+  "ready": 13.06,
+  "restore": 29.05,
+  "exit": 129,
+  "kv_capacity_tokens": 0,
+  "first_rejected": 262081
+}

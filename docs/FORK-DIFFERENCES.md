@@ -2,10 +2,13 @@
 
 This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in my home server. The default branch is `linux-avx2`. The [file inventory](#file-inventory) pins the upstream revision used for this comparison.
 
+This comparison covers the `perf/glimmer-mainframe` branch. It adds [Glimmer Unbound profiles](../LINUX.md#glimmer-unbound-on-mainframe) to `linux-avx2`. The [DeepSeek tuning branch](https://github.com/tuukka-miettinen/Pyroclast/tree/perf/deepseek-mainframe) stays separate.
+
 ## What changes for an agent
 
 | Area | How the fork differs from upstream | Implementation |
 | --- | --- | --- |
+| Glimmer Unbound | The foreground launcher switches models while NemoChonk is idle. Both Glimmer ports share one slot. Linux thermal feedback covers Muse text and images. A separate guard watches all three GPU temperatures. | [Launcher](../tools/mainframe-glimmer.sh), [guard](../tools/glimmer_guard.py) and [validation](bench-results/mainframe-glimmer-20261225/README.md) |
 | Concurrent requests | One NemoChonk process accepts up to eight slots with `--parallel`. Agents can all use the same OpenAI-compatible URL. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
 | Prompt processing | Independent prompts can share a prefill batch. A long prompt can yield between layers while other slots decode. An interrupted read can resume from GPU scratch or spill to RAM. Image encoding is synchronous. | [NemoChonk graph](../src/nemochonk/graph.rs) |
 | Agent priority | Both chat completions and the Responses API accept integer `priority` from −100 to 100. Higher values enter first. A foreground job can displace an eligible background job when the RAM parking budget allows. | [Scheduling rules](../LINUX.md#scheduling) |
@@ -39,6 +42,8 @@ Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible
 
 The [normal Mainframe configuration](../LINUX.md#concurrent-agents-on-one-radeon) uses a 524,288-token per-request limit, eight slots and one model instance. The listeners on ports 8083 and 8082 share that instance. Slots share physical capacity, so eight slots do not guarantee eight full-length contexts. The service uses MTP and [64 host checkpoints](bench-results/mainframe-agent-20261224/README.md#eight-independent-tool-histories). Local model files, expert profiles and systemd overrides live on the server. Installing the source alone leaves those deployment choices to the operator.
 
+The [Glimmer launcher](../tools/mainframe-glimmer.sh) uses a separate foreground process during the switch. It allows up to 24 GiB of system RAM for inactive histories. It enables [a narrower draft tree](../src/muse/engine.rs) once the active prefix reaches 65,536 tokens. Every proposal still goes through the full model. Muse also accepts `--tail-checkpoint on` to retain a chunk boundary near the end of a long prompt. On Linux gfx1100 the [Muse vision attention kernel](../kernels/eyes.h) stages 16 columns at a time to avoid register spills. The weights, arithmetic order and KV precision are unchanged.
+
 The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
 
 ## Keeping this page current
@@ -62,7 +67,7 @@ git diff -- docs/FORK-DIFFERENCES.md
 ## File inventory
 
 <!-- fork-inventory 2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d -->
-Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d...linux-avx2).
+Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Pyroclast/commit/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/2cb102c9d5d2c86f4ad9cb76438134ec3d6ebc8d...perf/glimmer-mainframe).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -70,19 +75,19 @@ Compared with [AlienTekOrigin at `2cb102c`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 262 benchmark and report files |
+| `docs/bench-results` | new | 363 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
-| `kernels` | changed | `gemm.h`, `nemochonk.cpp`, `raw.h`, `sample.h` |
+| `kernels` | changed | `eyes.h`, `gemm.h`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
 | `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
 | `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `grammar.rs`, `hip.rs`, `json.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `responses.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `tok.rs`, `win.rs` |
 | `src/cpu` | new | `tests.rs` |
 | `src/deepseek` | changed | `experts.rs`, `graph.rs`, `test.rs` |
-| `src/muse` | changed | `engine.rs` |
+| `src/muse` | changed | `engine.rs`, `eyes.rs` |
 | `src/nemochonk` | new | `dflash.rs` |
 | `src/nemochonk` | changed | `avx2.rs`, `avx512.rs`, `experts.rs`, `graph.rs`, `model.rs` |
 | `src/nemochonk/experts` | new | `tests.rs` |
 | `src/qwen4` | changed | `graph.rs`, `maths.rs` |
-| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
+| `tools` | new | `agent_modes_test.py`, `batch_interrupt_test.py`, `bench_agents.py`, `bench_coder.py`, `bench_coder_test.py`, `bench_linux_power.py`, `bench_linux_power_test.py`, `bench_load.py`, `bench_prefill.py`, `bench_summary.py`, `bench_turns.py`, `bench_turns_test.py`, `bench_workers.py`, `bootstrap-linux.py`, `branch_test.py`, `calibration-prompts.txt`, `capacity_test.py`, `cc-linux.sh`, `concurrency_test.py`, `context_test.py`, `download_models.py`, `env-mainframe.sh`, `fork_diff.py`, `glimmer_guard.py`, `hermes_test.py`, `interrupt_test.py`, `mainframe-glimmer.sh`, `mainframe_1m.py`, `mainframe_1m_test.py`, `pages_test.py`, `pi_concurrency_test.py`, `pressure_test.py`, `reader_test.py`, `responses_batch_test.py`, `run-linux.sh`, `source_batch_test.py`, `test_glimmer_guard.py`, `tool_batch_test.py`, `validate-linux.py`, `vision_batch_test.py` |
 | `tools` | changed | `bench.py`, `server_test.py` |
 <!-- /fork-inventory -->

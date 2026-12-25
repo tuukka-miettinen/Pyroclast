@@ -1,0 +1,115 @@
+{
+  "settings": "AMD Radeon RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Linux 7.0.0-48-generic, Clang 21.1.8, HIP 7.1, Rust 1.99.1, PYROCLAST_HOTSPOT_C=77 PYROCLAST_HUGEPAGES=0 PYROCLAST_STAMPS=1 PYROCLAST_PACE=1",
+  "command": "bench --model qwen4 --threads 8 --reserve 2 --chunk 4096 --ctx 32768 --pp 4096 --tg 8 --rounds 4 --text SAMPLE --save PREFIX",
+  "source_text_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "builds": [
+    {
+      "variant": "base",
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 45.81,
+        "error": null,
+        "peak_c": {
+          "edge": 58.0,
+          "junction": 82.0,
+          "mem": 72.0
+        },
+        "samples": 456,
+        "signal": null,
+        "target_c": 77
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "seconds": 1.152,
+          "prompt_tps": 3555,
+          "router_route_ms": 10.5,
+          "chunks": 1,
+          "output_sha256": "c418c831d9cd915b47c967f9993d0b2b870c36d08a241381d6cdab3b9ce5bd4b"
+        },
+        {
+          "round": 2,
+          "seconds": 0.869,
+          "prompt_tps": 4711,
+          "router_route_ms": 10.4,
+          "chunks": 1,
+          "output_sha256": "80de80271d7a42dd2e46101879f4542d2e2857085482b26d41139f78a71e61ae"
+        },
+        {
+          "round": 3,
+          "seconds": 0.874,
+          "prompt_tps": 4689,
+          "router_route_ms": 10.6,
+          "chunks": 1,
+          "output_sha256": "bb171f51dc6d5b80a136131156818102b96f2df4ea9fd4cc16b25edc83352753"
+        },
+        {
+          "round": 4,
+          "seconds": 0.915,
+          "prompt_tps": 4478,
+          "router_route_ms": 10.5,
+          "chunks": 1,
+          "output_sha256": "e027edac7375e19917398464d6312bd9901977efa6353ae33eefacae99abbb6e"
+        }
+      ],
+      "median_tps": 4583.5,
+      "median_router_ms": 10.5
+    },
+    {
+      "variant": "topic",
+      "binary_sha256": "265b3d46515e38d69693bb86a139e5e3840e18b50c3e5e0807e706170ddce259",
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 45.408,
+        "error": null,
+        "peak_c": {
+          "edge": 57.0,
+          "junction": 84.0,
+          "mem": 72.0
+        },
+        "samples": 452,
+        "signal": null,
+        "target_c": 77
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "seconds": 1.134,
+          "prompt_tps": 3612,
+          "router_route_ms": 10.6,
+          "chunks": 1,
+          "output_sha256": "c418c831d9cd915b47c967f9993d0b2b870c36d08a241381d6cdab3b9ce5bd4b"
+        },
+        {
+          "round": 2,
+          "seconds": 0.859,
+          "prompt_tps": 4770,
+          "router_route_ms": 10.6,
+          "chunks": 1,
+          "output_sha256": "80de80271d7a42dd2e46101879f4542d2e2857085482b26d41139f78a71e61ae"
+        },
+        {
+          "round": 3,
+          "seconds": 0.856,
+          "prompt_tps": 4785,
+          "router_route_ms": 10.5,
+          "chunks": 1,
+          "output_sha256": "bb171f51dc6d5b80a136131156818102b96f2df4ea9fd4cc16b25edc83352753"
+        },
+        {
+          "round": 4,
+          "seconds": 0.894,
+          "prompt_tps": 4580,
+          "router_route_ms": 10.5,
+          "chunks": 1,
+          "output_sha256": "e027edac7375e19917398464d6312bd9901977efa6353ae33eefacae99abbb6e"
+        }
+      ],
+      "median_tps": 4675.0,
+      "median_router_ms": 10.55
+    }
+  ]
+}

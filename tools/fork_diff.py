@@ -41,7 +41,7 @@ def inventory(base, staged):
     labels = {"A": "new", "M": "changed", "D": "removed", "T": "type changed"}
     lines = [f"{START}{base} -->",
              f"Compared with [AlienTekOrigin at `{base[:7]}`]({UPSTREAM}/commit/{base}). "
-             f"[View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/{base}...linux-avx2).",
+             f"[View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/{base}...perf/glimmer-mainframe).",
              "", "| Directory | Change | Files |", "| --- | --- | --- |"]
     for folder, kinds in sorted(folders.items()):
         for status, names in sorted(kinds.items()):

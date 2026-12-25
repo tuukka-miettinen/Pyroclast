@@ -9,6 +9,10 @@ See [how this fork differs from upstream](docs/FORK-DIFFERENCES.md) for the feat
 
 This fork of [AlienTekOrigin/Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) combines Linux support and Radeon tuning with upstream AVX2 and AVX-512 CPU kernels. It runs NemoChonk Nano 95B MXFP4_MOE on an RX 7900 XTX using CPU/GPU expert splitting, with an OpenAI-compatible API, image input, tool calls, JSON schemas and speculative decoding.
 
+## Glimmer Unbound on Mainframe
+
+This branch, `perf/glimmer-mainframe`, runs [Muse Glimmer 1.5 30B Unbound](LINUX.md#glimmer-unbound-on-mainframe) as an alternate model. The [foreground launcher](tools/mainframe-glimmer.sh) temporarily takes the GPU from an idle NemoChonk service and restores it on Ctrl+C. Glimmer runs one request at a time on private loopback ports by default. See the [RX 7900 XTX measurements](docs/bench-results/mainframe-glimmer-20261225/README.md) for the draft, vision, context and thermal checks.
+
 ## Concurrent NemoChonk chats
 
 Run one server with `tools/run-linux.sh serve --parallel 8 --ctx 524288`.

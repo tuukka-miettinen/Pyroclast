@@ -1,0 +1,54 @@
+{
+  "device": "gfx1100",
+  "binary_sha256": [
+    "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+    "265b3d46515e38d69693bb86a139e5e3840e18b50c3e5e0807e706170ddce259"
+  ],
+  "objects": {
+    "deepseek-gfx1100.co": {
+      "kernels": 136,
+      "object_sha256": "0c0290faa4cf63f0b44dcf754c531a4dc07132466fb883d0bb3d16f2dc048c51"
+    },
+    "muse-gfx1100.co": {
+      "kernels": 69,
+      "object_sha256": "04c8667176fd4040a592bc9a2cc31c163e426e1935b60b82f58090e77e6c28d6"
+    },
+    "nemochonk-gfx1100.co": {
+      "kernels": 225,
+      "object_sha256": "18f1c667a593e6943ce34506885c5513aa1a3404892a43ff13e3cff8da17a35f"
+    },
+    "probe-gfx1100.co": {
+      "kernels": 6,
+      "object_sha256": "e47d957d1b5cd4fb84eecd11f9c02e56245660c31103bc655ffaf7041aef6305"
+    },
+    "qwen4-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "4887aa566161578ac7f7e3399493284b7a1a03e9a363cef456e72defee17275a"
+    },
+    "qwen4f-gfx1100.co": {
+      "kernels": 288,
+      "object_sha256": "9386316f9aad6130eecf72c8f311936f8b5f37d5ed77e0541857d9c513773baf"
+    },
+    "qwen4i-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "4f1b3814c555ec5947578c022234a5f8c0c692542b7f95be467ef9dff41cf098"
+    },
+    "qwen4k-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "3914b83d7986fbd5be568981a5b29bee150cf5a6610e38cc5acba55827c9288e"
+    },
+    "qwen4k3-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "1095e64ce451de4df654e92883d9752d4cae512ae14d05e6be34ab42320b05a8"
+    },
+    "qwen4km-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "832a97cec17a6a4d7429d2331897445ee21f95801a075c84c3521ed33180c3f7"
+    },
+    "qwen4n-gfx1100.co": {
+      "kernels": 282,
+      "object_sha256": "266d2ae95b9d3cdaf73a4bfeb09b083d3d6fda3af092728161c78e9365933389"
+    }
+  },
+  "all_identical": true
+}

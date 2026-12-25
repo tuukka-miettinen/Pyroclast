@@ -1,0 +1,179 @@
+{
+  "parent": "ebe7e879d35c465f4c7549fe6943435dd83edd05",
+  "device": "gfx1100",
+  "toolchain": "Ubuntu 26.04.1 LTS, Clang 21.1.8, HIP 7, Rust 1.99.1",
+  "source": "target/release/build/pyroclast-*/out",
+  "binary_sha256": [
+    "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+    "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2"
+  ],
+  "comparisons": [
+    {
+      "name": "deepseek-gfx1100.co",
+      "kernels": 136,
+      "changed": [],
+      "text_sha256": [
+        "50498cdf64c1fbdd49e532dadd72cdbb0b94cc496b17715894273aeaaf8bf713",
+        "50498cdf64c1fbdd49e532dadd72cdbb0b94cc496b17715894273aeaaf8bf713"
+      ],
+      "rodata_sha256": [
+        "a6ca76c0f5f831845cb28d1fa69e521225cf9152e95ecb59a1b69971429f174c",
+        "a6ca76c0f5f831845cb28d1fa69e521225cf9152e95ecb59a1b69971429f174c"
+      ]
+    },
+    {
+      "name": "muse-gfx1100.co",
+      "kernels": 69,
+      "changed": [
+        "v_dot"
+      ],
+      "text_sha256": [
+        "62e4ba3b83541d80e22510f90a557bd5326085741e4f2d8e476c9b0efafb2843",
+        "6f8208f1b06764acb820e04ff49c4e6869c9e06948208c8dd280fbe80d50518c"
+      ],
+      "rodata_sha256": [
+        "3e5aa13eb04cb02d8375488ffdc5248240067d86d494115986f1b7dd915a241f",
+        "3f3f7752c8158f3df661cd4a68d693a418dbeaa54fa60fcc52dcd2b536b11ce1"
+      ],
+      "v_dot": [
+        {
+          "symbol_sha256": "5a79f8699070d9c62240e5af10268b4bc03aa0daf0c973f1e83ee1a7fb213fce",
+          "symbol_bytes": 10748,
+          "private_segment_fixed_size": 36,
+          "sgpr_count": 29,
+          "vgpr_count": 254,
+          "vgpr_spill_count": 16,
+          "group_segment_fixed_size": 32,
+          "kernels_without_vgpr_spills": 68
+        },
+        {
+          "symbol_sha256": "b94396265f575023186571a7c9490bac958797703908fd43f3a93404b9016890",
+          "symbol_bytes": 9068,
+          "private_segment_fixed_size": 0,
+          "sgpr_count": 24,
+          "vgpr_count": 253,
+          "vgpr_spill_count": 0,
+          "group_segment_fixed_size": 32,
+          "kernels_without_vgpr_spills": 69
+        }
+      ]
+    },
+    {
+      "name": "nemochonk-gfx1100.co",
+      "kernels": 225,
+      "changed": [],
+      "text_sha256": [
+        "8d3a0e11e114ec98e82d88cd1e8343b547cb9b38385e94e4d21696b8a32e0fad",
+        "8d3a0e11e114ec98e82d88cd1e8343b547cb9b38385e94e4d21696b8a32e0fad"
+      ],
+      "rodata_sha256": [
+        "9949f8f5a8a2427568d0c9c98fcbd58e035ca5aa7288aab1d7266c94f3a6a9c3",
+        "9949f8f5a8a2427568d0c9c98fcbd58e035ca5aa7288aab1d7266c94f3a6a9c3"
+      ]
+    },
+    {
+      "name": "probe-gfx1100.co",
+      "kernels": 6,
+      "changed": [],
+      "text_sha256": [
+        "da168675cead0191ae94c960915a4d26a5d3da0a3a1ce7dd8e0ab374f4857aa1",
+        "da168675cead0191ae94c960915a4d26a5d3da0a3a1ce7dd8e0ab374f4857aa1"
+      ],
+      "rodata_sha256": [
+        "98aef0492cee1124515823805e85c721650fd6e3d3857d9ee000d5c3497eee18",
+        "98aef0492cee1124515823805e85c721650fd6e3d3857d9ee000d5c3497eee18"
+      ]
+    },
+    {
+      "name": "qwen4-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "69c4991a3180a56e688c584c1188897015c129480aa8e4de10caa16bfd9dc8f9",
+        "69c4991a3180a56e688c584c1188897015c129480aa8e4de10caa16bfd9dc8f9"
+      ],
+      "rodata_sha256": [
+        "cc6839446f7f555447ebdefed50ed7b90f582dcfb27695225e57dfae07ab1019",
+        "cc6839446f7f555447ebdefed50ed7b90f582dcfb27695225e57dfae07ab1019"
+      ]
+    },
+    {
+      "name": "qwen4f-gfx1100.co",
+      "kernels": 288,
+      "changed": [],
+      "text_sha256": [
+        "4a36704653035de50517dab5735939b960a27f121b28d69f620291c9cd0c3642",
+        "4a36704653035de50517dab5735939b960a27f121b28d69f620291c9cd0c3642"
+      ],
+      "rodata_sha256": [
+        "5956de2a8f26e0c7ac517cd3009cd421271ea6b7cf7cd87259050e2e98ae2f2e",
+        "5956de2a8f26e0c7ac517cd3009cd421271ea6b7cf7cd87259050e2e98ae2f2e"
+      ]
+    },
+    {
+      "name": "qwen4i-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "fdee462ae4e4d97febed014765a5549164c7d3b2a05e5eaf7935fc7ed1420c76",
+        "fdee462ae4e4d97febed014765a5549164c7d3b2a05e5eaf7935fc7ed1420c76"
+      ],
+      "rodata_sha256": [
+        "a685d61952fad08b55c5dd4e7758b71b14999849a4de1896c2cb0931913d47b0",
+        "a685d61952fad08b55c5dd4e7758b71b14999849a4de1896c2cb0931913d47b0"
+      ]
+    },
+    {
+      "name": "qwen4k-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "e56f86400b764143922f71281913236d51f8c58fc601dd658101fb30aa115332",
+        "e56f86400b764143922f71281913236d51f8c58fc601dd658101fb30aa115332"
+      ],
+      "rodata_sha256": [
+        "495b7603d763fcf29c84510a0d582d05145236428f8a8958fd93f25635e3567f",
+        "495b7603d763fcf29c84510a0d582d05145236428f8a8958fd93f25635e3567f"
+      ]
+    },
+    {
+      "name": "qwen4k3-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "5a016d946f409ff566e5c817ea49e353011b7272f1be610cd43902a1fca2aaa0",
+        "5a016d946f409ff566e5c817ea49e353011b7272f1be610cd43902a1fca2aaa0"
+      ],
+      "rodata_sha256": [
+        "e47130343dbb199e27852ab186703d6bfc9e3747cfa0a867f7d51b41b0702915",
+        "e47130343dbb199e27852ab186703d6bfc9e3747cfa0a867f7d51b41b0702915"
+      ]
+    },
+    {
+      "name": "qwen4km-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "9c3c667ed5637a18352a836b3192a8543e6db67e37e00f8b2394dfd20df78827",
+        "9c3c667ed5637a18352a836b3192a8543e6db67e37e00f8b2394dfd20df78827"
+      ],
+      "rodata_sha256": [
+        "10cbf9ee05b7d1b6c33be445ba838d88557ab8d78c2d9f19296c875fe88400cf",
+        "10cbf9ee05b7d1b6c33be445ba838d88557ab8d78c2d9f19296c875fe88400cf"
+      ]
+    },
+    {
+      "name": "qwen4n-gfx1100.co",
+      "kernels": 282,
+      "changed": [],
+      "text_sha256": [
+        "85d764db72a1374bcdf3f448bf9febe6ac2cc9b34dcbba080c83ce0b9c35a2ec",
+        "85d764db72a1374bcdf3f448bf9febe6ac2cc9b34dcbba080c83ce0b9c35a2ec"
+      ],
+      "rodata_sha256": [
+        "3b4c68965b458208b71dda38bc272e0306ce5267ece68f759cecbaba1435a5af",
+        "3b4c68965b458208b71dda38bc272e0306ce5267ece68f759cecbaba1435a5af"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 adaptive, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=1, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 24 --tail-checkpoint on",
+  "version": "0.5.10",
+  "context": 131072,
+  "pixels": [
+    1792,
+    1792
+  ],
+  "requests": [
+    {
+      "prompt_tps": 279.82616962042505,
+      "decode_tps": 35.587188612099645,
+      "prompt_tokens": 4270,
+      "cached_tokens": 149,
+      "read_tokens": 4121,
+      "output_tokens": 3,
+      "decode_tokens": 3,
+      "prompt_s": 14.727,
+      "decode_s": 0.0562,
+      "text": "red blue",
+      "valid": true,
+      "finish": "stop",
+      "ttft_s": 15.572659110999666,
+      "total_s": 15.628914266009815
+    },
+    {
+      "prompt_tps": 268.1835330237157,
+      "decode_tps": 37.5234521575985,
+      "prompt_tokens": 8396,
+      "cached_tokens": 4273,
+      "read_tokens": 4123,
+      "output_tokens": 3,
+      "decode_tokens": 3,
+      "prompt_s": 15.3738,
+      "decode_s": 0.0533,
+      "text": "green yellow",
+      "valid": true,
+      "finish": "stop",
+      "ttft_s": 15.447679522971157,
+      "total_s": 15.500993370020296
+    },
+    {
+      "prompt_tps": 130.4978250362494,
+      "decode_tps": 33.222591362126245,
+      "prompt_tokens": 8425,
+      "cached_tokens": 8398,
+      "read_tokens": 27,
+      "output_tokens": 3,
+      "decode_tokens": 3,
+      "prompt_s": 0.2069,
+      "decode_s": 0.060200000000000004,
+      "text": "blue yellow",
+      "valid": true,
+      "finish": "stop",
+      "ttft_s": 0.25348128902260214,
+      "total_s": 0.31368915899656713
+    }
+  ]
+}

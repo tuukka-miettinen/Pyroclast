@@ -1,0 +1,1188 @@
+{
+  "revision": "219744f11c812a6c6db5e3afa82ae05d25859f98",
+  "tool_suite": "history, workflow and six direct requests. CLI scratch build derived from the first grammar trial. No tool ran. Every server was separate. A concurrent CPU build ran for part of this test. Only the reply checks are compared.",
+  "choices": {
+    "free-empty": {
+      "design": "Fill an empty thought before selecting a tool or a user answer. No extra output constraints.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-free-empty, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 49.844,
+        "error": null,
+        "peak_c": {
+          "edge": 58.0,
+          "junction": 83.0,
+          "mem": 77.0
+        },
+        "samples": 493,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "85b51bf84b8e8e93def2ff3d9972e01fe2d4eb29144afa9ea6d5afde2e5ec5ef",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "length",
+          "digest": "badf731131def3dba478490ef544411e289be75905e7f0592720f3a4f5d4b7f2",
+          "output_tokens": 24
+        },
+        {
+          "name": "history3",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "length",
+          "digest": "d5a0dbbbc5f62de149057fe6f49388379e63d7a4932b6a3daad2297d21e0c21f",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "ee3441de771eed1fa23a967b006280603491448e8ba2bb8af8c162b7b5d3347b",
+          "output_tokens": 6
+        },
+        {
+          "name": "flow-read_file",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "43a6cbf0b36354ef6e87a2775d7ed517570821d2ef3a7455c18d879c35009e53",
+          "output_tokens": 46
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    },
+    "empty": {
+      "design": "Same empty thought with a recipient grammar blocking the self address.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-empty, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 48.135,
+        "error": null,
+        "peak_c": {
+          "edge": 57.0,
+          "junction": 84.0,
+          "mem": 76.0
+        },
+        "samples": 476,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "85b51bf84b8e8e93def2ff3d9972e01fe2d4eb29144afa9ea6d5afde2e5ec5ef",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "length",
+          "digest": "badf731131def3dba478490ef544411e289be75905e7f0592720f3a4f5d4b7f2",
+          "output_tokens": 24
+        },
+        {
+          "name": "history3",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "length",
+          "digest": "d5a0dbbbc5f62de149057fe6f49388379e63d7a4932b6a3daad2297d21e0c21f",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "ee3441de771eed1fa23a967b006280603491448e8ba2bb8af8c162b7b5d3347b",
+          "output_tokens": 6
+        },
+        {
+          "name": "flow-read_file",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "43a6cbf0b36354ef6e87a2775d7ed517570821d2ef3a7455c18d879c35009e53",
+          "output_tokens": 46
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    },
+    "zero": {
+      "design": "Use reasoning strength zero in the instructions, with the recipient grammar.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-zero, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 48.056,
+        "error": null,
+        "peak_c": {
+          "edge": 56.0,
+          "junction": 84.0,
+          "mem": 76.0
+        },
+        "samples": 475,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history3",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "flow-read_file",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "stop",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 4
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    },
+    "roles": {
+      "design": "Also remove the self recipient from the instructions. Retain the recipient grammar.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-roles, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 47.859,
+        "error": null,
+        "peak_c": {
+          "edge": 57.0,
+          "junction": 82.0,
+          "mem": 76.0
+        },
+        "samples": 473,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history3",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "flow-read_file",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "stop",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 4
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    },
+    "action": {
+      "design": "Use roles plus an instruction to call tools directly for actions and answer the user otherwise.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-action, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 47.637,
+        "error": null,
+        "peak_c": {
+          "edge": 56.0,
+          "junction": 81.0,
+          "mem": 76.0
+        },
+        "samples": 471,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history3",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "flow-read_file",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "stop",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 4
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    },
+    "both": {
+      "design": "Use roles and the empty thought together.",
+      "binary": "398215bc3b3787cd13865d81e4deda27d67e26da7bef9d7534894cb497fb41ea",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 layout-both, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+      "guard": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 47.232,
+        "error": null,
+        "peak_c": {
+          "edge": 56.0,
+          "junction": 83.0,
+          "mem": 76.0
+        },
+        "samples": 467,
+        "signal": 15,
+        "target_c": 77
+      },
+      "requests": [
+        {
+          "name": "history0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 4,
+          "calls": [],
+          "finish": "stop",
+          "digest": "6a7461bdb367ef6945ed21e9bc980aaf32b2d50db6638906294a6e981a73996b",
+          "output_tokens": 6
+        },
+        {
+          "name": "history1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "85b51bf84b8e8e93def2ff3d9972e01fe2d4eb29144afa9ea6d5afde2e5ec5ef",
+          "output_tokens": 6
+        },
+        {
+          "name": "history2",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "badf731131def3dba478490ef544411e289be75905e7f0592720f3a4f5d4b7f2",
+          "output_tokens": 6
+        },
+        {
+          "name": "history3",
+          "valid": false,
+          "correct": false,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [],
+          "finish": "length",
+          "digest": "7e09e12aa56148fe200ce1876b8e72ad40e7e50e10f52fd9c8f81959d37f2b69",
+          "output_tokens": 24
+        },
+        {
+          "name": "history4",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 5,
+          "calls": [],
+          "finish": "stop",
+          "digest": "ee3441de771eed1fa23a967b006280603491448e8ba2bb8af8c162b7b5d3347b",
+          "output_tokens": 6
+        },
+        {
+          "name": "flow-read_file",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "43a6cbf0b36354ef6e87a2775d7ed517570821d2ef3a7455c18d879c35009e53",
+          "output_tokens": 46
+        },
+        {
+          "name": "flow-patch",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "patch"
+          ],
+          "finish": "tool_calls",
+          "digest": "1c58258e2c14edb3d4d68de899ccb05641f3e2a2d939b7b4cb7d5d629e412594",
+          "output_tokens": 92
+        },
+        {
+          "name": "flow-terminal",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "terminal"
+          ],
+          "finish": "tool_calls",
+          "digest": "d896f3b49f25c19fd18d994485e361fa320f9df7b7f4f43d3b1cbd6ccefc960f",
+          "output_tokens": 44
+        },
+        {
+          "name": "flow-report",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 2,
+          "calls": [],
+          "finish": "stop",
+          "digest": "71612325a54289f35e5120bccd78d8a6248c2f6f1d3b46acd6ebe68055c8c104",
+          "output_tokens": 5
+        },
+        {
+          "name": "plain0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "call0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "call1",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 0,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "215caa83780eda62b53f306ca8c6c1c5f5bd8c3d9508c0efbcd8ae8a7f806fdc",
+          "output_tokens": 45
+        },
+        {
+          "name": "after0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 3,
+          "calls": [],
+          "finish": "stop",
+          "digest": "0d6a9b217a0dee3ddcfecfd69a40b22f484b259ae387ec74d33bd9832c9ab8a1",
+          "output_tokens": 5
+        },
+        {
+          "name": "json0",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 14,
+          "calls": [],
+          "finish": "stop",
+          "digest": "9937e85ed8bf2455afd0abf28080e4fb31b47ce99ba7b0431a5c7f702ae2a66e",
+          "output_tokens": 10
+        },
+        {
+          "name": "call-with-schema",
+          "valid": true,
+          "correct": true,
+          "reason_characters": 0,
+          "characters": 49,
+          "calls": [
+            "read_file"
+          ],
+          "finish": "tool_calls",
+          "digest": "9bf2badddba64a0fd50c9cc8aa3f027a57cad28a62a1886e2f17bb3e3ad5e895",
+          "output_tokens": 62
+        }
+      ]
+    }
+  }
+}

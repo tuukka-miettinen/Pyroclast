@@ -1,0 +1,4 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 release4, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 8",
+  "executable_sha256": "687afdc67b288bcb9fd5c542c5e32b744a20f06d9915b8fcfd77911fe4476c9e"
+}

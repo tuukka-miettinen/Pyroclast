@@ -1,0 +1,464 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 meter, GPU guard 90 C stop",
+  "args": "--model muse --ctx 262144 --reserve 1.25 --copy 0",
+  "binary": "3aaeb0d41355e035ca76baa7cec9d46df1f1e6506324edb4420ad62d1bf0e218",
+  "source_text_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "guard": {
+    "child_status": 0,
+    "cutoff_c": 90,
+    "elapsed_s": 352.807,
+    "error": null,
+    "peak_c": {
+      "edge": 60.0,
+      "junction": 85.0,
+      "mem": 82.0
+    },
+    "samples": 3517,
+    "signal": null,
+    "target_c": 77
+  },
+  "flat": 0.7,
+  "method": "Synthetic Rust CLI build with DFlash enabled and copy disabled. Greedy continuations at each prefix length, then reversed. Assertions cover full token sequences at fixed length. Fresh counts exclude any matching prefix of the last generated text.",
+  "per_prefix": [
+    {
+      "prefix": 4096,
+      "cached": 0,
+      "fresh": 4096,
+      "prompt_s": 3.707,
+      "decode": [
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 387,
+          "s": 1.19005
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 286,
+          "s": 1.254417
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 32,
+          "rows": 313,
+          "s": 1.501628
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 34,
+          "rows": 201,
+          "s": 1.560834
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 44,
+          "rows": 175,
+          "s": 2.027695
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 44,
+          "rows": 175,
+          "s": 2.049972
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 34,
+          "rows": 201,
+          "s": 1.635918
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 32,
+          "rows": 313,
+          "s": 1.619305
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 286,
+          "s": 1.35635
+        },
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 387,
+          "s": 1.318129
+        }
+      ]
+    },
+    {
+      "prefix": 16384,
+      "cached": 4101,
+      "fresh": 12283,
+      "prompt_s": 13.937,
+      "decode": [
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 24,
+          "rows": 383,
+          "s": 1.296219
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 26,
+          "rows": 306,
+          "s": 1.353365
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 270,
+          "s": 1.376008
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 33,
+          "rows": 198,
+          "s": 1.628849
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 40,
+          "rows": 160,
+          "s": 1.958081
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 40,
+          "rows": 160,
+          "s": 1.970011
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 33,
+          "rows": 198,
+          "s": 1.647094
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 270,
+          "s": 1.397801
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 26,
+          "rows": 306,
+          "s": 1.382468
+        },
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 24,
+          "rows": 383,
+          "s": 1.340877
+        }
+      ]
+    },
+    {
+      "prefix": 32768,
+      "cached": 16388,
+      "fresh": 16380,
+      "prompt_s": 20.268,
+      "decode": [
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 17,
+          "rows": 272,
+          "s": 0.970943
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 18,
+          "rows": 221,
+          "s": 0.998049
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 22,
+          "rows": 213,
+          "s": 1.186176
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 28,
+          "rows": 165,
+          "s": 1.416571
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 39,
+          "rows": 153,
+          "s": 1.939585
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 39,
+          "rows": 153,
+          "s": 1.958017
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 28,
+          "rows": 165,
+          "s": 1.455001
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 22,
+          "rows": 213,
+          "s": 1.228917
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 18,
+          "rows": 221,
+          "s": 1.054865
+        },
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 17,
+          "rows": 272,
+          "s": 1.062882
+        }
+      ]
+    },
+    {
+      "prefix": 65536,
+      "cached": 32784,
+      "fresh": 32752,
+      "prompt_s": 50.494,
+      "decode": [
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 24,
+          "rows": 374,
+          "s": 1.850127
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 315,
+          "s": 1.836484
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 263,
+          "s": 1.87187
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 36,
+          "rows": 216,
+          "s": 2.286211
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 44,
+          "rows": 176,
+          "s": 2.73549
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 44,
+          "rows": 176,
+          "s": 2.745364
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 36,
+          "rows": 216,
+          "s": 2.315186
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 27,
+          "rows": 263,
+          "s": 1.921835
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 315,
+          "s": 1.877098
+        },
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 24,
+          "rows": 374,
+          "s": 1.923717
+        }
+      ]
+    },
+    {
+      "prefix": 131072,
+      "cached": 65537,
+      "fresh": 65535,
+      "prompt_s": 163.722,
+      "decode": [
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 23,
+          "rows": 344,
+          "s": 2.270599
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 23,
+          "rows": 306,
+          "s": 2.26563
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 238,
+          "s": 2.384499
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 29,
+          "rows": 169,
+          "s": 2.180207
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 36,
+          "rows": 143,
+          "s": 2.670951
+        },
+        {
+          "width": 4,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 36,
+          "rows": 143,
+          "s": 2.642252
+        },
+        {
+          "width": 6,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 29,
+          "rows": 169,
+          "s": 2.180731
+        },
+        {
+          "width": 10,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 25,
+          "rows": 238,
+          "s": 2.220142
+        },
+        {
+          "width": 16,
+          "min_probability": 0.08,
+          "tokens": 128,
+          "passes": 23,
+          "rows": 306,
+          "s": 2.249651
+        },
+        {
+          "width": 16,
+          "min_probability": 0.02,
+          "tokens": 128,
+          "passes": 23,
+          "rows": 344,
+          "s": 2.267636
+        }
+      ]
+    }
+  ]
+}
