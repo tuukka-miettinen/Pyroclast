@@ -371,7 +371,12 @@ template <class Which, class Out> DEV void mix_pmul(const FormatArgs& a, int t0,
         for (int i = 0; i < 4; ++i) acc.c[j][i] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll 1
     for (int k0 = 0; k0 < K; k0 += 32) {
+#if defined(__linux__) && defined(__gfx1100__) && !RDNA2 && !RDNA4
+        // Loading all four inputs at once spills registers in both mixed prompt kernels on Clang 21.
+#pragma unroll 2
+#else
 #pragma unroll
+#endif
         for (int i = 0; i < 4; ++i) {                      // a lane fetches 8 columns of 4 tokens and 32 of one row
             const int q = l + i * 128, t = q >> 2, off = (q & 3) * 8;
             f16x8 v = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -398,6 +403,10 @@ template <class Which, class Out> DEV void mix_pmul(const FormatArgs& a, int t0,
         if (tw < cnt)
 #pragma unroll
         for (int st = 0; st < 2; ++st) {
+#if defined(__linux__) && defined(__gfx1100__) && !RDNA2 && !RDNA4
+            // Keep the operands of the two steps separate without a workgroup barrier.
+            __builtin_amdgcn_sched_barrier(0);
+#endif
             Operand fa[4], fb[4];
 #if RDNA4
             const int half = (l >> 4) & 1;                 // a lane needs only its 8 of the 16 columns

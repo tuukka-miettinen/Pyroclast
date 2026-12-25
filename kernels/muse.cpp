@@ -244,6 +244,10 @@ template <int FMT, int ROWS, class Out> DEV void pmul(const MulArgs& a, Out out)
         if (tw < cnt)
 #pragma unroll
         for (int st = 0; st < 2; ++st) {
+#if defined(__linux__) && defined(__gfx1100__) && !RDNA2 && !RDNA4
+            // Clang 21 spills K6T operands if the two steps overlap. This only constrains scheduling.
+            if constexpr (FMT == K6T && ROWS == 128) __builtin_amdgcn_sched_barrier(0);
+#endif
             Operand fa[4], fb[4];
 #if RDNA4
             const int half = (l >> 4) & 1;                 // a lane needs only its 8 of the 16 columns
