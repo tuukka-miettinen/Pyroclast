@@ -57,7 +57,7 @@ const SSD_CHUNK: usize = 8192; // the longest chunk of a prompt if some experts 
 const MAX_PARTS: usize = 12; // of the staging ring while a prompt is read
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const SEEN: usize = 2048; // pairs the draft head attends to
-const SHORT: usize = 32768; // the draft head only proposes the most common tokens: the first rows of the output head
+use super::model::{FEW, SHORT}; // the draft head only proposes the most common tokens: the first rows of the output head
 const KV_BLOCK: usize = 8 * KV_POS * 1280;
 /// Bytes of a block of 4096 positions of context. Keys and values at 4 bits are Qwen4's alone.
 fn kv_block(kv: Kv) -> Result<usize, String> { if kv == Kv::F16 { Ok(KV_BLOCK) } else { Err(format!("--kv {}: NemoChonk keeps its keys and values as f16 only", kv.name())) } }
@@ -145,7 +145,7 @@ include!("dflash.rs");
 kernels! {
     flash_tap flash_pack flash_history flash_linear flash_rows2 flash_rows4 flash_norm flash_conv flash_act flash_heads flash_attention flash_embed
     d_pack_gdp d_pack_prep d_pack_dot d_pack_soft d_pack_val d_pack_sum d_pack_best d_pack_score d_pack_hist d_pack_pick d_pack_count d_pack_emit
-    d_wide p_wide d_embed d_route d_table
+    d_few d_wide p_wide d_embed d_route d_table
     d_merge d_gdp p_gemm p_gemm_act p_gate p_route p_expert1 p_expert2 p_expert1_wide p_expert2_wide p_merge p_conv p_gdp p_gdp_blocks p_gdp_scan p_gdp_exact p_attn_exact p_gdp_norm d_attn_prep p_attn_prep d_idx_norm
     p_idx_norm p_idx_score p_idx_tiles p_prep_tiles p_dot_tiles t_row a_dot a_soft a_val d_attn_sum p_attn_sum t_hist t_pick t_count t_emit v_put s_adjust s_max s_gum s_sum s_pick d_token
     d_copy d_flag d_stamp m_gather m_norm m_norm_many m_norm_half m_max m_sum m_pick
@@ -1367,8 +1367,20 @@ impl Engine {
         s.launch(k.d_merge,(w,1),256,&Merge { route:sc.route, part:sc.part, flag:0, cpu:0, norm:q.norm, out:sc.conv, seq:0, eps });
         self.gemv(&q.up,sc.conv,sc.uu,width);
         s.launch(k.m_norm,(w,1),256,&Norm { u1:sc.us, u2:sc.uu, n1:d.norm, o1:sc.dh, ..nm });
-        self.gemv(&Mat { n: SHORT, ..self.m.head },sc.dh,sc.vocab,width);
-        self.guess_head(width, SHORT, sc.token, p(self.guess_at(0)));
+        self.draft_head(d, width, sc.token, p(self.guess_at(0)));
+    }
+
+    fn draft_head(&self, d: &Draft, width: usize, token: Ptr, host: Ptr) {
+        let sc = &self.sc;
+        // d_few projects one row. Grouped guesses share one read of the Q8 weights across rows.
+        let vocab = if let (1, Some((w, by))) = (width, d.few) {
+            self.main.launch(self.k.d_few, (groups(FEW, 4), 1), 32, &Gemv { w, s: by, x: sc.dh, y: sc.vocab, rows: FEW as i32 });
+            FEW
+        } else {
+            self.gemv(&Mat { n: SHORT, ..self.m.head }, sc.dh, sc.vocab, width);
+            SHORT
+        };
+        self.guess_head(width, vocab, token, host);
     }
 
     fn guess_head(&self, rows: usize, vocab: usize, token: Ptr, host: Ptr) {
@@ -1405,8 +1417,7 @@ impl Engine {
         s.launch(k.d_merge, (1, 1), 256, &Merge { route: sc.route, part: sc.part, flag: 0, cpu: 0, norm: q.norm, out: sc.conv, seq: 0, eps });
         self.gemv(&q.up, sc.conv, sc.uu, 1);
         s.launch(k.m_norm, (1, 1), 256, &Norm { u1: sc.us, u2: sc.uu, n1: d.norm, o1: sc.dh, ..nm });
-        self.gemv(&Mat { n: SHORT, ..self.m.head }, sc.dh, sc.vocab, 1);
-        self.guess_head(1, SHORT, out, host);
+        self.draft_head(d, 1, out, host);
     }
     /// Guesses up to `most` tokens after `input`, going on while the chance that all of them are right is good enough.
     /// Returns where the pass finds [input, guesses], and the guesses with the draft head's own confidence.

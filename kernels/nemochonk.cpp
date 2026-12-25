@@ -345,13 +345,26 @@ KERNEL WG(256) void d_merge(MergeArgs a) {
         if (l == 0) while ((i32)(host_load(a.flag) - a.seq) < 0) __builtin_amdgcn_s_sleep(1);
         barrier();
     }
-    f32 v[3], s = 0;
+    // Everything is loaded at once, also what an expert outside VRAM left from before, and then added only where it counts:
+    // a branch around each load would make each wait for the one before.
+    f32 v[3] = {0, 0, 0}, s = 0, w[KX], q[KX][3], nm[3];
+    bool on[KX];
+    if (cold)
+#pragma unroll
+        for (int i = 0; i < 3; ++i) v[i] = a.cpu[t * L + l + i * 256];
+#pragma unroll
+    for (int k = 0; k < KX; ++k) { on[k] = route->slots[k] >= 0; w[k] = route->wts[k]; }
+#pragma unroll
+    for (int k = 0; k < KX; ++k)
+#pragma unroll
+        for (int i = 0; i < 3; ++i) q[k][i] = part[k * L + l + i * 256];
+#pragma unroll
+    for (int i = 0; i < 3; ++i) nm[i] = a.norm[l + i * 256];
 #pragma unroll
     for (int i = 0; i < 3; ++i) {
-        const int r = l + i * 256;
-        f32 x = cold ? a.cpu[t * L + r] : 0.0f;
+        f32 x = v[i];
 #pragma unroll
-        for (int k = 0; k < KX; ++k) if (route->slots[k] >= 0) x += route->wts[k] * part[k * L + r];
+        for (int k = 0; k < KX; ++k) { const f32 y = x + w[k] * q[k][i]; x = on[k] ? y : x; }
         v[i] = x;
         s += x * x;
     }
@@ -363,7 +376,7 @@ KERNEL WG(256) void d_merge(MergeArgs a) {
     for (int i = 0; i < 8; ++i) s += sums[i];
     s = rsqrt(s / L + a.eps);
 #pragma unroll
-    for (int i = 0; i < 3; ++i) a.out[t * L + l + i * 256] = v[i] * s * a.norm[l + i * 256];
+    for (int i = 0; i < 3; ++i) a.out[t * L + l + i * 256] = v[i] * s * nm[i];
 }
 
 // ================================================================ GDP (gated delta product), decode
@@ -1246,7 +1259,7 @@ DEV void a_dot_row(const AttnArgs& a) {
     }
     const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
     f32* out = a.dots + (i64)t * AH * TOPN;
-#pragma unroll 2
+#pragma unroll 4
     for (int i = i0; i < i1; ++i) {
         const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
         const f16x8 k = *(const f16x8*)(kv_k(a.kv, a.layer, p) + lane * 8);
@@ -1375,11 +1388,7 @@ DEV void a_val_row(const AttnArgs& a) {
     for (int h = 0; h < heads; ++h) acc[h][0] = acc[h][1] = (f32x4){0, 0, 0, 0};
     const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
     const f32* dots = a.dots + ((i64)t * AH + first) * TOPN;
-#if defined(__gfx1100__) && !RDNA4 && !RDNA2
-#pragma unroll 4
-#else
-#pragma unroll 2
-#endif
+#pragma unroll 8
     for (int i = i0; i < i1; ++i) {
         const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
         const f16x8 v = *(const f16x8*)(kv_v(a.kv, a.layer, p) + lane * 8);
@@ -1396,6 +1405,7 @@ template <class F> DEV void attn_sum(const AttnArgs& a) {
     const int t = gidy(), d = gid() * 256 + tid(), n = keys_of(a, t);
     const int chunks = (TOPN + a.chunk - 1) / a.chunk, used = (n + a.chunk - 1) / a.chunk;
     f32 s = 0;
+#pragma unroll 8
     for (int c = 0; c < used; ++c) s += a.part[((i64)t * chunks + c) * AH * AD + d];
     ((F*)a.y)[(i64)t * AH * AD + d] = (F)s;
 }
@@ -1803,6 +1813,8 @@ template <class F> DEV void norm_many(const PNormArgs& a) {
 }
 KERNEL WG(256) void m_norm_many(PNormArgs a) { norm_many<f32>(a); }
 KERNEL WG(256) void m_norm_half(PNormArgs a) { norm_many<f16>(a); }
+// The draft head's look at the first rows of the output head, in 4 bits (see `few` in model.rs): the model checks every guess anyway.
+KERNEL WG(32) void d_few(GemvArgs a) { gemv<MX4, 32, 3, 4, 1, false>(a.w, a.s, a.x, gid(), a.rows, [&](int r, f32 v) { a.y[r] = v; }); }
 // Softmax sums of the n groups s_max looked at, for the probability of a guess.
 // For `pyroclast probe`: one MXFP4 expert layer per launch.
 KERNEL WG(32) void x_mx1(GemvArgs a) { gemv<MX4, 8, 3, 16, 1, true>(a.w, a.s, a.x, gid(), a.rows, [&](int r, f32 v) { a.y[r] = v; }); }

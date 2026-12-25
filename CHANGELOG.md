@@ -4,6 +4,11 @@ Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from versio
 
 ## Unreleased
 
+**Faster**
+- NemoChonk writes faster right after the start: the busiest experts are on the card before the first word (about 8% in the first round of chats on a 24 GB card, 4% with 16 GB, simulated). On cards with more than
+  18 GB its draft head also chooses among four times as many words, which makes it 2 to 3% faster after that. The model still checks every guess, so the text is as exact as before.
+  By [CodeXTF2](https://github.com/AlienTekOrigin/Pyroclast/pull/68). [Measurements](docs/bench-results/2026-12-25-nemochonk-first-words/README.md).
+
 **New**
 - DeepSeek V4.1 Flash: the attention for prompts on matrix units, which made RDNA 3 faster in 0.5.11, now also exists for RDNA 4 (RX 9000). Its results are checked, its speed is not measured yet, so it is
   off unless `PYROCLAST_MATRIX_ATTN=1` is set. [How to try it](docs/HARDWARE.md#deepseek-on-an-rx-9000-card-testers-wanted).

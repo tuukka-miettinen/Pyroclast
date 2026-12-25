@@ -298,7 +298,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         // the draft head lies next to the model: models\NemoChonk-MTP
         let dir = match a.str("draft") { _ if flash.is_some() => None, Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.parent().map(|p| p.join("NemoChonk-MTP")).filter(|d| d.is_dir()) };
         let dg = dir.map(|d| gguf::Gguf::open_draft(&d)).transpose()?;
-        let mut m = nemochonk::model::Model::load(&g, dg.as_ref(), 16)?;
+        let mut m = nemochonk::model::Model::load(&g, dg.as_ref(), 16, card > 18.0)?;
         if let Some(dir) = flash {
             let f = nemochonk::engine::Flash::load(std::path::Path::new(dir), parallel)?;
             eprintln!("  DFlash2: linear BF16 proposals, 64 recent target positions");

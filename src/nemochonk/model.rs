@@ -17,6 +17,9 @@ pub const DSA: [usize; 8] = [3, 7, 12, 17, 22, 27, 32, 36];
 const NO_FFN: [usize; 8] = [2, 6, 11, 16, 21, 26, 31, 35];
 const DENSE: [usize; 4] = [0, 1, 38, 39];
 pub const GDIM: usize = 18528;
+/// For every expert, layer by layer: 255 times the root of the share of words that choose it, counted in 50 answers about many things in
+/// twelve languages. So that the busy ones are in VRAM before the first word.
+static USAGE: &[u8; MOE * EXPERTS] = include_bytes!("usage.bin");
 /// The keep16 cut: some quants (unsloth's) keep tensors this small at F32; mat() converts them instead of refusing.
 const KEEP16: usize = 65_536;
 
@@ -44,7 +47,15 @@ pub enum Ffn { None, Dense(Mat, Mat), Moe(Moe) }
 pub struct Block { pub mixer: Mixer, pub ffn: Ffn, pub aread: ReadOp, pub awrite: WriteOp, pub fread: ReadOp, pub fwrite: WriteOp }
 
 /// The draft head ("MTP"): one more attention + MoE block that guesses the next token from the model's last hidden state.
-pub struct Draft { pub e_norm: Ptr, pub h_norm: Ptr, pub join: Mat, pub attn_norm: Ptr, pub attn: Attn, pub ffn_norm: Ptr, pub moe: Moe, pub norm: Ptr }
+pub struct Draft { pub e_norm: Ptr, pub h_norm: Ptr, pub join: Mat, pub attn_norm: Ptr, pub attn: Attn, pub ffn_norm: Ptr, pub moe: Moe, pub norm: Ptr,
+    /// On cards with room for it: weights and scales of the output head's first `FEW` rows in MXFP4. Only for guesses, which the model checks: half the bits, twice
+    /// the tokens in the same time.
+    pub few: Option<(Ptr, Ptr)> }
+/// Rows of the output head that the draft head looks at: the most common tokens. With 32,768 in 8 bits 52 guesses in 100 were right, with these 57.
+pub const FEW: usize = 131072;
+/// On smaller cards the draft head looks at so many rows of the output head itself. There the copy's 214 MB are worth more as places for
+/// experts: with 16 GB (simulated) it wrote 142 instead of 146 tok/s.
+pub const SHORT: usize = 32768;
 
 pub struct Model {
     pub flash: Option<super::engine::Flash>,
@@ -195,7 +206,8 @@ fn run_all(g: &Gguf, mut jobs: Vec<Job>, threads: usize, store: &Store, embed: *
 }
 
 impl Model {
-    pub fn load(g: &Gguf, draft: Option<&Gguf>, threads: usize) -> Result<Model, String> {
+    /// `roomy`: the card has room for `Draft::few`.
+    pub fn load(g: &Gguf, draft: Option<&Gguf>, threads: usize, roomy: bool) -> Result<Model, String> {
         match g.meta.get("general.architecture") {
             Some(gguf::Value::Str(s)) if s == b"nemochonk" => {}
             a => return Err(format!("Pyroclast only runs the nemochonk architecture, this file is {a:?}")),
@@ -256,7 +268,7 @@ impl Model {
         mem::told(host, 0, t);
         let mut later = [l.run(threads, embed)?, vec![]];
         let mut vram = l.v.total;
-        let draft = match draft { None => None, Some(g) => { let (d, n, jobs) = Draft::load(g, threads)?; vram += n; later[1] = jobs; Some(d) } };
+        let draft = match draft { None => None, Some(g) => { let (mut d, n, jobs) = Draft::load(g, threads)?; vram += n; later[1] = jobs; if roomy { d.few = Some(few(&l.s, &head, threads, &mut vram)); } Some(d) } };
         let eps = match g.meta.get("nemochonk.attention.layer_norm_rms_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
         let ctx = g.int("nemochonk.context_length").unwrap_or(1 << 20) as usize;
         Ok(Model { flash: None, draft, blocks, head, head_read, embed_dev, store: Store::none(), names: vec![], source: None, later, host, eps, ctx, vram })
@@ -313,10 +325,56 @@ impl Model {
     pub fn mark(&self) -> u32 { 0 }
     pub fn cost(&self) -> (f64, f64) { super::experts::COST }
     /// How often each expert is used, if that is known before the first word.
-    pub fn usual() -> Option<Vec<f32>> { None }
+    pub fn usual() -> Option<Vec<f32>> { Some(USAGE.iter().map(|&x| (x as f32 / 255.0).powi(2)).collect()) }
     pub fn timed(&self) -> Option<(f64, f64)> { Some(super::experts::TIMED) }
     pub fn weights(&self, id: usize) -> *const u8 { self.expert(id) }
     pub fn expert(&self, id: usize) -> *const u8 { self.store.at(id) }
+}
+
+/// 32 weights of Q8_0 (`unit` times whole numbers) as a block of MXFP4: its 16 bytes, and the exponent of the power of two that fits best.
+fn four_bits(q: &[i8], unit: f32) -> ([u8; 16], u8) {
+    const SIZE: [f32; 8] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+    const HALFWAY: [f32; 7] = [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0];
+    let most = q.iter().map(|x| x.unsigned_abs()).max().unwrap() as f32 * unit.abs();
+    if most == 0.0 { return ([0; 16], 1); }
+    let top = (most / 6.0).log2().ceil().clamp(-125.0, 120.0) as i32;
+    let fit = |e: i32| {
+        let (by, mut c, mut off) = (unit * (-e as f32).exp2(), [0u8; 32], 0.0);
+        for (c, &q) in c.iter_mut().zip(q) {
+            let v = q as f32 * by;
+            let k = HALFWAY.iter().map(|&h| (v.abs() > h) as u8).sum::<u8>();
+            off += (v.abs() - SIZE[k as usize]).powi(2);
+            *c = k | ((v < 0.0) as u8) << 3;
+        }
+        (off * (2.0 * e as f32).exp2(), e, c)
+    };
+    let (a, b) = (fit(top - 1), fit(top));
+    let (_, e, c) = if a.0 < b.0 { a } else { b };
+    (std::array::from_fn(|i| c[i] | c[i + 16] << 4), (e + 127) as u8)
+}
+/// `Draft::few`, made from the head as it lies in VRAM, whatever the file has. `s`: the loader's stream, since one more would share a queue with the others.
+fn few(s: &Stream, head: &Mat, threads: usize, vram: &mut usize) -> (Ptr, Ptr) {
+    let (nw, ns) = (FEW * H, FEW * H / 32);
+    let (mut w, mut sc, mut to, mut ts) = (vec![0i8; nw], vec![0u16; ns], vec![[0u8; 16]; ns], vec![0u8; ns]);
+    s.copy_d2h(w.as_mut_ptr() as _, head.w, nw);
+    s.copy_d2h(sc.as_mut_ptr() as _, head.s, ns * 2);
+    s.sync();
+    let part = ns.div_ceil(threads.max(1));
+    std::thread::scope(|t| for (((w, sc), to), ts) in w.chunks(part * 32).zip(sc.chunks(part)).zip(to.chunks_mut(part)).zip(ts.chunks_mut(part)) {
+        t.spawn(move || {
+            let mut unit = vec![0f32; sc.len().next_multiple_of(16)];
+            let mut half = sc.to_vec(); half.resize(unit.len(), 0);
+            unsafe { crate::cpu::half_to_f32(half.as_ptr(), unit.as_mut_ptr(), unit.len()) };
+            for (i, q) in w.chunks_exact(32).enumerate() { (to[i], ts[i]) = four_bits(q, unit[i]); }
+        });
+    });
+    let mut v = Vram::new();
+    let at = (v.get(nw / 2), v.get(ns));
+    s.copy_h2d(at.0, to.as_ptr() as _, nw / 2);
+    s.copy_h2d(at.1, ts.as_ptr(), ns);
+    s.sync();
+    *vram += v.total;
+    at
 }
 
 impl Draft {
@@ -326,7 +384,7 @@ impl Draft {
         let mut l = Loader { g, jobs: vec![], v: Vram::new(), s: Stream::new() };
         let d = Draft {
             e_norm: l.floats(&n("nextn.enorm"))?, h_norm: l.floats(&n("nextn.hnorm"))?, join: l.mat(&[(n("nextn.eh_proj"), H)], 2 * H)?, attn_norm: l.floats(&n("attn_norm"))?,
-            attn: l.attn(b, 0)?, ffn_norm: l.floats(&n("ffn_norm"))?, moe: l.moe(b, 0, false)?, norm: l.floats(&n("nextn.shared_head_norm"))?,
+            attn: l.attn(b, 0)?, ffn_norm: l.floats(&n("ffn_norm"))?, moe: l.moe(b, 0, false)?, norm: l.floats(&n("nextn.shared_head_norm"))?, few: None,
         };
         l.experts(b, MOE)?;
         let later = l.run(threads, std::ptr::null_mut())?;
@@ -445,7 +503,7 @@ fn q8_0(x: &[f32]) -> (Vec<u8>, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dec_el, q8_0, q8_block};
+    use super::{dec_el, four_bits, q8_0, q8_block};
     use crate::gguf;
 
     #[test]
@@ -485,5 +543,17 @@ mod tests {
                 assert_eq!(v.map(|x| x as u8), q[b * 32..b * 32 + 32]);
             }
         }
+    }
+
+    #[test] fn weights_in_four_bits() {
+        let lut = [0.0f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+        let back = |b: &([u8; 16], u8)| -> Vec<f32> { (0..32).map(|i| { let c = b.0[i % 16] >> (i / 16 * 4) & 15; lut[c as usize & 7] * if c > 7 { -1.0 } else { 1.0 } * (b.1 as f32 - 127.0).exp2() }).collect() };
+        // what the format can hold comes back as it was
+        let q: Vec<i8> = (0..32).map(|i| [0, 8, 16, 24, 32, 48, 64, 96][i % 8] * if i % 3 == 0 { -1 } else { 1 }).collect();
+        for unit in [1.0 / 16.0, 0.25, 1.0 / 4096.0] { assert_eq!(back(&four_bits(&q, unit)), q.iter().map(|&x| x as f32 * unit).collect::<Vec<_>>()); }
+        // anything else to within half a step, a third of the largest at most
+        let q: Vec<i8> = (0..32).map(|i| (i * 53 % 255 - 127) as i8).collect();
+        for unit in [0.00031f32, 0.0177, -0.002] { for (a, &b) in back(&four_bits(&q, unit)).iter().zip(&q) { assert!((a - b as f32 * unit).abs() <= 127.0 * unit.abs() / 3.0); } }
+        assert_eq!(back(&four_bits(&[0; 32], 0.5)), vec![0.0; 32]);
     }
 }
