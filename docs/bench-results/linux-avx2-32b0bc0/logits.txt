@@ -1,0 +1,6 @@
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 47.0 GiB of RAM in 6.0 s
+  weights loaded after 24.5 s (4.44 GiB in VRAM)
+  ready after 25.5 s: 5485 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+16 rows of 262144 logits in new.prefill
+Warning: Resource leak detected by SharedSignalPool, 20699 Signals leaked.

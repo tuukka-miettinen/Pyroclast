@@ -57,7 +57,14 @@ struct VLookArgs { const f16* q; const f16* k; const f16* v; f32* s; f16* p; f32
 // (a + a') * (b + b') without a' * b', which is below what f32 resolves
 
 KERNEL WG(256) void v_dot(VLookArgs a) {
-    LDS Tile<128, 128, 32> m;
+    // On Mainframe, staging 32 columns of a Muse head at once spills
+    // registers. Keep the same six 16-column products in the same order.
+#if VK == 96 && defined(__linux__) && defined(__gfx1100__) && !RDNA2 && !RDNA4
+    constexpr int KS = 16;
+#else
+    constexpr int KS = 32;
+#endif
+    LDS Tile<128, 128, KS> m;
     const int h = gid() / (VQ / 128), t0 = gid() % (VQ / 128) * 128, r0 = gidy() * 128;
     Acc<4, 2> c, rest;
     const f16* q = a.q + ((i64)h * a.n + a.q0) * VK;
@@ -65,10 +72,10 @@ KERNEL WG(256) void v_dot(VLookArgs a) {
     const i64 left = (i64)a.n * 16 * VK;
     auto xr = [&](int t) { return q + (i64)(t0 + t) * VK; };
     auto xl = [&](int t) { return q + left + (i64)(t0 + t) * VK; };
-    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xr, c);
-    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)(k + left), 0, VK, r0, a.n, a.cnt - t0, xr, rest);
+    gemm<F16P, 2, 4, 4, 2, KS>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xr, c);
+    gemm<F16P, 2, 4, 4, 2, KS>(m, (const u8*)(k + left), 0, VK, r0, a.n, a.cnt - t0, xr, rest);
     plus(c, rest);
-    gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
+    gemm<F16P, 2, 4, 4, 2, KS>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
     plus(c, rest);
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * VQ + t0 + t) * a.np + r0 + r] = v * VSCALE; });
 }

@@ -1,0 +1,401 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+  "marker": "mainframe deepseek code",
+  "rounds": 2,
+  "slots": 8,
+  "complete": true,
+  "runs": [
+    {
+      "round": 1,
+      "size_k": 1,
+      "clients": 1,
+      "fresh": 1068,
+      "cached": 0,
+      "tps": 180.0882893366686,
+      "launch_skew_s": 0.0,
+      "first_s": 5.930424481979571,
+      "median_s": 5.930424481979571,
+      "last_s": 5.930424481979571,
+      "prefill_batches": 0,
+      "prompts": [
+        1068
+      ],
+      "server_prompt_ms": [
+        5835.3
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 1,
+      "clients": 2,
+      "fresh": 2136,
+      "cached": 0,
+      "tps": 319.28992446207036,
+      "launch_skew_s": 0.00010188203305006027,
+      "first_s": 6.689765222021379,
+      "median_s": 6.689804947032826,
+      "last_s": 6.6898446720442735,
+      "prefill_batches": 1,
+      "prompts": [
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        6546.6,
+        6546.4
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 1,
+      "clients": 4,
+      "fresh": 4272,
+      "cached": 0,
+      "tps": 376.26819643255106,
+      "launch_skew_s": 0.0003476669662632048,
+      "first_s": 11.353278950962704,
+      "median_s": 11.353385572467232,
+      "last_s": 11.353603733994532,
+      "prefill_batches": 2,
+      "prompts": [
+        1068,
+        1068,
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        11202.2,
+        11202.2,
+        11202.4,
+        11202.2
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 1,
+      "clients": 8,
+      "fresh": 8544,
+      "cached": 0,
+      "tps": 439.04788557848576,
+      "launch_skew_s": 0.0007688309997320175,
+      "first_s": 19.394088157976512,
+      "median_s": 19.394244358001743,
+      "last_s": 19.460291873954702,
+      "prefill_batches": 3,
+      "prompts": [
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        19233.1,
+        19233.1,
+        19222.3,
+        19233.0,
+        19233.3,
+        19202.1,
+        19212.2,
+        19233.0
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 4,
+      "clients": 1,
+      "fresh": 4188,
+      "cached": 0,
+      "tps": 513.3973296761237,
+      "launch_skew_s": 0.0,
+      "first_s": 8.157424586999696,
+      "median_s": 8.157424586999696,
+      "last_s": 8.157424586999696,
+      "prefill_batches": 0,
+      "prompts": [
+        4188
+      ],
+      "server_prompt_ms": [
+        8111.6
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 4,
+      "clients": 2,
+      "fresh": 8376,
+      "cached": 0,
+      "tps": 441.773336508223,
+      "launch_skew_s": 0.00013421400217339396,
+      "first_s": 18.959875369037036,
+      "median_s": 18.959912264021114,
+      "last_s": 18.95994915900519,
+      "prefill_batches": 3,
+      "prompts": [
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        18911.5,
+        18911.6
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 4,
+      "clients": 4,
+      "fresh": 16752,
+      "cached": 0,
+      "tps": 472.47969644136424,
+      "launch_skew_s": 0.0004357619909569621,
+      "first_s": 35.45524082001066,
+      "median_s": 35.45534769698861,
+      "last_s": 35.45549179398222,
+      "prefill_batches": 5,
+      "prompts": [
+        4188,
+        4188,
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        35349.4,
+        35349.6,
+        35349.3,
+        35349.4
+      ]
+    },
+    {
+      "round": 1,
+      "size_k": 4,
+      "clients": 8,
+      "fresh": 33504,
+      "cached": 0,
+      "tps": 496.23855536968455,
+      "launch_skew_s": 0.0009315380011685193,
+      "first_s": 67.41390425199643,
+      "median_s": 67.41405774149462,
+      "last_s": 67.51591474999441,
+      "prefill_batches": 9,
+      "prompts": [
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        67192.5,
+        67133.9,
+        67208.7,
+        67119.1,
+        67148.6,
+        67177.8,
+        67208.9,
+        67163.2
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 4,
+      "clients": 2,
+      "fresh": 8376,
+      "cached": 0,
+      "tps": 447.91803969236685,
+      "launch_skew_s": 0.00014903099508956075,
+      "first_s": 18.69976993498858,
+      "median_s": 18.699809794983594,
+      "last_s": 18.699849654978607,
+      "prefill_batches": 3,
+      "prompts": [
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        18628.9,
+        18644.4
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 4,
+      "clients": 4,
+      "fresh": 16752,
+      "cached": 0,
+      "tps": 471.70344033627464,
+      "launch_skew_s": 0.0003758090315386653,
+      "first_s": 35.513581568025984,
+      "median_s": 35.51369194602012,
+      "last_s": 35.5138389240019,
+      "prefill_batches": 5,
+      "prompts": [
+        4188,
+        4188,
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        35408.0,
+        35354.7,
+        35389.5,
+        35371.7
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 4,
+      "clients": 8,
+      "fresh": 33504,
+      "cached": 0,
+      "tps": 488.42770639894536,
+      "launch_skew_s": 0.0008711640257388353,
+      "first_s": 68.48748618701939,
+      "median_s": 68.48763250352931,
+      "last_s": 68.59561724500963,
+      "prefill_batches": 9,
+      "prompts": [
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188,
+        4188
+      ],
+      "server_prompt_ms": [
+        68277.3,
+        68272.5,
+        68245.1,
+        68263.6,
+        68254.4,
+        68258.9,
+        68249.9,
+        68290.3
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 4,
+      "clients": 1,
+      "fresh": 4188,
+      "cached": 0,
+      "tps": 482.75523567931276,
+      "launch_skew_s": 0.0,
+      "first_s": 8.675203685997985,
+      "median_s": 8.675203685997985,
+      "last_s": 8.675203685997985,
+      "prefill_batches": 0,
+      "prompts": [
+        4188
+      ],
+      "server_prompt_ms": [
+        8636.3
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 1,
+      "clients": 2,
+      "fresh": 2136,
+      "cached": 0,
+      "tps": 453.4119297399656,
+      "launch_skew_s": 0.00010909599950537086,
+      "first_s": 4.710776564956177,
+      "median_s": 4.710862256470136,
+      "last_s": 4.710947947984096,
+      "prefill_batches": 1,
+      "prompts": [
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        4620.2,
+        4609.4
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 1,
+      "clients": 4,
+      "fresh": 4272,
+      "cached": 0,
+      "tps": 417.1696634706892,
+      "launch_skew_s": 0.00031920301262289286,
+      "first_s": 10.240158606029581,
+      "median_s": 10.240257632511202,
+      "last_s": 10.240437822008971,
+      "prefill_batches": 2,
+      "prompts": [
+        1068,
+        1068,
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        10160.3,
+        10173.7,
+        10173.9,
+        10173.7
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 1,
+      "clients": 8,
+      "fresh": 8544,
+      "cached": 0,
+      "tps": 465.8965241933091,
+      "launch_skew_s": 0.0007246469613164663,
+      "first_s": 18.30196882999735,
+      "median_s": 18.302105958980974,
+      "last_s": 18.338836106995586,
+      "prefill_batches": 3,
+      "prompts": [
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068,
+        1068
+      ],
+      "server_prompt_ms": [
+        18215.5,
+        18215.3,
+        18215.2,
+        18209.1,
+        18215.2,
+        18196.4,
+        18215.2,
+        18202.8
+      ]
+    },
+    {
+      "round": 2,
+      "size_k": 1,
+      "clients": 1,
+      "fresh": 1068,
+      "cached": 0,
+      "tps": 375.71591096829513,
+      "launch_skew_s": 0.0,
+      "first_s": 2.8425732550094835,
+      "median_s": 2.8425732550094835,
+      "last_s": 2.8425732550094835,
+      "prefill_batches": 0,
+      "prompts": [
+        1068
+      ],
+      "server_prompt_ms": [
+        2801.9
+      ]
+    }
+  ]
+}

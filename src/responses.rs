@@ -75,7 +75,7 @@ pub fn to_chat(b: &J) -> Result<J, String> {
         _ => return Err("'input' must be text or a list of items".into()),
     }
     let mut c = vec![("messages".to_string(), J::Arr(msgs))];
-    for k in ["model", "stream", "temperature", "top_p", "top_k", "min_p", "seed", "stop", "parallel_tool_calls", "repeat_penalty", "repeat_last_n", "repetition_penalty", "presence_penalty", "frequency_penalty", "reasoning_budget_tokens", "thinking_budget_tokens"] {
+    for k in ["model", "stream", "priority", "pyroclast_cache_tools", "temperature", "top_p", "top_k", "min_p", "seed", "stop", "parallel_tool_calls", "repeat_penalty", "repeat_last_n", "repetition_penalty", "presence_penalty", "frequency_penalty", "reasoning_budget_tokens", "thinking_budget_tokens"] {
         if let Some(v) = b.get(k) { c.push((k.into(), v.clone())); }
     }
     if let Some(n) = b.get("max_output_tokens") { c.push(("max_completion_tokens".into(), n.clone())); }
@@ -219,6 +219,13 @@ mod tests {
     }
     fn types(e: &[J]) -> Vec<&str> { e.iter().map(|x| x.get("type").unwrap().str().unwrap().strip_prefix("response.").unwrap()).collect() }
 
+    #[test] fn responses_preserve_agent_settings() {
+        let c = chat(r#"{"input":"Hi","priority":37,"pyroclast_cache_tools":true,"tool_choice":"none","reasoning_budget_tokens":0}"#);
+        assert_eq!(c.get("priority").and_then(J::num), Some(37.0));
+        assert!(c.get("pyroclast_cache_tools").is_some_and(J::is_true));
+        assert_eq!(c.get("tool_choice").and_then(J::str), Some("none"));
+        assert_eq!(c.get("reasoning_budget_tokens").and_then(J::num), Some(0.0));
+    }
     #[test] fn text_input() {
         let c = chat(r#"{"model":"m","instructions":"Be brief.","input":"Hi","max_output_tokens":50,"reasoning":{"effort":"medium"},"stream":true}"#);
         assert_eq!(c.python(), r#"{"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}], "model": "m", "stream": true, "max_completion_tokens": 50, "reasoning_effort": "medium"}"#);

@@ -1,0 +1,3 @@
+Rss:            50611344 kB
+Pss_Anon:       49682536 kB
+AnonHugePages:         0 kB

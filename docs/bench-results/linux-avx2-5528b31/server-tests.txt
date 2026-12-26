@@ -1,0 +1,43 @@
+ok      health on both ports
+ok      models
+ok      web pages refused, proxies served
+ok      short answer without reasoning
+ok      streamed answer with reasoning
+ok      drafted tokens reported
+ok      stats
+ok      tool calls
+ok      answer from the tool results
+ok      earlier part of the chat reused
+ok      an answer sent back with other spaces is not read again
+ok      a new chat does not read the same instructions again
+fizz:1: SyntaxWarning: "\." is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\."? A raw string is also an option.
+ok      a whole file as tool argument is valid Python
+ok      forced tool
+ok      required tool
+ok      stop string
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt
+ok      JSON by a schema
+ok      the schema holds even against the wish for a poem
+ok      any JSON object
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing
+ok      sees a picture
+ok      goes on talking about a picture without reading it again
+ok      another picture of the same size is not mixed up with it
+ok      two pictures in one message
+ok      a picture from a tool
+ok      damaged pictures and links get error 400
+ok      client leaves while the answer is written
+ok      client leaves while a long prompt is read
+ok      the cancelled prompt sent again is read correctly
+ok      context grows while writing
+ok      switching between two long chats keeps both
+ok      same text after a switch as without one
+ok      the restored chat knows its own document
+ok      four requests at once, answers not mixed up
+ok      idle again
+ALL CHECKS PASSED
+peak edge hotspot memory [62.0, 90.0, 80.0]

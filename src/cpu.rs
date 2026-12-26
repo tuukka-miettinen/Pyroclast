@@ -7,16 +7,19 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 // ---------------------------------------------------------------- AVX-512 or AVX2
 static KIND: AtomicU8 = AtomicU8::new(0); // 1 = AVX2, 2 = AVX-512
 fn has_512() -> bool { is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512dq") && is_x86_feature_detected!("avx512vl") }
+fn default_wide() -> bool {
+    has_512() && std::env::var("PYROCLAST_CPU").as_deref() != Ok("avx2")
+}
 /// Whether the experts' maths uses AVX-512. Both kinds give the same results to the last bit.
 #[inline]
 pub fn wide() -> bool {
-    match KIND.load(Relaxed) { 0 => { let w = has_512(); KIND.store(1 + w as u8, Relaxed); w } k => k == 2 }
+    match KIND.load(Relaxed) { 0 => { let w = default_wide(); KIND.store(1 + w as u8, Relaxed); w } k => k == 2 }
 }
 /// Picks the best this processor has, or what `--simd` asks for.
 pub fn choose(want: Option<&str>) -> Result<(), String> {
     if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")) { return Err("this processor is too old: AVX2, FMA and F16C are needed".into()); }
     let w = match want {
-        None => has_512(),
+        None => default_wide(),
         Some("avx2") => false,
         Some("avx512") if has_512() => true,
         Some("avx512") => return Err("--simd avx512: this processor does not have AVX-512".into()),
@@ -59,8 +62,10 @@ pub unsafe fn axpy(a: f32, x: *const f32, y: *mut f32, n: usize) {
 // ---------------------------------------------------------------- thread pool
 type Job = *const (dyn Fn(usize) + Sync);
 struct Shared {
-    next: AtomicU64, // job number << 32 | next task: one word, so a late thread can never take a task of another job
+    next: AtomicU64, // generation in the high word, unclaimed tasks in the low word
     job: std::cell::UnsafeCell<(Job, usize)>,
+    publish: Mutex<()>,
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     done: AtomicUsize,
     hot: AtomicBool, // spin between jobs instead of sleeping
     lock: Mutex<()>,
@@ -81,38 +86,11 @@ extern "system" {
     fn SetThreadAffinityMask(t: isize, mask: usize) -> usize;
     fn GetLogicalProcessorInformationEx(what: u32, to: *mut u8, bytes: *mut u32) -> i32;
 }
-#[cfg(not(windows))]
-extern "C" {
-    fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const usize) -> i32;
-    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
-}
-/// The hardware threads of every physical core as a mask, bit n for thread n, fast cores first. Only the first 64 threads.
+/// The hardware threads of every physical core, as Windows' masks, fast cores first.
+#[cfg(windows)]
 pub fn cores() -> &'static [usize] {
     static CORES: OnceLock<Vec<usize>> = OnceLock::new();
-    CORES.get_or_init(find_cores)
-}
-/// A list of Linux like "0,16" or "0-1,8" as a mask.
-#[cfg(any(test, not(windows)))]
-fn mask_of(list: &str) -> usize {
-    let n = |x: &str| x.trim().parse::<usize>().ok();
-    list.trim().split(',').filter_map(|p| match p.split_once('-') { Some((a, b)) => Some((n(a)?, n(b)?)), None => Some((n(p)?, n(p)?)) })
-        .flat_map(|(a, b)| a..=b.min(63)).filter(|&i| i < 64).fold(0, |m, i| m | 1 << i)
-}
-#[cfg(not(windows))]
-fn find_cores() -> Vec<usize> {
-    let read = |i: usize, what: &str| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/{what}")).ok();
-    let mut all: Vec<(u32, usize)> = vec![];
-    for i in 0..64 {
-        let Some(m) = read(i, "topology/thread_siblings_list").map(|s| mask_of(&s)).filter(|&m| m != 0) else { continue };
-        // the capacity tells fast cores from slow ones where there are both; elsewhere there is no such file, or all are the same
-        if !all.iter().any(|c| c.1 == m) { all.push((read(i, "cpu_capacity").and_then(|s| s.trim().parse().ok()).unwrap_or(0), m)); }
-    }
-    all.sort_by_key(|c| std::cmp::Reverse(c.0));
-    all.into_iter().map(|c| c.1).collect()
-}
-#[cfg(windows)]
-fn find_cores() -> Vec<usize> {
-    unsafe {
+    CORES.get_or_init(|| unsafe {
         let mut n = 0u32;
         GetLogicalProcessorInformationEx(0, std::ptr::null_mut(), &mut n);
         let mut b = vec![0u64; n as usize / 8 + 1];
@@ -126,7 +104,7 @@ fn find_cores() -> Vec<usize> {
         }
         all.sort_by_key(|c| std::cmp::Reverse(c.0));
         all.into_iter().map(|c| c.1).collect()
-    }
+    })
 }
 /// The hardware threads that share a last-level cache, as masks. One mask with all of them if that cannot be found out.
 pub fn caches() -> &'static [usize] {
@@ -140,6 +118,12 @@ fn found() -> &'static [(usize, usize)] {
 /// Bytes that fit into the last-level caches if work is dealt out evenly between them (`two`), or into the one that is used. None: unknown.
 pub fn cache_bytes(two: bool) -> Option<usize> { found().iter().map(|c| c.1).min().filter(|&b| b > 0).map(|b| if two { b * 2 } else { b }) }
 #[cfg(not(windows))]
+fn mask_of(list: &str) -> usize {
+    let n = |x: &str| x.trim().parse::<usize>().ok();
+    list.trim().split(',').filter_map(|p| match p.split_once('-') { Some((a, b)) => Some((n(a)?, n(b)?)), None => Some((n(p)?, n(p)?)) })
+        .flat_map(|(a, b)| a..=b.min(63)).filter(|&i| i < 64).fold(0, |m, i| m | 1 << i)
+}
+#[cfg(target_os = "linux")]
 fn find_caches() -> Vec<(usize, usize)> {
     let mut all: Vec<(usize, usize)> = vec![];
     for i in 0..64 {
@@ -171,19 +155,30 @@ fn find_caches() -> Vec<(usize, usize)> {
 thread_local! { static SIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Which of `caches` the calling thread uses, if `pin` was called.
 pub fn side() -> usize { SIDE.get() }
-fn find_side(core: usize) { if let Some(m) = cores().get(core) { SIDE.set(caches().iter().position(|c| c & m != 0).unwrap_or(0)); } }
+#[cfg(windows)]
+fn core_mask(core: usize) -> usize { cores().get(core).copied().unwrap_or(0) }
+#[cfg(target_os = "linux")]
+fn core_mask(core: usize) -> usize {
+    // Cache IDs use the low 64 CPUs. Keep the full cpuset for affinity.
+    cores().get(core).into_iter().flatten().filter(|&&id| id < usize::BITS as usize)
+        .fold(0, |mask, &id| mask | (1usize << id))
+}
+fn find_side(core: usize) {
+    let mask = core_mask(core);
+    SIDE.set(caches().iter().position(|c| c & mask != 0).unwrap_or(0));
+}
 /// Keeps the calling thread on one physical core, either hardware thread, at raised priority. Pinned to a single hardware
 /// thread at normal priority it now and then lost it to another program for a 25 ms time slice, and every token waited.
-#[cfg(not(windows))]
-pub fn pin(core: usize) {
-    unsafe {
-        find_side(core);
-        if let Some(m) = cores().get(core) { sched_setaffinity(0, std::mem::size_of::<usize>(), m); }
-        setpriority(0, 0, -5); // needs CAP_SYS_NICE; without it nothing changes
-    }
-}
 #[cfg(windows)]
 pub fn pin(core: usize) { unsafe { find_side(core); if let Some(&m) = cores().get(core) { SetThreadAffinityMask(GetCurrentThread(), m); } SetThreadPriority(GetCurrentThread(), 2); } }
+
+#[cfg(target_os = "linux")]
+pub use crate::platform::cores;
+#[cfg(target_os = "linux")]
+pub fn pin(core: usize) {
+    if !cores().is_empty() { find_side(core % cores().len()); }
+    crate::platform::pin(core);
+}
 
 impl Pool {
     /// `threads` workers including the caller of `run`.
@@ -191,7 +186,7 @@ impl Pool {
         fn none(_: usize) {}
         let s = Arc::new(Shared {
             next: AtomicU64::new(0), job: std::cell::UnsafeCell::new((&none as &(dyn Fn(usize) + Sync) as Job, 0)),
-            done: AtomicUsize::new(0), hot: AtomicBool::new(false), lock: Mutex::new(()), wake: Condvar::new(),
+            publish: Mutex::new(()), panic: Mutex::new(None), done: AtomicUsize::new(0), hot: AtomicBool::new(false), lock: Mutex::new(()), wake: Condvar::new(),
         });
         for c in 1..threads {
             let s = s.clone();
@@ -209,47 +204,102 @@ impl Pool {
                         }
                     }
                     seen = s.next.load(Acquire) >> 32;
-                    let (job, n) = unsafe { std::ptr::read_volatile(s.job.get()) };
-                    work(&s, seen, job, n);
+                    work(&s, seen);
                 }
             }).unwrap();
         }
-        let at = |c: &usize| cores().iter().take(threads).any(|m| m & c != 0);
+        let at = |c: &usize| (0..threads).any(|i| core_mask(i) & c != 0);
         Pool { s, two: caches().len() == 2 && caches().iter().all(at) }
     }
     pub fn hot(&self, on: bool) {
         self.s.hot.store(on, Relaxed);
         if on { drop(self.s.lock.lock().unwrap()); self.s.wake.notify_all(); }
     }
-    /// Runs f(0..n) across the pool and returns when all are done. One caller at a time.
+    /// Runs f(0..n) across the pool. Cloned handles serialize publication.
+    /// A task cannot recursively submit to this same pool.
     pub fn run(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
         if n == 0 { return; }
+        assert!(n <= u32::MAX as usize);
         let s = &self.s;
+        let publishing = s.publish.lock().unwrap();
         s.done.store(0, Relaxed);
+        // SAFETY: workers claim a task before reading this pointer. No
+        // publisher can replace it until every claim has been completed,
+        // and the caller keeps the borrowed closure alive until then.
         let job: Job = unsafe { std::mem::transmute(f as *const _) };
-        // Close the old job first, so a late thread that reads the new job's size cannot take a task under the old number.
-        s.next.store(s.next.load(Relaxed) | 0xFFFF_FFFF, SeqCst);
-        unsafe { std::ptr::write_volatile(s.job.get(), (job, n)) };
+        unsafe { *s.job.get() = (job, n); }
         let g = ((s.next.load(Relaxed) >> 32) + 1) & 0xFFFF_FFFF;
-        s.next.store(g << 32, Release);
+        s.next.store((g << 32) | n as u64, Release);
         if !s.hot.load(Relaxed) { drop(s.lock.lock().unwrap()); s.wake.notify_all(); }
-        work(s, g, job, n);
+        work(s, g);
         while s.done.load(Acquire) < n { _mm_pause(); }
+        // Unwinding builds must also wait for every borrowed call.
+        if cfg!(panic = "unwind") {
+            let error = s.panic.lock().unwrap().take();
+            drop(publishing);
+            if let Some(e) = error { std::panic::resume_unwind(e); }
+        }
     }
 }
-fn work(s: &Shared, g: u64, job: Job, n: usize) {
+
+fn work(s: &Shared, g: u64) {
+    let mut completed = 0;
+    let mut claimed = None;
     loop {
         let v = s.next.load(Acquire);
-        if v >> 32 != g || (v & 0xFFFF_FFFF) as usize >= n { return; }
-        if s.next.compare_exchange_weak(v, v + 1, AcqRel, Relaxed).is_err() { continue; }
-        unsafe { (*job)((v & 0xFFFF_FFFF) as usize) };
-        s.done.fetch_add(1, Release);
+        let left = v as u32 as usize;
+        if v >> 32 != g || left == 0 { break; }
+        if s.next.compare_exchange_weak(v, v - 1, AcqRel, Relaxed).is_err() { continue; }
+        let &(job, n) = &*claimed.get_or_insert_with(|| unsafe { *s.job.get() });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*job)(n - left) }));
+        if let Err(e) = result { *s.panic.lock().unwrap() = Some(e); }
+        completed += 1;
     }
+    // One release per participating worker avoids a second contended
+    // atomic operation on every small tile.
+    if completed > 0 { s.done.fetch_add(completed, Release); }
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    #[test]
+    fn concurrent_publishers_complete_every_task_once() {
+        let pool = Pool::new(4);
+        pool.hot(true);
+        std::thread::scope(|scope| {
+            for id in 0..3 {
+                let pool = pool.clone();
+                scope.spawn(move || {
+                    for round in 0..1000 {
+                        let n = (id * 17 + round * 23) % 97;
+                        let hits = (0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>();
+                        pool.run(n, &|i| { hits[i].fetch_add(1, Relaxed); });
+                        assert!(hits.iter().all(|h| h.load(Relaxed) == 1));
+                    }
+                });
+            }
+        });
+        pool.hot(false);
+        pool.run(1, &|i| assert_eq!(i, 0));
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn borrowed_job_is_drained_on_panic() {
+        let pool = Pool::new(4);
+        let count = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.run(100, &|i| {
+                count.fetch_add(1, Relaxed);
+                assert_ne!(i, 3);
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(count.load(Relaxed), 100);
+        pool.run(1, &|i| assert_eq!(i, 0));
+    }
+
     pub fn same(a: &[f32], b: &[f32], what: &str) {
         for (i, (x, y)) in a.iter().zip(b).enumerate() { assert!(x.to_bits() == y.to_bits(), "{what}, {i}: {x:e} with AVX-512, {y:e} with AVX2"); }
     }
@@ -260,13 +310,21 @@ pub mod tests {
         v.extend((0..16000).map(|i| (i as f32 - 8000.0) * 0.00113));
         v
     }
+    #[cfg(target_os = "linux")]
+    #[test] fn finds_the_cores() {
+        let c = cores();
+        assert!(!c.is_empty());
+        let mut threads = std::collections::BTreeSet::new();
+        for core in c {
+            assert!(!core.is_empty());
+            for &id in core { assert!(threads.insert(id), "two cores share a hardware thread"); }
+        }
+    }
+    #[cfg(windows)]
     #[test] fn finds_the_cores() {
         let c = cores();
         assert!(!c.is_empty());
         for (i, a) in c.iter().enumerate() { assert!(*a != 0); for b in &c[..i] { assert!(a & b == 0, "two cores share a hardware thread"); } }
-    }
-    #[test] fn lists_of_threads() {
-        for (s, m) in [("0,16\n", 1 | 1 << 16), ("0-1\n", 3), ("3", 8), ("0-1,8-9", 0x303), ("", 0), ("64,65", 0), ("62-65", 3 << 62)] { assert_eq!(mask_of(s), m, "{s:?}"); }
     }
     #[test] fn halves_and_sums() {
         if !has_512() { return; }
@@ -349,3 +407,7 @@ pub mod tests {
     }
     fn kind_name() -> &'static str { super::kind() }
 }
+
+#[cfg(test)]
+#[path = "cpu/tests.rs"]
+mod reference_tests;

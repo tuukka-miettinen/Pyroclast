@@ -1,0 +1,215 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast baseline, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=0 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 1",
+  "health": {
+    "status": "ok",
+    "engine": "pyroclast",
+    "version": "0.5.10",
+    "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "arch": "deepseek",
+    "shim": "deepseek-tools",
+    "tools": true,
+    "vision": true,
+    "max_ctx": 1048576,
+    "vram_experts": 1998,
+    "total_experts": 15360
+  },
+  "props": {
+    "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "total_slots": 1,
+    "default_generation_settings": {
+      "n_ctx": 1048576
+    },
+    "modalities": {
+      "vision": true,
+      "audio": false
+    }
+  },
+  "samples": [
+    {
+      "case": "math",
+      "ttft": 1.151866112020798,
+      "seconds": 1.2274357110145502,
+      "read_gib": 3.05,
+      "avail_gib": 7.755,
+      "finish": "stop",
+      "sha": "a934c244755c66aebb0d6f9f5687038ffae8f00b00b28b4e17521016393f38b9",
+      "rates": {
+        "prompt_tps": 23.844460748349228,
+        "decode_tps": 13.245033112582782,
+        "prompt_tokens": 26,
+        "cached_tokens": 0,
+        "read_tokens": 26,
+        "output_tokens": 2,
+        "decode_tokens": 2,
+        "prompt_s": 1.0904,
+        "decode_s": 0.0755
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 26,
+        "prompt_ms": 1090.4,
+        "prompt_per_second": 23.8,
+        "predicted_n": 2,
+        "predicted_ms": 75.5,
+        "predicted_per_second": 13.2,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "code",
+      "ttft": 1.1118314370396547,
+      "seconds": 6.725300060992595,
+      "read_gib": 4.992,
+      "avail_gib": 7.877,
+      "finish": "length",
+      "sha": "14ac6bb173157edd25f2cfa875b23da12f8f563c2b5b8e3068f19d8ebc149ab4",
+      "rates": {
+        "prompt_tps": 31.058823529411764,
+        "decode_tps": 14.073216353433686,
+        "prompt_tokens": 33,
+        "cached_tokens": 0,
+        "read_tokens": 33,
+        "output_tokens": 80,
+        "decode_tokens": 80,
+        "prompt_s": 1.0625,
+        "decode_s": 5.6135
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 33,
+        "prompt_ms": 1062.5,
+        "prompt_per_second": 31.1,
+        "predicted_n": 80,
+        "predicted_ms": 5613.5,
+        "predicted_per_second": 14.1,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "read",
+      "ttft": 2.646892383985687,
+      "seconds": 5.9020285599981435,
+      "read_gib": 9.303,
+      "avail_gib": 7.933,
+      "finish": "length",
+      "sha": "9d3b4bff79c1aa451428e53733fda43a92aa8f624a1f0deb173569af161a7bc8",
+      "rates": {
+        "prompt_tps": 86.51655015256267,
+        "decode_tps": 14.438880525943903,
+        "prompt_tokens": 224,
+        "cached_tokens": 0,
+        "read_tokens": 224,
+        "output_tokens": 48,
+        "decode_tokens": 48,
+        "prompt_s": 2.5890999999999997,
+        "decode_s": 3.2551
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 224,
+        "prompt_ms": 2589.1,
+        "prompt_per_second": 86.5,
+        "predicted_n": 48,
+        "predicted_ms": 3255.1,
+        "predicted_per_second": 14.4,
+        "draft_n": 5,
+        "draft_n_accepted": 2
+      }
+    },
+    {
+      "case": "english",
+      "ttft": 1.2731109579908662,
+      "seconds": 6.608520440000575,
+      "read_gib": 5.297,
+      "avail_gib": 7.928,
+      "finish": "length",
+      "sha": "396c9356b31cb4ee6765900829c0cd26affc863c8065067c0ccc52007e1da3ae",
+      "rates": {
+        "prompt_tps": 27.091371808554307,
+        "decode_tps": 14.806762379577913,
+        "prompt_tokens": 33,
+        "cached_tokens": 0,
+        "read_tokens": 33,
+        "output_tokens": 80,
+        "decode_tokens": 80,
+        "prompt_s": 1.2181,
+        "decode_s": 5.3354
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 33,
+        "prompt_ms": 1218.1,
+        "prompt_per_second": 27.1,
+        "predicted_n": 80,
+        "predicted_ms": 5335.4,
+        "predicted_per_second": 14.8,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "read4k",
+      "ttft": 5.531871993967798,
+      "seconds": 8.944316777982749,
+      "read_gib": 18.875,
+      "avail_gib": 7.924,
+      "finish": "length",
+      "sha": "ceb9acb8023e0b8faf0544c2a6e88c0c53466e578c0c857ea9313c6191181913",
+      "rates": {
+        "prompt_tps": 748.9658976008825,
+        "decode_tps": 13.773297386003986,
+        "prompt_tokens": 4074,
+        "cached_tokens": 0,
+        "read_tokens": 4074,
+        "output_tokens": 48,
+        "decode_tokens": 48,
+        "prompt_s": 5.4395,
+        "decode_s": 3.4124
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 4074,
+        "prompt_ms": 5439.5,
+        "prompt_per_second": 749.0,
+        "predicted_n": 48,
+        "predicted_ms": 3412.4,
+        "predicted_per_second": 13.8,
+        "draft_n": 5,
+        "draft_n_accepted": 2
+      }
+    },
+    {
+      "case": "code2",
+      "ttft": 1.3843046799884178,
+      "seconds": 6.663125253980979,
+      "read_gib": 5.568,
+      "avail_gib": 7.901,
+      "finish": "length",
+      "sha": "a016188b9b531b99c52a2add9593edde5e6e64938f77724560db9cb878750eb8",
+      "rates": {
+        "prompt_tps": 23.310023310023308,
+        "decode_tps": 14.965238970240014,
+        "prompt_tokens": 31,
+        "cached_tokens": 0,
+        "read_tokens": 31,
+        "output_tokens": 80,
+        "decode_tokens": 80,
+        "prompt_s": 1.3299,
+        "decode_s": 5.278899999999999
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 31,
+        "prompt_ms": 1329.9,
+        "prompt_per_second": 23.3,
+        "predicted_n": 80,
+        "predicted_ms": 5278.9,
+        "predicted_per_second": 15.0,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    }
+  ]
+}

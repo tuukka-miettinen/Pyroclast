@@ -1,0 +1,137 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index ad13d8c..447f258 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -177,6 +177,7 @@ pub struct Engine {
+     outs: *mut Out,
+     step: u64, // decode steps ever launched
+     ev: Vec<Event>,
++    flush_next: std::cell::Cell<usize>,
+     part_done: Vec<Event>,
+     swap: Swap,
+     swap_ev: Event,
+@@ -277,10 +278,12 @@ impl Engine {
+             target: AtomicU32::new(0), reset: Mutex::new(None), done: AtomicU32::new(0), memory: AtomicU32::new(opt.memory.to_bits()), on: AtomicBool::new(false),
+             cache: Mutex::new((cache, Stats::default())),
+         });
++        if opt.prefill_stage_parts == 0 { opt.prefill_stage_parts = MAX_PARTS; }
++        let stage_events = if opt.prefill_async_stages { EXPERTS.div_ceil(STAGE).max(opt.prefill_stage_parts) } else { opt.prefill_stage_parts };
+         let mut e = Engine {
+             own, k, kt, small: sc, look: Lookup::default(), pace: [(1.0, 8.5), (1.6, 10.5)], rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
+             svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
+-            step: 0, ev: (0..8).map(|_| Event::new()).collect(), part_done: (0..MAX_PARTS).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..MAX_PARTS).map(|_| Event::new()).collect(), coming: vec![], ahead_ready: Event::new(), ahead_done: Event::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
++            step: 0, ev: (0..8 + opt.prefill_flush_events).map(|_| Event::new()).collect(), flush_next: std::cell::Cell::new(0), part_done: (0..stage_events).map(|_| Event::new()).collect(), swap: Swap::Idle, swap_ev: Event::new(), moving: vec![], part_ready: (0..stage_events).map(|_| Event::new()).collect(), coming: vec![], ahead_ready: Event::new(), ahead_done: Event::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
+             h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * XI * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * XO * 4) as _,
+             h_groups: co(1 << 20) as _, h_tasks: co(c * KX * 4 + 4096) as _, h_table: co(ALL * 4) as _, flag: co(4096) as _, flag_seq: 0,
+             h_adjust: std::ptr::null_mut(), adjust: [0; VT], usual: 0..VOCAB as u32, pictures: vec![], eyes: None, placed: (0, 0, 0),
+@@ -1022,7 +1025,14 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+         self.main.launch(self.k.d_flag, (1, 1), 1, &A { flag: p(self.flag), v: self.flag_seq });
+         self.flag_seq
+     }
+-    fn flush(&self) { self.main.record(self.ev[7]); }
++    fn flush(&self) {
++        if self.opt.prefill_flush_events == 1 { self.main.record(self.ev[7]); return; }
++        // Submission markers have no consumers. Rotate distinct events so recording
++        // a marker does not wait for the preceding marker to finish.
++        let i = self.flush_next.get();
++        self.main.record(self.ev[8 + i]);
++        self.flush_next.set((i + 1) % self.opt.prefill_flush_events);
++    }
+     /// After the router: the experts' inputs of `t` tokens (sc.lat) to RAM beside the main queue. The CPU waits for them in
+     /// `experts`; nothing writes sc.lat before the layer has taken the CPU's results.
+     fn lat_to_ram(&self, t: usize) {
+@@ -1046,7 +1056,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+             self.prompt_room(t);
+             // at most an eighth of the experts in VRAM, and no more than a layer streams
+             let streamed = self.missing().saturating_sub(self.svc.cache.lock().unwrap().0.ahead.len());
+-            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, MAX_PARTS));
++            self.ring_of((t / 128).min(self.n_slots / (8 * STAGE)).min(streamed.div_ceil(STAGE)).clamp(PARTS, self.opt.prefill_stage_parts));
+             if self.svc.cache.lock().unwrap().0.slots.contains(&-1) { self.fill(); }
+             self.last_chunk = at + t == ids.len();
+             { let svc = self.svc.clone(); let g = svc.cache.lock().unwrap(); self.fetch_ahead(&g.0, 0); }
+@@ -1159,7 +1169,7 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+         let (mut us, mut taken) = (0.0, 0);
+         while n_cpu < cold.len() {
+             let n = count(cold[n_cpu]);
+-            let next = us + f64::max(read, n as f64 * per);
++            let next = us + self.opt.prefill_cpu_cost * f64::max(read, n as f64 * per);
+             if next > (cold.len() - n_cpu) as f64 * pcie || taken + n > CPU_TASKS { break; }
+             us = next;
+             taken += n;
+@@ -1204,15 +1214,25 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+         self.stamp();
+         for (i, part) in parts.iter().enumerate() {
+             let h = i % ring;
+-            #[cfg(target_os = "linux")]
+-            self.part_done[h].wait();
+-            #[cfg(windows)]
+-            copy.wait_event(self.part_done[h]);
++            // The routing flag proves the previous layer has consumed its
++            // staging slots. With events indexed by part instead of slot, a
++            // reused slot can wait for its previous consumer on the copy
++            // stream without rerecording an event still in flight.
++            let event = if self.opt.prefill_async_stages {
++                if i >= ring { copy.wait_event(self.part_done[i - ring]); }
++                i
++            } else {
++                #[cfg(target_os = "linux")]
++                self.part_done[h].wait();
++                #[cfg(windows)]
++                copy.wait_event(self.part_done[h]);
++                h
++            };
+             for (j, &e) in part.iter().enumerate() { self.bring(lay + e, self.slot(c.stage[h][j] as usize)); c.staged[h][j] = (lay + e) as i32; }
+-            copy.record(self.part_ready[h]);
+-            main.wait_event(self.part_ready[h]);
++            copy.record(self.part_ready[event]);
++            main.wait_event(self.part_ready[event]);
+             for b in w.batches.iter().filter(|b| b.part == Some(i)) { go(b); }
+-            main.record(self.part_done[h]);
++            main.record(self.part_done[event]);
+         }
+         // Streamed experts are in VRAM now. A busy one stays: it takes over its stage slot, and the slot of the idlest
+         // resident expert becomes the new stage slot. Only the last round of the ring is still there.
+diff --git a/src/main.rs b/src/main.rs
+index 9780079..dbd3354 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -41,7 +41,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B or Qwen4 35B-A3B on this PC,
+   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
+   pyroclast probe                                                    hardware checks, no model needed
+ 
+-Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
++Common: --model nemochonk|qwen4|qwen4-4bit|DIR  --ctx 524288  --chunk 16384  --prefill-cpu-cost 1  --prefill-flush-events 1  --prefill-stage-parts 0  --prefill-async-stages off  --reserve GIB (VRAM left for others)  --swaps 16  --guess 3 (tokens guessed per pass, 0 = off)  --draft DIR|off (draft head)
+         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)
+ Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
+ 
+@@ -129,7 +129,17 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
+     let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid).unwrap_or(0.0); eprintln!("  VRAM {what}: OS counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
+     show("with the weights", vram);
+     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
++    let prefill_cpu_cost = a.num("prefill-cpu-cost", 1.0f64)?;
++    if !prefill_cpu_cost.is_finite() || prefill_cpu_cost <= 0.0 { return Err("--prefill-cpu-cost must be positive and finite".into()); }
++    let prefill_flush_events = a.num("prefill-flush-events", 1usize)?;
++    if !(1..=64).contains(&prefill_flush_events) { return Err("--prefill-flush-events must be from 1 to 64".into()); }
++    let prefill_stage_parts = a.num("prefill-stage-parts", 0usize)?;
++    if prefill_stage_parts != 0 && !(2..=64).contains(&prefill_stage_parts) { return Err("--prefill-stage-parts must be 0 (model default) or from 2 to 64".into()); }
++    let prefill_async_stages = match a.str("prefill-async-stages").unwrap_or("off") {
++        "on" => true, "off" => false, _ => return Err("--prefill-async-stages expects on or off".into()),
++    };
+     let opt = Options {
++        prefill_cpu_cost, prefill_flush_events, prefill_stage_parts, prefill_async_stages,
+         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", platform::physical_cores())?.clamp(1, 16), ctx: a.num("ctx", 524288)?,
+         swaps: a.num("swaps", 16)?, guess: a.num("guess", 3)?, copy: a.num("copy", 7)?, bar: a.num("bar", 0.35)?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, profile: Some(g.dir.join(if qwen { "qwen4.eprof" } else { "nemochonk.eprof" })),
+     };
+diff --git a/src/run.rs b/src/run.rs
+index 5cc096b..5582b4d 100644
+--- a/src/run.rs
++++ b/src/run.rs
+@@ -15,7 +15,7 @@ pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k:
+ pub struct Penalty { pub repeat: f32, pub window: usize, pub frequency: f32, pub presence: f32 }
+ impl Default for Penalty { fn default() -> Penalty { Penalty { repeat: 1.0, window: 64, frequency: 0.0, presence: 0.0 } } }
+ 
+-pub struct Options { pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
++pub struct Options { pub prefill_cpu_cost: f64, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_async_stages: bool, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub swaps: usize, pub checkpoints: usize, pub park: usize, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+ 
+ /// One model on one GPU with one conversation at a time. src/engine.rs implements it once per model.
+ pub trait Engine: Send {

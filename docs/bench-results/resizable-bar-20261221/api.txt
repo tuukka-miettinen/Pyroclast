@@ -1,0 +1,19 @@
+Pyroclast at http://127.0.0.1:8083: 5485 of 14336 experts in VRAM, context 262,144
+warmup                     completed    0.26 s, 69 tok/s read, 49 tok/s wrote
+performance-short-r1       truncated    6.60 s, 119 tok/s read, 83 tok/s wrote
+performance-prompt-4k-r1   completed    5.87 s, 3038 tok/s read, 96 tok/s wrote
+performance-prompt-16k-r1  truncated    9.97 s, 3718 tok/s read, 92 tok/s wrote
+sanity-I1                  completed    0.44 s, 97 tok/s read, 111 tok/s wrote | PASS
+sanity-I2                  completed    0.31 s, 166 tok/s read, 148 tok/s wrote | PASS
+sanity-I3                  completed    0.33 s, 155 tok/s read, 146 tok/s wrote | PASS
+sanity-I4                  completed    0.15 s, 153 tok/s read, 81 tok/s wrote | PASS
+sanity-R1                  completed    1.40 s, 3070 tok/s read, 77 tok/s wrote | PASS
+sanity-R2                  completed    1.32 s, 3244 tok/s read, 94 tok/s wrote | PASS
+sanity-R3                  completed    4.45 s, 3719 tok/s read, 90 tok/s wrote | PASS
+sanity-R4                  completed    4.65 s, 3680 tok/s read, 119 tok/s wrote | PASS
+sanity-T1                  completed    0.59 s, 177 tok/s read, 126 tok/s wrote | PASS
+sanity-T2                  completed    0.58 s, 251 tok/s read, 131 tok/s wrote | PASS
+sanity-T3                  completed    0.56 s, 291 tok/s read, 148 tok/s wrote | PASS
+sanity-T4                  completed    0.45 s, 311 tok/s read, 176 tok/s wrote | PASS
+
+wrote docs/bench-results/resizable-bar-20261221/2026-12-21-pyroclast-xtx-114405  (sanity 12/12)

@@ -28,7 +28,11 @@ enum {
 #include "iqn.h"
 #endif
 #include "gemm.h"
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+#define NEMO_TOP_CACHE 32
+#endif
 #include "sample.h"
+#undef NEMO_TOP_CACHE
 #include "tiles.h"
 // A dense matrix times T vectors: Q8_0, or in the build for files with other formats (-DANY) whatever its parts are in.
 #ifdef ANY
@@ -155,6 +159,18 @@ KERNEL WG(96) void d_embed(EmbedArgs a) {
 struct RouterArgs { const f16* gate; const u8* dw; const u8* ds; const f32* x; f32* logits; f32* lat; };
 template <int T> DEV void router(const RouterArgs& a) {
     const int g = gid();
+    // The F16P gate spills with six rows on gfx1100. Preserve the reduction
+    // order within each row and let two groups of three reuse the cache.
+    if constexpr (T == 6) {
+        if (g < 128) {
+#pragma unroll 1
+            for (int t0 = 0; t0 < T; t0 += 3) {
+                gemvt<F16P, 3, 32, 4, 3, false>((const u8*)a.gate, 0, a.x + t0 * H, g, EXPERTS, [&](int t, int r, f32 v) { a.logits[(t0+t) * EXPERTS + r] = v; });
+                barrier(); // every wave has consumed the shared partial sums before reuse
+            }
+            return;
+        }
+    }
     if (g < 128) gemvt<F16P, T, 32, 4, 3, false>((const u8*)a.gate, 0, a.x, g, EXPERTS, [&](int t, int r, f32 v) { a.logits[t * EXPERTS + r] = v; });
     else DENSE(T, 32, 4, 3, false, a.dw, a.ds, a.x, g - 128, L, [&](int t, int r, f32 v) { a.lat[t * L + r] = v; });
 }
@@ -265,48 +281,53 @@ template <int T> DEV void ffn1(const FfnArgs& a) {
     gemv<MX4, 8, 3, 16, 1, true>(p, p + W_NIB, a.ex + t * L, unit % 64, I, [&](int r, f32 v) { a.ey[e * I + r] = v; });
 #endif
 }
-// Rows q * 128 .. + 128 of an expert's second layer, from the columns whose input is not zero: usually one in six. Each of the
-// four waves takes a quarter of the columns. Waiting for memory is what takes long here, so 32 columns are fetched at a time,
-// without a branch in between: the list ends with columns times zero.
-DEV void columns(const u8* w, const f32* x, int q, f32* y) {
+// Four waves take a quarter of the columns each. Compact only the
+// nonzero inputs. Smaller tiles leave more workgroups resident for
+// wider batches. Keep the four accumulators live and the same column
+// order across tiles. Only the work buffers and memory requests shrink.
+template<int BLOCK = 1024> DEV void columns(const u8* w, const f32* x, int q, f32* y) {
     constexpr int PART = I / 4;
-    LDS f32 val[4][PART + 32]; LDS u32 col[4][PART + 32]; LDS f32 part[4][32][4];
+    constexpr int GATHER = BLOCK < 512 ? 8 : 16, FETCH = BLOCK == PART ? 32 : 16;
+    LDS f32 val[4][BLOCK + 32]; LDS u32 col[4][BLOCK + 32]; LDS f32 part[4][32][4];
     const int lane = tid() & 31, wave = tid() >> 5;
     const u8* wq = w + q * (I * 64);
     const u8* sq = w + W_NIB + q * (I / 32 * 128);
-    int n = 0;
-#pragma unroll 1
-    for (int i = 0; i < PART; i += 16 * 32) {
-        f32 v[16];
-#pragma unroll
-        for (int j = 0; j < 16; ++j) v[j] = x[wave * PART + i + j * 32 + lane];
-#pragma unroll
-        for (int j = 0; j < 16; ++j) {
-            const u32 m = __builtin_amdgcn_ballot_w32(v[j] != 0.0f);
-            const int at = n + __builtin_amdgcn_mbcnt_lo(m, 0);
-            if (v[j] != 0.0f) { val[wave][at] = v[j]; col[wave][at] = wave * PART + i + j * 32 + lane; }
-            n += __builtin_popcount(m);
-        }
-    }
-    val[wave][n + lane] = 0; col[wave][n + lane] = 0;
     f32 a[4] = {0, 0, 0, 0};
 #pragma unroll 1
-    for (int i = 0; i < n; i += 32) {
-        const u32 cv = col[wave][i + lane], xv = as_u32(0.5f * val[wave][i + lane]);
-        u32 b[32], s[32];
+    for (int base = 0; base < PART; base += BLOCK) {
+        int n = 0;
+#pragma unroll 1
+        for (int i = 0; i < BLOCK; i += GATHER * 32) {
+            f32 v[GATHER];
 #pragma unroll
-        for (int j = 0; j < 32; ++j) {
-            const u32 c = __builtin_amdgcn_readlane(cv, j);
-            b[j] = *(const u16*)(wq + c * 64 + (u64)(u32)(lane * 2));
-            s[j] = *(const u32*)(sq + (c >> 5) * 128 + (u64)(u32)(lane * 4));
+            for (int j = 0; j < GATHER; ++j) v[j] = x[wave * PART + base + i + j * 32 + lane];
+#pragma unroll
+            for (int j = 0; j < GATHER; ++j) {
+                const u32 m = __builtin_amdgcn_ballot_w32(v[j] != 0.0f);
+                const int at = n + __builtin_amdgcn_mbcnt_lo(m, 0);
+                if (v[j] != 0.0f) { val[wave][at] = v[j]; col[wave][at] = wave * PART + base + i + j * 32 + lane; }
+                n += __builtin_popcount(m);
+            }
         }
+        val[wave][n + lane] = 0; col[wave][n + lane] = 0;
+#pragma unroll 1
+        for (int i = 0; i < n; i += FETCH) {
+            const u32 cv = col[wave][i + (lane % FETCH)], xv = as_u32(0.5f * val[wave][i + (lane % FETCH)]);
+            u32 b[FETCH], s[FETCH];
 #pragma unroll
-        for (int j = 0; j < 32; ++j) {
-            const f32 v = as_f32(__builtin_amdgcn_readlane(xv, j));
-            const u32 d = (b[j] & 0x0F0Fu) | ((b[j] & 0xF0F0u) << 12), h = mx_hi(d, d << 4);
-            const f16x2 p0 = pair_lo(h), p1 = pair_hi(h);
-            a[0] += (f32)p0.x * (v * e8m0((u8)s[j])); a[1] += (f32)p0.y * (v * e8m0((u8)(s[j] >> 8)));
-            a[2] += (f32)p1.x * (v * e8m0((u8)(s[j] >> 16))); a[3] += (f32)p1.y * (v * e8m0((u8)(s[j] >> 24)));
+            for (int j = 0; j < FETCH; ++j) {
+                const u32 c = __builtin_amdgcn_readlane(cv, j);
+                b[j] = *(const u16*)(wq + c * 64 + (u64)(u32)(lane * 2));
+                s[j] = *(const u32*)(sq + (c >> 5) * 128 + (u64)(u32)(lane * 4));
+            }
+#pragma unroll
+            for (int j = 0; j < FETCH; ++j) {
+                const f32 v = as_f32(__builtin_amdgcn_readlane(xv, j));
+                const u32 d = (b[j] & 0x0F0Fu) | ((b[j] & 0xF0F0u) << 12), h = mx_hi(d, d << 4);
+                const f16x2 p0 = pair_lo(h), p1 = pair_hi(h);
+                a[0] += (f32)p0.x * (v * e8m0((u8)s[j])); a[1] += (f32)p0.y * (v * e8m0((u8)(s[j] >> 8)));
+                a[2] += (f32)p1.x * (v * e8m0((u8)(s[j] >> 16))); a[3] += (f32)p1.y * (v * e8m0((u8)(s[j] >> 24)));
+            }
         }
     }
 #pragma unroll
@@ -318,6 +339,7 @@ DEV void columns(const u8* w, const f32* x, int q, f32* y) {
     f32* o = y + q * 128 + lane * 2;
     o[0] = a[0]; o[1] = a[1]; o[64] = a[2]; o[65] = a[3];
 }
+
 template <int T> DEV void ffn2(const FfnArgs& a) {
 #ifdef IQ
     if (!x_mx(x_kind(a.arena) >> 6)) {                     // whole rows, 16 per group
@@ -341,7 +363,14 @@ template <int T> DEV void ffn2(const FfnArgs& a) {
 #elif defined(IQ)
     columns(x_slot(a.arena, slot) + x_size(x_kind(a.arena) & 63), a.ex + e * I, g % 6, a.ey + e * L);
 #else
-    columns(a.arena + (u64)slot * SLOT_BYTES + W_NIB + W_SCL, a.ex + e * I, g % 6, a.ey + e * L);
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+    // Keep the 16-column fetch even for one token. A 32-column fetch
+    // spills scalar registers with the Mainframe compiler.
+    constexpr int tile = T >= 6 ? 256 : 512;
+#else
+    constexpr int tile = T >= 6 ? 256 : T >= 2 ? 512 : 1024;
+#endif
+    columns<tile>(a.arena + (u64)slot * SLOT_BYTES + W_NIB + W_SCL, a.ex + e * I, g % 6, a.ey + e * L);
 #endif
 }
 #define FFN(T)                                                  \
@@ -443,6 +472,13 @@ struct GdpArgs {
 #define GDP_FROM a.st[a.ring]
 #define GDP_TO(t) a.st[(a.ring + 1 + t) % RING]
 #include "gdp.h"
+#define GDP_NAME gdp_span(const GdpArgs& a, int head, int start, int count, const u8* prior)
+#define GDP_HEAD head
+#define GDP_FROM prior
+#define GDP_TO(t) a.st[(a.ring + 1 + t) % RING]
+#define GDP_START start
+#define GDP_END (start + count)
+#include "gdp.h"
 KERNEL WG(256) void d_gdp(GdpArgs a) { gdp(a); }
 // A pass for several chats: the rows first[c] to first[c + 1] - 1 belong to chat c. `from`: a chat's state before its first row; `to`:
 // where the state after each row goes. 24 groups per chat. The maths is the same, and so are the bits.
@@ -469,6 +505,102 @@ KERNEL WG(128) void p_gemm_act(GemmArgs a) { dense_any<true, 2, 2, 4, 4, 32>(a);
 #elif defined(IQ)
 KERNEL WG(256) void p_gemm(GemmArgs a) { dense_iq<false>(a); }
 KERNEL WG(256) void p_gemm_act(GemmArgs a) { dense_iq<true>(a); }
+// 128 tokens x 128 rows per group. On gfx1100 use eight waves,
+// each computing 32 tokens x 64 rows. Fetch the next 64 columns into
+// registers while the matrix units read this strip from shared memory.
+// XOR the row with the strip index on both write and read to spread
+// accesses over the banks. The products and their order match dense_gemm.
+#elif defined(__gfx1100__) && !RDNA4 && !RDNA2
+template <bool ACT> DEV void prefill_q8(const GemmArgs& a) {
+    constexpr int TW = 4, P = 2, Q = 4, NT = 256, KS = 64;
+    LDS Tile<128, 128, KS> m;
+    const int first = (a.rows ? gidy() : gid()) * 128, row0 = (a.rows ? gid() : gidy()) * 128;
+    const int cnt = a.T - first, K = a.K;
+    const int l = tid(), wave = l >> 5, n = l & 15;
+    const int t0 = (wave % TW) * P * 16, n0 = (wave / TW) * Q * 16;
+    Acc<P, Q> acc;
+#pragma unroll
+    for (int j = 0; j < P; ++j)
+#pragma unroll
+        for (int i = 0; i < Q; ++i) acc.c[j][i] = (f32x8){0,0,0,0,0,0,0,0};
+    // Each thread reads four vectors of eight inputs and two of sixteen weights.
+    f16x8 xv[4];
+    u32x4 ws[2];
+    f16 scs[2];
+    auto fetch = [&](int k) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int q = l + i * NT, t = q / 8, off = (q % 8) * 8;
+            xv[i] = t < cnt ? *(const f16x8*)(a.x + (i64)(first + t) * K + k + off) : (f16x8){0,0,0,0,0,0,0,0};
+        }
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int q = l + i * NT, row = row0 + q / 4, off = (q % 4) * 16;
+            const int at = row * K + k + off;
+            ws[i] = row < a.N ? *(const u32x4*)(a.w + at) : (u32x4){0,0,0,0};
+            scs[i] = row < a.N ? ((const f16*)a.s)[at >> 5] : (f16)0;
+        }
+    };
+    fetch(0);
+#pragma unroll 1
+    for (int k = 0; k < K; k += KS) {
+#pragma unroll
+        for (int z = 0; z < 4; ++z) {
+            const int q = l + z * NT;
+            m.x[q % 8][q / 8 ^ (q % 8)] = xv[z];
+        }
+#pragma unroll
+        for (int z = 0; z < 2; ++z) {
+            const int idx = l + z * NT, strip = (idx % 4) * 2, row = idx / 4 ^ strip;
+            const u32x4 v = ws[z];
+            const f16 sc = scs[z];
+            f16x8 lo, hi;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const u32 b = v[i] ^ 0x80808080u;
+                const f16x2 p = i8_pair(b, 0x04010400u) * sc, q = i8_pair(b, 0x04030402u) * sc;
+                f16x8& d = i < 2 ? lo : hi;
+                const int o = (i & 1) * 4;
+                d[o] = p.x; d[o + 1] = p.y; d[o + 2] = q.x; d[o + 3] = q.y;
+            }
+            m.w[strip][row] = lo;
+            m.w[strip + 1][row] = hi;
+        }
+        barrier();
+        if (k + KS < K) fetch(k + KS);
+        __asm__ volatile("" ::: "memory"); // keep these loads ahead of the matrix work
+        if (t0 < cnt)
+#pragma unroll
+        for (int z = 0; z < KS / 16; ++z) {
+            Operand fa[P], fb[Q];
+#pragma unroll
+            for (int j = 0; j < P; ++j) {
+                const int t = t0 + j * 16 + n;
+                fa[j].lo = m.x[z * 2][t ^ (z * 2)];
+                fa[j].hi = m.x[z * 2 + 1][t ^ (z * 2 + 1)];
+            }
+#pragma unroll
+            for (int i = 0; i < Q; ++i) {
+                const int row = (n0 + i * 16 + n) ^ (z * 2);
+                fb[i].lo = m.w[z * 2][row];
+                fb[i].hi = m.w[z * 2 + 1][row];
+            }
+#pragma unroll
+            for (int j = 0; j < P; ++j)
+#pragma unroll
+                for (int i = 0; i < Q; ++i) acc.c[j][i] = mmul(fa[j], fb[i], acc.c[j][i]);
+        }
+        barrier();
+    }
+    gemm_out<TW>(acc, [&](int t, int r, f32 v) {
+        if (t < cnt && row0 + r < a.N) a.y[(i64)(first + t) * a.N + row0 + r] = (f16)(ACT ? act(v) : v);
+    });
+}
+KERNEL WG(256) void p_gemm(GemmArgs a) { prefill_q8<false>(a); }
+KERNEL WG(256) void p_gemm_act(GemmArgs a) { prefill_q8<true>(a); }
+// Keep the portable pair for tiles-test.
+KERNEL WG(128) void p_gemm_ref(GemmArgs a) { dense_gemm<Q8, false, 2, 2, 4, 4, 32>(a); }
+KERNEL WG(128) void p_gemm_act_ref(GemmArgs a) { dense_gemm<Q8, true, 2, 2, 4, 4, 32>(a); }
 #else
 KERNEL WG(128) void p_gemm(GemmArgs a) { dense_gemm<Q8, false, 2, 2, 4, 4, 32>(a); }
 KERNEL WG(128) void p_gemm_act(GemmArgs a) { dense_gemm<Q8, true, 2, 2, 4, 4, 32>(a); }
@@ -522,7 +654,13 @@ KERNEL WG(128) void p_expert1(ExpertArgs a) {
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
 }
 KERNEL WG(128) void p_expert2(ExpertArgs a) {
-    LDS Tile<64, 256, 64> m;
+#if defined(__gfx1100__) && !RDNA4 && !defined(ANY) && !defined(IQ)
+    // A narrower column tile halves LDS use and the number of weights unpacked per lane.
+    constexpr int KS = 32;
+#else
+    constexpr int KS = 64;
+#endif
+    LDS Tile<64, 256, KS> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
     Acc<4, 4> c;
@@ -530,14 +668,49 @@ KERNEL WG(128) void p_expert2(ExpertArgs a) {
     x_expert2<1>(m, g.expert, a.kind, r0, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
 #else
     const u8* w = g.expert + W_NIB + W_SCL;
-    gemm<MX4C, 1, 4, 4, 4, 64>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
+    gemm<MX4C, 1, 4, 4, 4, KS>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
 #endif
     gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
 }
 
-// The same for up to 128 tokens: twice as many share each read and unpacking of the weights. The numbers come out the same.
+// On gfx1100 the same group of eight waves handles both sparse and
+// full routes. A typical short tool reply assigns only a few tokens to
+// each expert. Use one, two or four token tiles without changing the
+// order of any dot product. The dispatch is uniform across the group.
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2 && !defined(ANY) && !defined(IQ)
+union ExpertTiles {
+    Tile<16, 256, 64> small;
+    Tile<32, 256, 64> medium;
+    Tile<64, 256, 64> full;
+};
+template <bool FIRST, int P>
+DEV void expert_tile(Tile<P * 16, 256, 64>& m, const ExpertArgs& a, const Group& g) {
+    const int r0 = gid() * 256;
+    Acc<P, 2> c;
+    if constexpr (FIRST) {
+        const u8* w = g.expert;
+        gemm<MX4, 1, 8, P, 2, 64, true>(m, w, w + W_NIB, L, r0, I, g.cnt, [&](int t) { return a.lat + (i64)(a.tasks[g.off + t] / KX) * L; }, c);
+        gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
+    } else {
+        const u8* w = g.expert + W_NIB + W_SCL;
+        gemm<MX4C, 1, 8, P, 2, 64, true>(m, w, w + W_NIB, I, r0, L, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * I; }, c);
+        gemm_out<1>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
+    }
+}
+template <bool FIRST> DEV void expert_wide(const ExpertArgs& a) {
+    LDS ExpertTiles m;
+    const Group g = a.groups[gidy()];
+    if (g.cnt <= 16) expert_tile<FIRST, 1>(m.small, a, g);
+    else if (g.cnt <= 32) expert_tile<FIRST, 2>(m.medium, a, g);
+    else expert_tile<FIRST, 4>(m.full, a, g);
+}
+KERNEL WG(256) void p_expert1_wide(ExpertArgs a) { expert_wide<true>(a); }
+KERNEL WG(256) void p_expert2_wide(ExpertArgs a) { expert_wide<false>(a); }
+#else
+// The other chips use the wide kernels for long prompts only.
+constexpr int WIDE_TW = 2, WIDE_NW = 4, WIDE_Q = 4, WIDE_KS = 64;
 KERNEL WG(256) void p_expert1_wide(ExpertArgs a) {
-    LDS Tile<128, 256, 32> m;
+    LDS Tile<WIDE_TW * 64, 256, 32> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
     Acc<4, 4> c;
@@ -549,7 +722,7 @@ KERNEL WG(256) void p_expert1_wide(ExpertArgs a) {
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * I + r0 + r] = (f16)act(v); });
 }
 KERNEL WG(256) void p_expert2_wide(ExpertArgs a) {
-    LDS Tile<128, 256, 64> m;
+    LDS Tile<WIDE_TW * 64, 256, WIDE_KS> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
     Acc<4, 4> c;
@@ -561,6 +734,7 @@ KERNEL WG(256) void p_expert2_wide(ExpertArgs a) {
 #endif
     gemm_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * L + r0 + r] = v; });
 }
+#endif
 
 // on_gpu[task] = 1 where `part` holds a GPU result; the CPU's experts are already summed per token in `cpu`.
 struct PMergeArgs { const f32* wts; const u8* on_gpu; const f32* part; const f32* cpu; const f32* norm; f16* out; f32 eps; };
@@ -957,7 +1131,13 @@ KERNEL WG(32) void p_gdp_norm(PGdpArgs a) {
 #define KV_POS 4096u
 #define KV_LAYER (KV_POS * (2u * 2u * AD + 2u * ID))
 #define KV_BLOCK (8ull * KV_LAYER)
-DEV f16* kv_block(u8* end, int layer, u32 pos) { return (f16*)(end - ((pos / KV_POS) + 1) * KV_BLOCK + (u64)layer * KV_LAYER); }
+DEV f16* kv_block(u8* end, int layer, u32 pos) {
+    // Aligned end pointers keep the contiguous and draft paths direct.
+    // A tagged descriptor maps logical blocks to physical page starts.
+    const u32 page = pos / KV_POS;
+    u8* base = (u64)end & 1 ? ((u8* const*)(end - 1))[page] : end - (page + 1ull) * KV_BLOCK;
+    return (f16*)(base + (u64)layer * KV_LAYER);
+}
 DEV f16* kv_k(u8* end, int layer, u32 pos) { return kv_block(end, layer, pos) + (pos % KV_POS) * AD; }
 DEV f16* kv_v(u8* end, int layer, u32 pos) { return kv_block(end, layer, pos) + KV_POS * AD + (pos % KV_POS) * AD; }
 DEV f16* kv_i(u8* end, int layer, u32 pos) { return kv_block(end, layer, pos) + KV_POS * 2 * AD + (pos % KV_POS) * ID; }
@@ -980,13 +1160,22 @@ DEV AttnArgs of_row(const AttnChatsArgs& c, int t) {
 }
 
 // Splits the fused projection: scaled queries out, K / V / layer-normed indexer key into the cache.
-template <class F> DEV void attn_prep(const AttnArgs& a) {
+template <bool tiles, class F> DEV void prepare_queries(f32* q, const F* x, int t, int l) {
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const i64 off = (i64)t * AH * AD + l + i * 256;
+        // The matrix path needs the original projection. Keep its exact bits
+        // and scale each result once instead of scaling and undoing it.
+        if constexpr (tiles) ((f16*)q)[off] = x[AQ + l + i * 256];
+        else q[off] = (f32)x[AQ + l + i * 256] * (1.0f / 16.0f);
+    }
+}
+template <class F, bool tiles = false> DEV void attn_prep(const AttnArgs& a) {
     LDS f32 sums[8][2];
     const int t = gid(), l = tid();
     const u32 pos = a.pos + t;
     const F* x = (const F*)a.x + (i64)t * ADIM;
-#pragma unroll
-    for (int i = 0; i < 16; ++i) a.q[(i64)t * AH * AD + l + i * 256] = (f32)x[AQ + l + i * 256] * (1.0f / 16.0f);
+    prepare_queries<tiles>(a.q, x, t, l);
     kv_k(a.kv, a.layer, pos)[l] = (f16)x[AK + l];
     kv_v(a.kv, a.layer, pos)[l] = (f16)x[AV + l];
     if (l < IH) a.iw[t * IH + l] = (f32)x[AIW + l] * 0.044194173824159216f; // 1/sqrt(4 * 128)
@@ -1030,6 +1219,7 @@ PER_T(BESIDE)
     KERNEL WG(256) void c_prep_beside_t##T(PrepBesideChatsArgs a) { if (gid() < T) attn_prep<f32>(of_row(a.a, gid())); else beside<T>(a.f, T); }
 PER_T(BESIDE_CHATS)
 KERNEL WG(256) void p_attn_prep(AttnArgs a) { attn_prep<f16>(a); }
+KERNEL WG(256) void p_prep_tiles(AttnArgs a) { attn_prep<f16, true>(a); }
 
 // LayerNorm of the block input for the indexer query.
 template <class F> DEV void idx_norm(const AttnArgs& a) {
@@ -1087,8 +1277,8 @@ template <class F, class A> DEV void idx_score(const A& a) {
     }
 }
 // Decode: T consecutive tokens share one read of the keys.
-template <int T, class A> DEV void idx_scores(const A& a) {
-    const int lane = tid(), sub = lane & 15, j0 = gid() * 128;
+template <int T, int TILE = 128, class A> DEV void idx_scores(const A& a) {
+    const int lane = tid(), sub = lane & 15, j0 = gid() * TILE;
     constexpr int B = T <= 6 ? T : 4; // as in gemvt
 #pragma unroll 1
     for (int t0 = 0; t0 < T; t0 += B) {
@@ -1102,9 +1292,9 @@ template <int T, class A> DEV void idx_scores(const A& a) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) q[t][h][i] = ((const f32*)a.x)[(tt * IH + h) * ID + sub * 8 + i];
         }
-    const f16* base = idx_at(a, j0);                       // 128 keys never cross a 4096 block
+    const f16* base = idx_at(a, j0);                       // TILE divides a KV page
 #pragma unroll 4
-    for (int r = 0; r < 64; ++r) {
+    for (int r = 0; r < TILE/2; ++r) {
         const int j = r * 2 + (lane >> 4);
         const f16x8 k = *(const f16x8*)(base + j * ID + sub * 8);
 #pragma unroll
@@ -1123,10 +1313,47 @@ template <int T, class A> DEV void idx_scores(const A& a) {
     }
     }
 }
+// Match index_grid(). On the XTX, shorter tiles expose enough waves to
+// cover memory latency without changing the order of the dot products.
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+#define IDX(T) KERNEL WG(32) void d_idx_score_t##T(AttnArgs a) { idx_scores<T, T == 1 ? 4 : 16>(a); }
+#else
 #define IDX(T) KERNEL WG(32) void d_idx_score_t##T(AttnArgs a) { idx_scores<T>(a); }
+#endif
 PER_T(IDX)
 KERNEL WG(32) void p_idx_score(AttnArgs a) { idx_score<f16>(a); }
 
+// q . k for `chunk` keys and all 16 heads. list == null: every position so far.
+DEV void a_dot_row(const AttnArgs& a) {
+    const int t = gidy(), lane = tid(), n = keys_of(a, t), i0 = gid() * a.chunk;
+    if (i0 >= n) return;
+    f32 q[AH][8];
+#pragma unroll
+    for (int h = 0; h < AH; ++h) {
+        const f32x4* p = (const f32x4*)(a.q + ((i64)t * AH + h) * AD + lane * 8);
+        const f32x4 u = p[0], v = p[1];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) { q[h][i] = u[i]; q[h][4 + i] = v[i]; }
+    }
+    const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
+    f32* out = a.dots + (i64)t * AH * TOPN;
+#pragma unroll 4
+    for (int i = i0; i < i1; ++i) {
+        const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
+        const f16x8 k = *(const f16x8*)(kv_k(a.kv, a.layer, p) + lane * 8);
+        f32 mine = 0;
+#pragma unroll
+        for (int h = 0; h < AH; ++h) {
+            f32 d = 0;
+#pragma unroll
+            for (int j = 0; j < 8; ++j) d += q[h][j] * (f32)k[j];
+            d = lane_sum<32>(d);
+            if (lane == h) mine = d;
+        }
+        if (lane < AH) out[lane * TOPN + i] = mine;
+    }
+}
+KERNEL WG(32) void a_dot(AttnArgs a) { a_dot_row(a); }
 // The two for prompts on the matrix units. Queries and keys are f16 as they come out of the projections, so every product is exact.
 // Scores of 16 keys for up to 128 tokens. x = indexer queries [T][4][128].
 #define SEARCH_KERNEL(N, NAME, ARGS) KERNEL WG(N) void NAME(ARGS a)
@@ -1135,27 +1362,32 @@ KERNEL WG(32) void p_idx_score(AttnArgs a) { idx_score<f16>(a); }
 #undef ATTN_ARGS
 #undef SEARCH_KERNEL
 // a_dot: 16 heads times 16 keys at a time.
-KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
-    const int t = gidy(), n = tid(), r = n & 15, all = keys_of(a, t), i0 = gid() * a.chunk, i1 = i0 + a.chunk < all ? i0 + a.chunk : all;
+template <class Args, class Key> DEV void dot_tiles(const Args& a, int all, Key key) {
+    const int t = gidy(), n = tid(), r = n & 15, i0 = gid() * a.chunk, i1 = i0 + a.chunk < all ? i0 + a.chunk : all;
     if (i0 >= all) return;
-    const f32* qp = a.q + ((i64)t * AH + r) * AD + fa_col(n, 0);
-    Operand q[16];
+    const f16* qp = (const f16*)a.q + ((i64)t * AH + r) * AD + fa_col(n, 0);
+    // Keeping half the tiles across iterations fits the gfx1100 register
+    // file. The other half come directly from the unscaled projection.
+    Operand q[8];
 #pragma unroll
-    for (int j = 0; j < 16; ++j)
-#pragma unroll
-        for (int e = 0; e < FA_OP; ++e) q[j][e] = (f16)(qp[j * 16 + e] * 16.0f);   // exact: they were f16 before the 1/16
+    for (int j = 0; j < 8; ++j) q[j] = *(const Operand*)(qp + j * 16);
     f32* out = a.dots + (i64)t * AH * TOPN;
 #pragma unroll 1
     for (int i = i0; i < i1; i += 16) {
         const int at = i + r < all ? i + r : i;
-        const f16* k = kv_k(a.kv, a.layer, a.list ? (u32)a.list[(i64)t * TOPN + at] : (u32)at) + fa_col(n, 0);
+        const f16* k = key(a.list ? (u32)a.list[(i64)t * TOPN + at] : (u32)at) + fa_col(n, 0);
         const f32x8 zero = {0, 0, 0, 0, 0, 0, 0, 0};
         f32x8 d = zero, d2 = zero;
 #pragma unroll
         for (int j0 = 0; j0 < 16; j0 += 4) {
 #pragma unroll
-            for (int j = j0; j < j0 + 4; j += 2) { d += mmul(q[j], *(const Operand*)(k + j * 16), zero); d2 += mmul(q[j + 1], *(const Operand*)(k + j * 16 + 16), zero); }
-            __asm__ volatile("" ::: "memory");             // the queries fill half of the registers: a few keys at a time
+            for (int j = j0; j < j0 + 4; j += 2) {
+                const Operand a0 = j < 8 ? q[j] : *(const Operand*)(qp + j * 16);
+                const Operand a1 = j < 8 ? q[j + 1] : *(const Operand*)(qp + j * 16 + 16);
+                d += mmul(a0, *(const Operand*)(k + j * 16), zero);
+                d2 += mmul(a1, *(const Operand*)(k + j * 16 + 16), zero);
+            }
+            __asm__ volatile("" ::: "memory");             // keep only a few keys in flight
         }
         // Keep all lanes active for the final matrix product, including on partial tiles.
         // Each row has TOPN entries, chunks are 64 keys, and a_soft ignores the padding.
@@ -1163,11 +1395,71 @@ KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
         for (int e = 0; e < 8; ++e) out[fa_row(n, e) * TOPN + i + r] = (d[e] + d2[e]) * (1.0f / 16.0f);
     }
 }
+KERNEL WG(32) void p_dot_tiles(AttnArgs a) {
+    dot_tiles(a, keys_of(a, gidy()), [&](u32 pos) { return kv_k(a.kv, a.layer, pos); });
+}
+// Softmax of one head's row, in place.
+DEV void a_soft_row(const AttnArgs& a) {
+    LDS f32 r[8];
+    const int h = gid(), t = gidy(), l = tid(), n = keys_of(a, t);
+    f32* p = a.dots + ((i64)t * AH + h) * TOPN;
+    f32 v[8], m = -3.4e38f;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) { const int j = l + i * 256; v[i] = j < n ? p[j] : -3.4e38f; m = v[i] > m ? v[i] : m; }
+    auto mx = [&](u32 o) { const f32 f = as_f32(o); m = f > m ? f : m; };
+    mx(xmask<1>(as_u32(m))); mx(xmask<2>(as_u32(m))); mx(xmask<4>(as_u32(m))); mx(xmask<8>(as_u32(m))); mx(swap16(as_u32(m)));
+    if ((l & 31) == 0) r[l >> 5] = m;
+    barrier();
+#pragma unroll
+    for (int i = 0; i < 8; ++i) m = r[i] > m ? r[i] : m;
+    barrier();
+    f32 s = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) { v[i] = l + i * 256 < n ? __ocml_exp_f32(v[i] - m) : 0.0f; s += v[i]; }
+    s = lane_sum<32>(s);
+    if ((l & 31) == 0) r[l >> 5] = s;
+    barrier();
+    s = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) s += r[i];
+    s = 1.0f / s;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) if (l + i * 256 < n) p[l + i * 256] = v[i] * s;
+}
+KERNEL WG(256) void a_soft(AttnArgs a) { a_soft_row(a); }
+// Weighted sum of `chunk` values for all 16 heads into part[t][chunk][head][256].
+DEV void a_val_row(const AttnArgs& a) {
+    // Two waves split the heads on the XTX. Each head still visits its
+    // values in order and writes the same partial sum as before.
+#if defined(__gfx1100__) && !RDNA4 && !RDNA2
+    constexpr int waves = 2;
+#else
+    constexpr int waves = 1;
+#endif
+    constexpr int heads = AH / waves;
+    const int t = gidy(), lane = tid(), n = keys_of(a, t), g = gid() / waves, i0 = g * a.chunk;
+    const int first = gid() % waves * heads;
+    const int chunks = (TOPN + a.chunk - 1) / a.chunk;
+    f32x4 acc[heads][2];
+#pragma unroll
+    for (int h = 0; h < heads; ++h) acc[h][0] = acc[h][1] = (f32x4){0, 0, 0, 0};
+    const int i1 = i0 + a.chunk < n ? i0 + a.chunk : n;
+    const f32* dots = a.dots + ((i64)t * AH + first) * TOPN;
+#pragma unroll 8
+    for (int i = i0; i < i1; ++i) {
+        const u32 p = a.list ? a.list[(i64)t * TOPN + i] : i;
+        const f16x8 v = *(const f16x8*)(kv_v(a.kv, a.layer, p) + lane * 8);
+        const f32x4 v0 = {(f32)v[0], (f32)v[1], (f32)v[2], (f32)v[3]}, v1 = {(f32)v[4], (f32)v[5], (f32)v[6], (f32)v[7]};
+#pragma unroll
+        for (int h = 0; h < heads; ++h) { const f32 w = dots[h * TOPN + i]; acc[h][0] += v0 * w; acc[h][1] += v1 * w; }
+    }
+    f32* out = a.part + (((i64)t * chunks + g) * AH + first) * AD;
+#pragma unroll
+    for (int h = 0; h < heads; ++h) { f32x4* o = (f32x4*)(out + h * AD + lane * 8); o[0] = acc[h][0]; o[1] = acc[h][1]; }
+}
+KERNEL WG(32) void a_val(AttnArgs a) { a_val_row(a); }
 #include "search.h"
-// Queries x keys, softmax, and the values' weighted sum: for the rows of one chat, and for those of several.
-#define ATTN_KERNEL(N, NAME) KERNEL WG(N) void a_##NAME(AttnArgs a) {
-#include "attend.h"
-#undef ATTN_KERNEL
+// The upstream --slots path uses a single wave per group even on gfx1100.
 #define ATTN_KERNEL(N, NAME) KERNEL WG(N) void c_##NAME(AttnChatsArgs all) { const AttnArgs a = of_row(all, gidy());
 #include "attend.h"
 #undef ATTN_KERNEL
@@ -1184,6 +1476,81 @@ KERNEL WG(256) void c_attn_sum(AttnChatsArgs a) { attn_sum<f32>(of_row(a, gidy()
 KERNEL WG(256) void p_attn_sum(AttnArgs a) { attn_sum<f16>(a); }
 
 // The same for the attention of a prompt. One group per head and token.
+// Row offsets address the shared scratch only. Positions, key ranges
+// and recurrent inputs come from each sequence's private state.
+// For wide batches, visit the same weight tile across all experts
+// before advancing. Agents routed to the same expert can reuse lines in
+// cache. Each output row still has the same eight lanes and reduction.
+DEV void packed_beside(const FfnArgs& a, int first, int n) {
+    if (n < 4) { beside<8>(a, first); return; }
+    const int block = gid() - first, e = block % (n * KX), t = e / KX;
+    const int unit = (block / (n * KX)) * 8 + (tid() >> 5);
+    const i32 slot = a.route[t].slots[e % KX];
+    if (slot < 0) return;
+#if defined(ANY) || defined(IQ)
+    x_rows(x_slot(a.arena, slot), x_kind(a.arena) & 63, a.ex + t * L, unit, [&](int r, f32 v) { a.ey[e * I + r] = v; });
+#else
+    const u8* p = a.arena + (u64)slot * SLOT_BYTES;
+    gemv<MX4, 8, 3, 8, 1, true>(p, p + W_NIB, a.ex + t * L, unit, I, [&](int r, f32 v) { a.ey[e * I + r] = v; });
+#endif
+}
+struct GdpPack {
+    GdpArgs g; FfnArgs f;
+    const u8* prior[8]; i32 start[8], len[8]; i32 count;
+};
+KERNEL WG(256) void d_pack_gdp(GdpPack a) {
+    const int first = a.count * HEADS, j = gid() / HEADS;
+    if (gid() < first) gdp_span(a.g, gid() % HEADS, a.start[j], a.len[j], a.prior[j]);
+    else packed_beside(a.f, first, a.g.T);
+}
+struct AttnPack { AttnArgs a; u8* kv[8]; i32 pos[8]; };
+struct PrepPack { AttnPack p; FfnArgs f; };
+DEV AttnArgs own_attn(const AttnPack& p, int t) {
+    AttnArgs a = p.a;
+    a.pos = p.pos[t] - t;
+    a.kv = p.kv[t];
+    if (p.pos[t] < TOPN) a.list = nullptr;
+    return a;
+}
+KERNEL WG(256) void d_pack_prep(PrepPack a) {
+    if (gid() < a.p.a.T) attn_prep<f32>(own_attn(a.p, gid()));
+    else packed_beside(a.f, a.p.a.T, a.p.a.T);
+}
+KERNEL WG(32) void d_pack_dot(AttnPack p) { a_dot_row(own_attn(p, gidy())); }
+KERNEL WG(256) void d_pack_soft(AttnPack p) { a_soft_row(own_attn(p, gidy())); }
+KERNEL WG(32) void d_pack_val(AttnPack p) { a_val_row(own_attn(p, gidy())); }
+KERNEL WG(256) void d_pack_sum(AttnPack p) { attn_sum<f32>(own_attn(p, gidy())); }
+KERNEL WG(256) void d_pack_best(AttnPack p) {
+    const int t = gid();
+    if (p.pos[t] >= TOPN) top_row<TOPN>(p.a.score + (i64)t * p.a.stride, p.a.list + (i64)t * TOPN, p.pos[t]+1);
+}
+// The same top-2048 selection, with a different context length in each row.
+struct PackedTop { TopArgs a; int pos[8]; };
+DEV TopArgs top_args(const PackedTop& p) {
+    auto a = p.a;
+    a.n0 = p.pos[gidy()]+1;
+    a.inc = 0;
+    return a;
+}
+KERNEL WG(256) void d_pack_hist(PackedTop p) { t_hist_<TOPN,1>(top_args(p)); }
+KERNEL WG(32) void d_pack_pick(PackedTop p) { t_pick_<TOPN,1>(top_args(p)); }
+KERNEL WG(256) void d_pack_count(PackedTop p) { t_count_<TOPN,1>(top_args(p)); }
+KERNEL WG(256) void d_pack_emit(PackedTop p) { t_emit_<TOPN,1>(top_args(p)); }
+
+// Shorter tiles expose enough independent work on the 7900 XTX
+// even when all agents have only a few thousand keys.
+KERNEL WG(32) void d_pack_score(AttnPack p) {
+    const int row = gidy(), pos = p.pos[row];
+    if (pos < TOPN || (int)gid()*32 > pos) return;
+    auto a = p.a;
+    a.kv = p.kv[row];
+    a.pos = pos;
+    a.x = (const f32*)a.x + row*IH*ID;
+    a.iw += row*IH;
+    a.score += row*a.stride;
+    idx_scores<1,32>(a);
+}
+
 KERNEL WG(256) void p_attn_exact(AttnArgs a) {
     LDS double w[TOPN];
     LDS double red[256];
@@ -1242,13 +1609,12 @@ DEV f16* skv_i(const AttnArgsS& a, int layer, u32 pos) {
 }
 DEV int keys_of_s(const AttnArgsS& a, int t) { const int n = a.pos + t + 1; return n < TOPN ? n : TOPN; }
 
-template <class F> DEV void attn_prep_s(const AttnArgsS& a) {
+template <class F, bool tiles = false> DEV void attn_prep_s(const AttnArgsS& a) {
     LDS f32 sums[8][2];
     const int t = gid(), l = tid();
     const u32 pos = a.pos + t;
     const F* x = (const F*)a.x + (i64)t * ADIM;
-#pragma unroll
-    for (int i = 0; i < 16; ++i) a.q[(i64)t * AH * AD + l + i * 256] = (f32)x[AQ + l + i * 256] * (1.0f / 16.0f);
+    prepare_queries<tiles>(a.q, x, t, l);
     skv_k(a, a.layer, pos)[l] = (f16)x[AK + l];
     skv_v(a, a.layer, pos)[l] = (f16)x[AV + l];
     if (l < IH) a.iw[t * IH + l] = (f32)x[AIW + l] * 0.044194173824159216f;
@@ -1263,6 +1629,7 @@ template <class F> DEV void attn_prep_s(const AttnArgsS& a) {
 }
 KERNEL WG(256) void d_attn_prep_s(AttnArgsS a) { attn_prep_s<f32>(a); }
 KERNEL WG(256) void p_attn_prep_s(AttnArgsS a) { attn_prep_s<f16>(a); }
+KERNEL WG(256) void p_prep_tiles_s(AttnArgsS a) { attn_prep_s<f16, true>(a); }
 #define BESIDE_S(T) KERNEL WG(256) void d_prep_beside_s_t##T(PrepBesideArgsS a) { if (gid() < T) attn_prep_s<f32>(a.a); else beside<T>(a.f, T); }
 PER_T(BESIDE_S)
 
@@ -1393,30 +1760,7 @@ KERNEL WG(32) void a_dot_s(AttnArgsS a) {
     }
 }
 KERNEL WG(32) void p_dot_tiles_s(AttnArgsS a) {
-    const int t = gidy(), n = tid(), r = n & 15, all = keys_of_s(a, t), i0 = gid() * a.chunk, i1 = i0 + a.chunk < all ? i0 + a.chunk : all;
-    if (i0 >= all) return;
-    const f32* qp = a.q + ((i64)t * AH + r) * AD + fa_col(n, 0);
-    Operand q[16];
-#pragma unroll
-    for (int j = 0; j < 16; ++j)
-#pragma unroll
-        for (int e = 0; e < FA_OP; ++e) q[j][e] = (f16)(qp[j * 16 + e] * 16.0f);
-    f32* out = a.dots + (i64)t * AH * TOPN;
-#pragma unroll 1
-    for (int i = i0; i < i1; i += 16) {
-        const int at = i + r < all ? i + r : i;
-        const f16* k = skv_k(a, a.layer, a.list ? (u32)a.list[(i64)t * TOPN + at] : (u32)at) + fa_col(n, 0);
-        const f32x8 zero = {0, 0, 0, 0, 0, 0, 0, 0};
-        f32x8 d = zero, d2 = zero;
-#pragma unroll
-        for (int j0 = 0; j0 < 16; j0 += 4) {
-#pragma unroll
-            for (int j = j0; j < j0 + 4; j += 2) { d += mmul(q[j], *(const Operand*)(k + j * 16), zero); d2 += mmul(q[j + 1], *(const Operand*)(k + j * 16 + 16), zero); }
-            __asm__ volatile("" ::: "memory");
-        }
-#pragma unroll
-        for (int e = 0; e < 8; ++e) out[fa_row(n, e) * TOPN + i + r] = (d[e] + d2[e]) * (1.0f / 16.0f);
-    }
+    dot_tiles(a, keys_of_s(a, gidy()), [&](u32 pos) { return skv_k(a, a.layer, pos); });
 }
 KERNEL WG(32) void a_val_s(AttnArgsS a) {
     const int t = gidy(), lane = tid(), n = keys_of_s(a, t), g = gid(), i0 = g * a.chunk;
@@ -1471,6 +1815,20 @@ KERNEL WG(256) void p_attn_exact_s(AttnArgsS a) {
 #include "kvless.h"
 
 // ================================================================ draft head
+// Gather the last hidden row of each MTP request after updating its KV.
+// A projection batch can include histories of different lengths.
+struct Gather {
+    const f32* q; const f32* x; const f32* router;
+    f32* qo; f32* xo; f32* ro; i32 rows[8];
+};
+KERNEL WG(256) void m_gather(Gather a) {
+    const int t = gid(), r = a.rows[t];
+    for (int j = tid(); j < AH * AD; j += 256) a.qo[t*AH*AD+j] = a.q[r*AH*AD+j];
+    for (int j = tid(); j < H; j += 256) {
+        a.xo[t*H+j] = a.x[r*H+j];
+        a.ro[t*H+j] = a.router[r*H+j];
+    }
+}
 // One plain residual stream: adds up to two updates to it, then one or two normalized reads.
 struct NormArgs { f32* x; const f32* u1; const f32* u2; const f32* n1; f32* o1; const f32* n2; f32* o2; i32 xs, os; f32 eps; };
 KERNEL WG(256) void m_norm(NormArgs a) {
@@ -1551,6 +1909,7 @@ KERNEL WG(1) void m_pick_own(PickOwnArgs a) {
 // For `pyroclast probe`: one MXFP4 expert layer per launch.
 KERNEL WG(32) void x_mx1(GemvArgs a) { gemv<MX4, 8, 3, 16, 1, true>(a.w, a.s, a.x, gid(), a.rows, [&](int r, f32 v) { a.y[r] = v; }); }
 KERNEL WG(32) void x_mx2(GemvArgs a) { gemv<MX4, 32, 4, 4, 1, false>(a.w, a.s, a.x, gid(), a.rows, [&](int r, f32 v) { a.y[r] = v; }); }
+KERNEL WG(128) void x_mx2c(GemvArgs a) { columns(a.w, a.x, gid(), a.y); }
 
 // ================================================================ picture reader
 // Patches are tokens here; all of them see each other. The reader amplifies rounding errors a lot (with bf16 values between the
@@ -1627,3 +1986,5 @@ KERNEL WG(256) void v_put(VPutArgs a) {
         st[0] = st[H] = st[2 * H] = v;
     }
 }
+
+#include "nemo_dflash.h"

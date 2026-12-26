@@ -1,0 +1,12 @@
+Command: ['tools/run-linux.sh', 'check', '--ctx', '131072', '--threads', '8', '--at', '60,3000', '--n', '12', '--park', '0']
+Pyroclast on AMD Radeon RX 7900 XTX | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 4.00
+  page-locked 47.0 GiB of RAM in 12.4 s
+  weights loaded after 30.8 s (4.44 GiB in VRAM)
+  ready after 31.8 s: 4845 of 14336 experts in VRAM, context up to 131072
+position     60: mean KL 0.000001, worst 0.000001, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: context too short for the indexer
+position   3000: mean KL 0.000001, worst 0.000006, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes
+  indexer: the 2048 chosen of 3012 positions match a plain sort exactly (from 0 to 3011); scores recomputed on the CPU differ by at most 3.8e-6 (best score 3.59)
+Warning: Resource leak detected by SharedSignalPool, 16008 Signals leaked.

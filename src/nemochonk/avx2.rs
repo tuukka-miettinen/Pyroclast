@@ -30,21 +30,27 @@ pub unsafe fn act(y: *mut f32, n: usize) {
     for i in (0..n).step_by(8) { _mm256_storeu_ps(y.add(i), act8(_mm256_loadu_ps(y.add(i)))); }
 }
 
-/// Twice the values of the 32 codes in 16 bytes, those in the lower halves of the bytes first. Doubled they are whole numbers, so one
-/// shuffle looks up all of them; the scales are halved in return, which is exact.
+/// The doubled MXFP4 constants (0, 1, 2, 3, 4, 6, 8, 12 and their
+/// negatives) have an all-zero low byte in binary16. Look up the high
+/// bytes, low nibbles first. Both zeros stay +0 as in the integer table.
+/// Only the lookup constants use this encoding. Scales and sums stay FP32.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn codes(p: *const u8) -> __m256i {
-    let lut = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12));
-    let v = _mm256_broadcastsi128_si256(_mm_loadu_si128(p as _));
-    _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srlv_epi64(v, _mm256_setr_epi64x(0, 0, 4, 4)), _mm256_set1_epi8(15)))
+    let lut = _mm_setr_epi8(0, 60, 64, 66, 68, 70, 72, 74, 0, -68, -64, -62, -60, -58, -56, -54);
+    let v = _mm_loadu_si128(p as _);
+    let mask = _mm_set1_epi8(15);
+    let lo = _mm_shuffle_epi8(lut, _mm_and_si128(v, mask));
+    let hi = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16::<4>(v), mask));
+    _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo), hi)
 }
-/// Eight of 32 whole numbers as f32.
+/// Expand eight constants to their exact FP32 values.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn eight<const K: usize>(q: __m256i) -> __m256 {
     let h = if K < 2 { _mm256_castsi256_si128(q) } else { _mm256_extracti128_si256::<1>(q) };
-    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(if K & 1 == 1 { _mm_unpackhi_epi64(h, h) } else { h }))
+    let zero = _mm_setzero_si128();
+    _mm256_cvtph_ps(if K & 1 == 1 { _mm_unpackhi_epi8(zero, h) } else { _mm_unpacklo_epi8(zero, h) })
 }
 /// Half of the scales that `n` exponents stand for.
 #[inline]
@@ -58,7 +64,7 @@ unsafe fn half(e: __m128i) -> __m256 { _mm256_mul_ps(_mm256_castsi256_ps(_mm256_
 
 /// y[r] = W[r] . x for rows r0..r1 of an MXFP4 matrix with KB blocks of 32 columns. FP32 accumulation.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn gemv<const KB: usize>(w: *const u8, s: *const u8, x: *const f32, r0: usize, r1: usize, y: *mut f32) {
     let mut sc = [0f32; 128];
     for r in r0..r1 {
@@ -79,6 +85,41 @@ pub unsafe fn gemv<const KB: usize>(w: *const u8, s: *const u8, x: *const f32, r
     }
 }
 
+/// Decode several tokens routed to the same expert. Decode each block
+/// once, then apply it to every input. Unlike the prefill GEMM, these
+/// products follow the exact pairwise accumulation order of gemv.
+#[target_feature(enable = "avx2,fma,f16c")]
+pub unsafe fn gemv_group<const T: usize>(w: *const u8, x: &[*const f32], r0: usize, r1: usize, y: &[*mut f32]) {
+    const KB: usize = L / 32;
+    debug_assert!(x.len() == T && y.len() == T);
+    let s = w.add(W_NIB);
+    let mut sc = [0f32; KB];
+    for r in r0..r1 {
+        let p = w.add(r * KB * 16);
+        scales(s.add(r * KB), KB, sc.as_mut_ptr());
+        let mut a = [[[_mm256_setzero_ps(); 2]; 4]; T];
+        // Consume one accumulator pair per token at a time. Four pairs
+        // per token simultaneously would not fit in the AVX2 registers.
+        for j in 0..4 {
+            for b in (j..KB).step_by(4) {
+                let q = codes(p.add(b * 16));
+                let (v0, v1, v2, v3) = (eight::<0>(q), eight::<1>(q), eight::<2>(q), eight::<3>(q));
+                let f = _mm256_broadcast_ss(sc.get_unchecked(b));
+                for t in 0..T {
+                    let xp = x.get_unchecked(t).add(b * 32);
+                    let d = _mm256_fmadd_ps(v2, _mm256_loadu_ps(xp.add(16)), _mm256_mul_ps(v0, _mm256_loadu_ps(xp)));
+                    let e = _mm256_fmadd_ps(v3, _mm256_loadu_ps(xp.add(24)), _mm256_mul_ps(v1, _mm256_loadu_ps(xp.add(8))));
+                    a[t][j] = [_mm256_fmadd_ps(d, f, a[t][j][0]), _mm256_fmadd_ps(e, f, a[t][j][1])];
+                }
+            }
+        }
+        for t in 0..T {
+            let v = a[t];
+            *y.get_unchecked(t).add(r) = sum16(add2(add2(v[0], v[1]), add2(v[2], v[3])));
+        }
+    }
+}
+
 /// For every pattern of eight: which of them are set, one after the other.
 static PICK: [[u8; 8]; 256] = {
     let mut t = [[0u8; 8]; 256];
@@ -91,30 +132,39 @@ static PICK: [[u8; 8]; 256] = {
     t
 };
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) {
     let w = e.add(W_NIB + W_SCL + q * I * 64);
     let s = e.add(2 * W_NIB + W_SCL + q * I / 32 * ROWS);
-    let mut list = [0i32; I + 16];
+    // Every appended index is written before the prefix is read.
+    // Avoid zeroing 16 KiB for each piece of the same sparse vector.
+    let mut tmp = std::mem::MaybeUninit::<[i32; I + 8]>::uninit();
+    let list = tmp.as_mut_ptr().cast::<i32>();
+    // Record the end of each scale block while compacting. This avoids
+    // rediscovering the block of every nonzero column in the hot loop.
+    const { assert!(I <= u16::MAX as usize && I % 32 == 0) };
+    let mut ends = [0u16; I / 32];
     let mut n = 0;
     for i in (0..I).step_by(8) {
         let k = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NEQ_UQ>(_mm256_loadu_ps(inter.add(i)), _mm256_setzero_ps())) as usize;
         let at = _mm256_cvtepu8_epi32(_mm_loadl_epi64(PICK[k].as_ptr() as _));
-        _mm256_storeu_si256(list.as_mut_ptr().add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
+        _mm256_storeu_si256(list.add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
         n += k.count_ones() as usize;
+        if i % 32 == 24 { ends[i / 32] = n as u16; }
     }
-    const AHEAD: usize = 40; // columns
+    let list = std::slice::from_raw_parts(list, n);
+    const AHEAD: usize = 24; // columns
     for &c in &list[..n.min(AHEAD)] { _mm_prefetch::<_MM_HINT_T0>(w.add(c as usize * 64) as _); }
     // the bytes of eight rows' scales as pack2 leaves them -> rows 16 j .. + 16, then rows 16 j + 64 .. + 16
     let sort = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));
     let mut acc = [[[_mm256_setzero_ps(); 2]; 8]; 4];
     let mut i = 0;
-    while i < n {
-        let b = list[i] as usize / 32;
+    for (b, &end) in ends.iter().enumerate() {
         let first = i;
-        while i < n && list[i] as usize / 32 == b {
-            if i + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[i + AHEAD] as usize * 64) as _); }
-            i += 1;
+        i = end as usize;
+        if first == i { continue; }
+        for k in first..i {
+            if k + AHEAD < n { _mm_prefetch::<_MM_HINT_T0>(w.add(list[k + AHEAD] as usize * 64) as _); }
         }
         let to = &mut acc[b & 3];
         // 32 of the 128 rows at a time: their sums stay in registers
@@ -161,7 +211,7 @@ unsafe fn dots<const R: usize, const T: usize>(w: *const f32, x: &[*const f32], 
 }
 /// Y[t][r] = W[r] . X[t] for several tokens: three weight rows at a time are decoded once into L1.
 #[inline]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 pub unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32], rows: usize, y: &[*mut f32]) {
     const { assert!(KB * 32 == L) };
     #[repr(align(64))]
@@ -191,6 +241,22 @@ pub unsafe fn gemm<const KB: usize>(w: *const u8, s: *const u8, x: &[*const f32]
             t += nt;
         }
         r += nr;
+    }
+}
+
+#[test]
+fn mx4_matches_both_nibbles() {
+    for base in (0..256).step_by(16) {
+        let bytes: [u8; 16] = std::array::from_fn(|i| (base + i) as u8);
+        let got: [f32; 32] = unsafe {
+            let q = codes(bytes.as_ptr());
+            std::mem::transmute([eight::<0>(q), eight::<1>(q), eight::<2>(q), eight::<3>(q)])
+        };
+        for (i, &v) in got.iter().enumerate() {
+            let code = (bytes[i % 16] >> (4 * (i / 16))) & 15;
+            let expected = if code == 8 { 0.0 } else { 2.0 * super::experts::LUT[code as usize] };
+            assert_eq!(v.to_bits(), expected.to_bits());
+        }
     }
 }
 

@@ -1,0 +1,10 @@
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB) | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 47.0 GiB of RAM in 13.0 s
+  weights loaded after 32.0 s (4.44 GiB in VRAM)
+  ready after 33.1 s: 5485 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+swaps    16:   75.5   81.2  118.1  115.5  | mean 93.7 tok/s | 1.55 tokens per pass, 50% right, 77.8% of experts in VRAM, per pass 130.1 cold, 117.9 read from RAM, CPU 10.71 ms
+swaps    32:  117.9  101.1  120.6  119.5  | mean 114.2 tok/s | 1.59 tokens per pass, 49% right, 86.8% of experts in VRAM, per pass 82.1 cold, 75.0 read from RAM, CPU 7.18 ms
+swaps    32:  117.5  101.6  117.9  120.5  | mean 113.9 tok/s | 1.60 tokens per pass, 49% right, 86.5% of experts in VRAM, per pass 83.8 cold, 76.2 read from RAM, CPU 7.23 ms
+swaps    16:  115.0   98.0  124.6  119.2  | mean 113.3 tok/s | 1.63 tokens per pass, 51% right, 84.5% of experts in VRAM, per pass 97.5 cold, 88.0 read from RAM, CPU 8.01 ms
+trust by position and confidence: 0.08 0.03 0.20 0.14 0.23 0.36 0.43 0.50 0.72 0.88 | 0.10 0.18 0.26 0.34 0.38 0.40 0.40 0.57 0.49 0.77 | 0.10 0.18 0.26 0.34 0.42 0.50 0.50 0.65 0.74 0.78 | 0.10 0.18 0.26 0.34 0.42 0.50 0.58 0.66 0.74 0.82 | 0.10 0.18 0.26 0.34 0.42 0.50 0.58 0.66 0.74 0.82 | 0.10 0.18 0.26 0.34 0.42 0.50 0.58 0.66 0.74 0.82 | 0.10 0.18 0.26 0.34 0.42 0.50 0.58 0.66 0.74 0.82
+Warning: Resource leak detected by SharedSignalPool, 62568 Signals leaked.

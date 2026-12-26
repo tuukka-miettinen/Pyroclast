@@ -1,0 +1,19 @@
+Pyroclast at http://127.0.0.1:8083: 5485 of 14336 experts in VRAM, context 262,144
+warmup                     completed    0.28 s, 64 tok/s read, 44 tok/s wrote
+performance-short-r1       completed    6.97 s, 113 tok/s read, 78 tok/s wrote
+performance-prompt-4k-r1   completed    6.76 s, 2283 tok/s read, 83 tok/s wrote
+performance-prompt-16k-r1  completed   10.61 s, 3269 tok/s read, 81 tok/s wrote
+sanity-I1                  completed    0.51 s, 82 tok/s read, 101 tok/s wrote | PASS
+sanity-I2                  completed    0.35 s, 150 tok/s read, 128 tok/s wrote | PASS
+sanity-I3                  completed    0.37 s, 142 tok/s read, 124 tok/s wrote | PASS
+sanity-I4                  completed    0.16 s, 135 tok/s read, 78 tok/s wrote | PASS
+sanity-R1                  completed    1.82 s, 2342 tok/s read, 73 tok/s wrote | PASS
+sanity-R2                  completed    1.71 s, 2489 tok/s read, 82 tok/s wrote | PASS
+sanity-R3                  completed    5.08 s, 3258 tok/s read, 83 tok/s wrote | PASS
+sanity-R4                  completed    5.32 s, 3225 tok/s read, 97 tok/s wrote | PASS
+sanity-T1                  completed    0.64 s, 164 tok/s read, 112 tok/s wrote | PASS
+sanity-T2                  completed    0.62 s, 234 tok/s read, 120 tok/s wrote | PASS
+sanity-T3                  completed    0.61 s, 272 tok/s read, 132 tok/s wrote | PASS
+sanity-T4                  completed    0.48 s, 287 tok/s read, 166 tok/s wrote | PASS
+
+wrote /home/tuukka/opt/pyroclast-fork/docs/bench-results/prefill-tuning-20261221/2026-12-21-pyroclast-xtx-084840  (sanity 12/12)

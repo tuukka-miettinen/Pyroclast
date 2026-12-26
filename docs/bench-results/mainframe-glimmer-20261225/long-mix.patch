@@ -1,0 +1,114 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -448,29 +448,74 @@
+ fn bench(a: &Args) -> Result<(), String> {
+-    let (pp, tg, rounds) = (a.num("pp", 4096usize)?, a.num("tg", 256usize)?, a.num("rounds", 3usize)?);
+-    let mut sp = a.sampling()?;
+-    sp.temp = a.num("temp", 0.0)?;
+-    sp.seed = a.num("seed", 1)?;
+-    let (mut e, tk) = load(a)?;
+-    // Real text, so that expert choice is realistic: a file, or this program's own source code.
+-    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
+-    let mut ids = tk.encode(&text);
+-    while ids.len() < pp * rounds { ids.extend_from_within(..); }
+-    for r in 0..rounds {
+-        let mut p = vec![tk.first()];
+-        p.extend(&ids[r * pp..(r + 1) * pp]);
+-        e.reset();
+-        *e.times() = [0.0; 6];
+-        let t = Instant::now();
+-        e.prepare(&p);
+-        let s = t.elapsed().as_secs_f64();
+-        let x = *e.times();
+-        println!("round {}: read {pp} tokens in {s:.3} s = {:.0} tok/s  (waiting {:.2}, planning {:.2}, CPU {:.2}, end {:.2} s)", r + 1, pp as f64 / s, x[0], x[1], x[2], x[4]);
+-        if tg == 0 { continue; }
+-        let before = e.stats();
+-        let (mut n, mut first) = (0, 0.0);
+-        let t = Instant::now();
+-        let mut out = vec![];
+-        e.generate(p[pp], tg, &sp, None, &mut |x| { n += 1; out.push(x); if n == 1 { first = t.elapsed().as_secs_f64(); } true });
+-        println!("         wrote {n} tokens: {}", report(&*e, before, n - 1, t.elapsed().as_secs_f64() - first));
+-        if let Some(f) = a.str("save") { std::fs::write(format!("{f}.{r}"), out.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?; }
++    let mut sp=a.sampling()?;
++    let (mut e,tk)=load(a)?;
++    let raw=std::fs::read_to_string(a.str("text").unwrap()).unwrap();
++    let mut ids=tk.encode(&raw);
++    while ids.len()<=131072 {ids.extend_from_within(..);}
++    let n=a.num("tg",160usize)?;
++    let points=a.str("points").unwrap_or("8192,32768,65536,122880");
++    let cases=[
++       "Write a high-level Rust overview of the caching strategy in the supplied reference. Describe three dirty-state risks and how to test for them.",
++       "Create a standalone Rust program that parses a log of token latencies, groups by prompt length and computes the p95. Show the code and tests.",
++       "List the ten most important things to measure when benchmarking inference on a single GPU. Explain why each matters.",
++       "Write a vectorized softmax implementation in pure Python, reference tests, and an explanation of the numerical stability issues.",
++       "Design a property-based test suite for a queue of concurrent jobs including cancellation, ordering and fairness. Use Rust code.",
++       "Kirjoita suomeksi selitys siitä, miten muistin nopeus vaikuttaa kielimallin vasteaikaan. Käytä esimerkkejä ja lyhyitä kappaleita.",
++       "Prepare an API change plan for an inference engine with both a CLI and an HTTP API. Cover backwards compatibility and test cases.",
++       "Write a robust asynchronous HTTP client in Python for a streaming text endpoint. Add comments on timeouts and failure modes.",
++       "Give a detailed explanation of KV cache memory use. Include a numerical example, equations and the key implementation trade-offs.",
++       "Implement a ring buffer of typed records in Rust and include unit tests for capacity, wrap-around and randomly chosen insertions.",
++       "Design a JSON example of a benchmark report for an image and text inference endpoint. Include three distinct measurements and environment details.",
++       "What can go wrong during a model switch? Give a thorough debugging checklist for a Linux system with a single GPU and two model files.",
++    ];
++    let prefix=ask(&tk,Some("You are a helpful programming assistant. Answer the last question. The preceding text is reference code."),"none","Reference files begin here.",None)?.ids;
++    let suffix=ask(&tk,None,"none","Reference files begin here.",None)?.ids;
++    let other=ask(&tk,Some("You are a helpful programming assistant. Answer the last question. The preceding text is reference code."),"none","BEGIN",None)?.ids;
++    let insert=prefix.iter().zip(other.iter()).take_while(|(a,b)|a==b).count();
++    assert!(insert>0 && insert<prefix.len());
++    let mut history=prefix[..insert].to_vec();
++    history.extend(tk.encode("Rust programming reference follows.\n\n"));
++    let markers=history.len();
++    let mut previous=0;
++    let tests:[(f32,f32);4]=[(0.7,0.02),(0.7,0.075),(0.6,0.09),(0.7,0.14)];
++    for pp in points.split(',').map(|x|x.parse::<usize>().unwrap()){
++        history.extend_from_slice(&ids[previous..pp]);
++        previous=pp;
++        let mut mark=history.clone();
++        mark.push(1);
++        let t=Instant::now();
++        let(cached,fresh)=e.prepare(&mark);
++        println!("prompt {pp} prefix {markers} cached {cached} fresh {fresh} took {:.3}",t.elapsed().as_secs_f64());
++        for (case,&task) in cases.iter().enumerate(){
++            let ending=ask(&tk,None,"none",&format!("End of reference.\n\n{task}"),None)?.ids;
++            let mut p=history.clone();
++            p.extend(tk.encode("\n\n"));
++            let skip=suffix.iter().zip(ending.iter()).take_while(|(x,y)|x==y).count();
++            p.extend_from_slice(&ending[skip..]);
++            let (kept,_)=e.prepare(&p);
++            assert!(kept>=history.len());
++            sp.temp=if case%4<2 {0.0} else {0.7};
++            sp.top_p=0.95;
++            sp.seed=32813+case as u64;
++            let mut control=None;
++            for step in 0..tests.len(){
++                let idx=(case+step)%tests.len();
++                let (flat,cut)=tests[idx];
++                e.opt().memory=flat;
++                e.opt().bar=cut;
++                let (reused,fresh)=e.prepare(&p);
++                assert!(reused>=history.len() && fresh<128);
++                let before=e.stats();
++                let t=Instant::now();
++                let mut answer=vec![];
++                e.generate(*p.last().unwrap(),n,&sp,None,&mut |x|{answer.push(x);true});
++                let dt=t.elapsed().as_secs_f64();
++                let after=e.stats();
++                let passes=after.passes-before.passes;
++                let work=passes+after.guesses-before.guesses;
++                assert_eq!(answer.len(),n);
++                let hash=answer.iter().fold(0xCBF2_9CE4_8422_2325u64,|h,&x|(h^x as u64).wrapping_mul(0x100_0000_01B3));
++                if let Some(ctrl)=&control {assert_eq!(ctrl,&answer);} else {control=Some(answer);}
++                println!("measure {pp} {case} {step} {idx} {flat} {cut} {n} {passes} {work} {dt:.6} {hash:016x} {:.1} t/s {:.2} ms/pass {:.2} rows",n as f64/dt,dt*1e3/passes as f64,work as f64/passes as f64);
++            }
++        }
+     }
+--- a/src/muse/engine.rs
++++ b/src/muse/engine.rs
+@@ -417,5 +417,5 @@
+                 let top = row.iter().fold(f32::MIN, |a, &x| a.max(x));
+-                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * FLAT).exp());
++                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * self.opt.memory).exp());
+                 let all = last.p / e.iter().sum::<f32>();
+-                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= LEAST));
++                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= self.opt.bar));
+             }

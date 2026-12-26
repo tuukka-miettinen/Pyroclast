@@ -1,0 +1,1 @@
+{"child_status": -9, "cutoff_c": 90, "elapsed_s": 97.446, "error": "thermal cutoff {'edge': 62.0, 'junction': 90.0, 'mem': 75.0}", "peak_c": {"edge": 62.0, "junction": 90.0, "mem": 78.0}, "samples": 961, "signal": 0, "target_c": 81}

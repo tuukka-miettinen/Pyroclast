@@ -1,0 +1,12 @@
+      3 positions, 4 tokens: 5.7 us, 0 wrong
+   2045 positions, 4 tokens: 6.2 us, 0 wrong
+   2049 positions, 4 tokens: 10.8 us, 0 wrong
+   2052 positions, 4 tokens: 7.5 us, 0 wrong
+   2801 positions, 4 tokens: 7.2 us, 0 wrong
+   8190 positions, 4 tokens: 7.3 us, 0 wrong
+  20001 positions, 4 tokens: 9.4 us, 0 wrong
+  32771 positions, 4 tokens: 11.6 us, 0 wrong
+  65535 positions, 4 tokens: 15.5 us, 0 wrong
+ 131071 positions, 4 tokens: 27.2 us, 0 wrong
+choose-test: PASS
+Warning: Resource leak detected by SharedSignalPool, 409 Signals leaked.

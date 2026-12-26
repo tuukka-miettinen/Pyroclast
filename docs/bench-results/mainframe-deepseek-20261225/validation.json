@@ -1,0 +1,722 @@
+{
+  "dsapi5d": {
+    "binary_sha256": "3c2b963522d8f4746ca566f561bf700df40d250b6541efaeb0d0ae330467de2c",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "probe": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "test": {
+        "exit_status": 1,
+        "pass_lines": 48,
+        "failed": [
+          "a whole file as tool argument is valid Python"
+        ],
+        "repeated_instructions_read": [
+          2740,
+          7
+        ]
+      },
+      "api": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": []
+      },
+      "tools": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      },
+      "vision": {
+        "exit_status": 0,
+        "pass_lines": 4,
+        "failed": []
+      },
+      "pages": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": [],
+        "system_prefix": {
+          "cached": 2649,
+          "read": 8
+        }
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 885.101,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 87,
+        "mem": 82
+      },
+      "samples": 8720,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "plainapi5d": {
+    "binary_sha256": "3c2b963522d8f4746ca566f561bf700df40d250b6541efaeb0d0ae330467de2c",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "plain": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "test": {
+        "exit_status": 0,
+        "pass_lines": 49,
+        "failed": [],
+        "repeated_instructions_read": [
+          2740,
+          7
+        ]
+      },
+      "api": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": []
+      },
+      "tools": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      },
+      "vision": {
+        "exit_status": 0,
+        "pass_lines": 4,
+        "failed": []
+      },
+      "pages": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": [],
+        "system_prefix": {
+          "cached": 2649,
+          "read": 8
+        }
+      },
+      "capacity": {
+        "exit_status": 0,
+        "pass_lines": 3,
+        "failed": [],
+        "capacity": {
+          "admitted": 8,
+          "queued": 1,
+          "reserved": 1077248,
+          "limit": 1179648
+        }
+      },
+      "concur": {
+        "exit_status": 1,
+        "pass_lines": 5,
+        "failed": [
+          "seeded sampling and grammar match solo generation"
+        ]
+      },
+      "branch": {
+        "exit_status": 0,
+        "pass_lines": 3,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 1037.307,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 87,
+        "mem": 82
+      },
+      "samples": 10230,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "checkconcur5": {
+    "binary_sha256": "3c2b963522d8f4746ca566f561bf700df40d250b6541efaeb0d0ae330467de2c",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648 --swaps 0",
+    "checks": {
+      "concur": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": [],
+        "urgent_completion_s": 3.834
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 303.479,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 85,
+        "mem": 80
+      },
+      "samples": 2962,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "sparkconcur5": {
+    "binary_sha256": "3c2b963522d8f4746ca566f561bf700df40d250b6541efaeb0d0ae330467de2c",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --kv-budget 1179648 --swaps 0",
+    "checks": {
+      "concur": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": [],
+        "urgent_completion_s": 4.887
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 289.703,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 82,
+        "mem": 78
+      },
+      "samples": 2826,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "plainjobs5": {
+    "binary_sha256": "3c2b963522d8f4746ca566f561bf700df40d250b6541efaeb0d0ae330467de2c",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "coder": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": [],
+        "coding": {
+          "passed": 23,
+          "total": 23,
+          "unrelated": 0
+        }
+      },
+      "agents8": {
+        "exit_status": 1,
+        "pass_lines": 0,
+        "failed": [
+          "explicit none after tool history"
+        ]
+      },
+      "fizz": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": [],
+        "compiled": [
+          false,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 1136.375,
+      "error": null,
+      "peak_c": {
+        "edge": 64,
+        "junction": 84,
+        "mem": 80
+      },
+      "samples": 11231,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "http5g": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "forbid": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      },
+      "agents8": {
+        "exit_status": 0,
+        "pass_lines": 4,
+        "failed": []
+      },
+      "plain": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "test": {
+        "exit_status": 0,
+        "pass_lines": 50,
+        "failed": [],
+        "repeated_instructions_read": [
+          2740,
+          7
+        ]
+      },
+      "api": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 755.256,
+      "error": null,
+      "peak_c": {
+        "edge": 62,
+        "junction": 87,
+        "mem": 80
+      },
+      "samples": 7434,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "http5gs": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "forbid": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      },
+      "agents8": {
+        "exit_status": 0,
+        "pass_lines": 4,
+        "failed": []
+      },
+      "probe": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "test": {
+        "exit_status": 0,
+        "pass_lines": 50,
+        "failed": [],
+        "repeated_instructions_read": [
+          2740,
+          7
+        ]
+      },
+      "api": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 822.676,
+      "error": null,
+      "peak_c": {
+        "edge": 62,
+        "junction": 87,
+        "mem": 80
+      },
+      "samples": 8102,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "plainjobs5g": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "coder": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": [],
+        "coding": {
+          "passed": 23,
+          "total": 23,
+          "unrelated": 0
+        }
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 322.84,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 86,
+        "mem": 78
+      },
+      "samples": 3149,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "sparkjobs5g": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 1048576 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "coder": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": [],
+        "coding": {
+          "passed": 23,
+          "total": 23,
+          "unrelated": 0
+        }
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 333.374,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 86,
+        "mem": 78
+      },
+      "samples": 3254,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "pressure5": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 8192 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --kv-budget 36864 --draft off",
+    "checks": {
+      "pressure": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 204.008,
+      "error": null,
+      "peak_c": {
+        "edge": 61,
+        "junction": 83,
+        "mem": 78
+      },
+      "samples": 1978,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "ctx128": {
+    "binary_sha256": "a8b00b09b9f58fd1279ef8c505aa45c00eeea4be45624733d85cfa54ba079a30",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --draft off --kv-budget 1048576",
+    "checks": {
+      "context": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 224.859,
+      "error": null,
+      "peak_c": {
+        "edge": 61,
+        "junction": 86,
+        "mem": 76
+      },
+      "samples": 2178,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "ctx256h": {
+    "binary_sha256": "f0599e577bee3955d44caebc62eca260c3f5d4496e741fd1615091a6f6a8e4fe",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5 --parallel 8 --draft off --kv-budget 1179648",
+    "checks": {
+      "context": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 502.99,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 85,
+        "mem": 78
+      },
+      "samples": 4940,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "http5i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "forbid": {
+        "exit_status": 0,
+        "pass_lines": 1,
+        "failed": []
+      },
+      "agents8": {
+        "exit_status": 0,
+        "pass_lines": 4,
+        "failed": []
+      },
+      "plain": {
+        "exit_status": 1,
+        "pass_lines": 2,
+        "failed": [
+          "Local startup probe expected the old 1048576 ceiling. Server returned the requested 262144."
+        ],
+        "expected_by_probe": 1048576,
+        "reported": 262144,
+        "rerun": "smoke256i"
+      },
+      "test": {
+        "exit_status": 0,
+        "pass_lines": 50,
+        "failed": [],
+        "repeated_instructions_read": [
+          2740,
+          7
+        ]
+      },
+      "api": {
+        "exit_status": 0,
+        "pass_lines": 2,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 893.963,
+      "error": null,
+      "peak_c": {
+        "edge": 62,
+        "junction": 87,
+        "mem": 80
+      },
+      "samples": 8814,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "smoke256i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1179648",
+    "checks": {
+      "plain": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 81.983,
+      "error": null,
+      "peak_c": {
+        "edge": 56,
+        "junction": 73,
+        "mem": 70
+      },
+      "samples": 764,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "ctx128i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1048576",
+    "checks": {
+      "context": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 244.034,
+      "error": null,
+      "peak_c": {
+        "edge": 60,
+        "junction": 86,
+        "mem": 76
+      },
+      "samples": 2370,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "solo128i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 1",
+    "checks": {
+      "context": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 191.9,
+      "error": null,
+      "peak_c": {
+        "edge": 59,
+        "junction": 85,
+        "mem": 74
+      },
+      "samples": 1852,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "solo256i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 1",
+    "checks": {
+      "context": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 381.349,
+      "error": null,
+      "peak_c": {
+        "edge": 61,
+        "junction": 85,
+        "mem": 76
+      },
+      "samples": 3733,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "usual128i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1048576",
+    "checks": {
+      "plain": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "sample": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "agents-quartet": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "bench": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "read": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 425.412,
+      "error": null,
+      "peak_c": {
+        "edge": 60,
+        "junction": 88,
+        "mem": 77
+      },
+      "samples": 4165,
+      "signal": 15,
+      "target_c": 77
+    }
+  },
+  "control128i": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 65536 --draft off --parallel 8 --kv-budget 1048576 --swaps 0",
+    "checks": {
+      "plain": {
+        "exit_status": 0,
+        "pass_lines": 9,
+        "failed": []
+      },
+      "sample": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "agents-quartet": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "bench": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      },
+      "read": {
+        "exit_status": 0,
+        "pass_lines": 0,
+        "failed": []
+      }
+    },
+    "guard": {
+      "child_status": -15,
+      "cutoff_c": 90,
+      "elapsed_s": 480.658,
+      "error": null,
+      "peak_c": {
+        "edge": 63,
+        "junction": 89,
+        "mem": 78
+      },
+      "samples": 4718,
+      "signal": 15,
+      "target_c": 77
+    }
+  }
+}

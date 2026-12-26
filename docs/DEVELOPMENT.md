@@ -2,6 +2,11 @@
 
 [← Start page](../README.md)
 
+For Mainframe changes, update the [fork differences](FORK-DIFFERENCES.md)
+when behavior changes or an upstream merge changes which features are
+unique to this fork. After staging new files, run `python3 tools/fork_diff.py`
+to refresh the inventory and `python3 tools/fork_diff.py --check` to verify it.
+
 | Where | What |
 | --- | --- |
 | `src/engine.rs` | the engine of NemoChonk and Qwen4: reading, writing, expert cache, guessing |

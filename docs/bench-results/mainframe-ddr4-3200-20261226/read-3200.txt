@@ -1,0 +1,6 @@
+1 worker(s) median 35.52 GB/s, sorted trials [34.49, 35.51, 35.52, 35.52, 35.52, 35.53, 35.53]
+4 worker(s) median 41.97 GB/s, sorted trials [41.76, 41.82, 41.82, 41.97, 42.07, 42.13, 42.14]
+8 worker(s) median 39.02 GB/s, sorted trials [38.41, 38.49, 38.86, 39.02, 39.24, 39.58, 39.84]
+1 worker(s) median 35.16 GB/s, sorted trials [34.08, 34.18, 35.16, 35.16, 35.21, 35.24, 35.25]
+4 worker(s) median 42.14 GB/s, sorted trials [41.90, 42.00, 42.12, 42.14, 42.15, 42.17, 42.20]
+8 worker(s) median 39.24 GB/s, sorted trials [38.61, 38.71, 38.80, 39.24, 39.53, 39.54, 39.56]

@@ -215,6 +215,41 @@ impl Loader<'_> {
 /// For every expert of the model, layer by layer, then for those of the guesser: 255 times the root of how often it is used.
 static USAGE: &[u8; BLOCKS * EXPERTS + GUESS_LAYERS * GE] = include_bytes!("usage.bin");
 fn share(x: &u8) -> f32 { (*x as f32 / 255.0).powi(2) }
+
+// Touch the empty expert mapping on several cores. Otherwise HIP's
+// registration thread has to fault in almost 80 GiB of pages on its own.
+fn prepare_experts(bytes: &mut [u8]) {
+    if cfg!(target_os = "linux") && std::env::var("PYROCLAST_DEEPSEEK_PREFAULT").as_deref() == Ok("1") {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        prefault(bytes, cores.min(8));
+    }
+}
+
+fn prefault(bytes: &mut [u8], workers: usize) {
+    if bytes.is_empty() || workers < 2 { return; }
+    let span = bytes.len().div_ceil(workers).next_multiple_of(2 << 20);
+    std::thread::scope(|scope| {
+        for region in bytes.chunks_mut(span) {
+            // If a worker cannot start, HIP will fault in its pages as usual.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+                for page in region.chunks_mut(4096) {
+                    // This store is for the page fault even though the byte
+                    // is already zero. Each worker owns disjoint pages.
+                    unsafe { std::ptr::write_volatile(&mut page[0], 0); }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn prefault_covers_partial_last_pages() {
+    let mut bytes = vec![0xA5; (5 << 20) + 1];
+    prefault(&mut bytes, 3);
+    for (i, &v) in bytes.iter().enumerate() { assert_eq!(v, if i % 4096 == 0 { 0 } else { 0xA5 }); }
+    prefault(&mut [], 8);
+}
+
 impl Draft {
     /// `held`: the experts that get a place in VRAM; the others are left out when they are chosen.
     fn load(g: &Gguf, threads: usize, held: Vec<u32>) -> Result<(Draft, usize), String> {
@@ -398,7 +433,7 @@ impl Model {
         let (t, all) = (std::time::Instant::now(), direct.len());
         let (sizes, class) = (self.places(), (0..all).map(|e| self.class(e)).collect());
         let group = sizes.group() * if places < all { 1 } else { 8 };
-        self.store = Store::sized(sizes, class, places, group, 3, direct, skip.contains(&true))?;
+        self.store = Store::sized_with(sizes, class, places, group, 3, direct, skip.contains(&true), prepare_experts)?;
         mem::told(self.store.sizes.at(self.store.locked), self.store.places - self.store.locked, t);
         let mut jobs = std::mem::take(&mut self.later);
         if self.store.on_ssd {

@@ -1,0 +1,76 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -448,29 +448,34 @@
+ fn bench(a: &Args) -> Result<(), String> {
+-    let (pp, tg, rounds) = (a.num("pp", 4096usize)?, a.num("tg", 256usize)?, a.num("rounds", 3usize)?);
+-    let mut sp = a.sampling()?;
+-    sp.temp = a.num("temp", 0.0)?;
+-    sp.seed = a.num("seed", 1)?;
+-    let (mut e, tk) = load(a)?;
+-    // Real text, so that expert choice is realistic: a file, or this program's own source code.
+-    let text = match a.str("text") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => SAMPLE.concat() };
+-    let mut ids = tk.encode(&text);
+-    while ids.len() < pp * rounds { ids.extend_from_within(..); }
+-    for r in 0..rounds {
+-        let mut p = vec![tk.first()];
+-        p.extend(&ids[r * pp..(r + 1) * pp]);
+-        e.reset();
+-        *e.times() = [0.0; 6];
+-        let t = Instant::now();
+-        e.prepare(&p);
+-        let s = t.elapsed().as_secs_f64();
+-        let x = *e.times();
+-        println!("round {}: read {pp} tokens in {s:.3} s = {:.0} tok/s  (waiting {:.2}, planning {:.2}, CPU {:.2}, end {:.2} s)", r + 1, pp as f64 / s, x[0], x[1], x[2], x[4]);
+-        if tg == 0 { continue; }
+-        let before = e.stats();
+-        let (mut n, mut first) = (0, 0.0);
+-        let t = Instant::now();
+-        let mut out = vec![];
+-        e.generate(p[pp], tg, &sp, None, &mut |x| { n += 1; out.push(x); if n == 1 { first = t.elapsed().as_secs_f64(); } true });
+-        println!("         wrote {n} tokens: {}", report(&*e, before, n - 1, t.elapsed().as_secs_f64() - first));
+-        if let Some(f) = a.str("save") { std::fs::write(format!("{f}.{r}"), out.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string())?; }
++    let mut sp=a.sampling()?;
++    sp.temp=0.0;
++    sp.seed=1;
++    let (mut e,tk)=load(a)?;
++    let mut ids=tk.encode(&std::fs::read_to_string(a.str("text").unwrap()).unwrap());
++    while ids.len()<=131072 {ids.extend_from_within(..);}
++    let n=a.num("tg",128usize)?;
++    let points=a.str("points").unwrap_or("4096,16384,32768,65536,131072");
++    let widths:Vec<(usize,f32)>=vec![(16,0.02),(16,0.08),(10,0.02),(6,0.02),(4,0.02),(4,0.02),(6,0.02),(10,0.02),(16,0.08),(16,0.02)];
++    for pp in points.split(',').map(|x|x.parse::<usize>().unwrap()){
++        let mut p=vec![tk.first()];
++        p.extend(&ids[..pp]);
++        let t=Instant::now();
++        let(cached,fresh)=e.prepare(&p);
++        println!("prompt {pp} cached {cached} fresh {fresh} took {:.3}",t.elapsed().as_secs_f64());
++        let mut control=None;
++        for (index,&(width,cut)) in widths.iter().enumerate(){
++            e.opt().guess=width;
++            e.opt().bar=cut;
++            e.prepare(&p);
++            let before=e.stats();
++            let t=Instant::now();
++            let mut answer=vec![];
++            e.generate(p[pp],n,&sp,None,&mut |x|{answer.push(x);true});
++            let dt=t.elapsed().as_secs_f64();
++            let after=e.stats();
++            let passes=after.passes-before.passes;
++            let work=passes+after.guesses-before.guesses;
++            assert_eq!(answer.len(),n);
++            if let Some(ctrl)=&control {assert_eq!(ctrl,&answer);} else {control=Some(answer);}
++            println!("measure {pp} {width} {cut} {index} {n} {passes} {work} {dt:.6} {:.1} t/s {:.2} ms/pass {:.2} rows",n as f64/dt,dt*1e3/passes as f64,work as f64/passes as f64);
++        }
+     }
+--- a/src/muse/engine.rs
++++ b/src/muse/engine.rs
+@@ -412,3 +412,3 @@
+         let (mut open, mut took) = (vec![], vec![Node { p: 1.0, depth: 0, j: 0, from: 0 }]);
+-        while took.len() < WIDEST {
++        while took.len() < WIDEST.min(self.opt.guess) {
+             let (from, last) = (took.len() - 1, took.last().unwrap());
+@@ -419,3 +419,3 @@
+                 let all = last.p / e.iter().sum::<f32>();
+-                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= LEAST));
++                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= self.opt.bar));
+             }

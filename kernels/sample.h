@@ -141,7 +141,15 @@ DEV u32 before(u32& sum) {                                 // the sum over the l
 template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     LDS u32 hb[2048];
     LDS u32 sel[2];
+#ifdef NEMO_TOP_CACHE
+    // At most 4096 consecutive positions per lane at 1M context.
+    // A lane that fills up can still scan its original run below.
+    LDS u32 saved[NEMO_TOP_CACHE][256];
+    LDS u32 c[8][2];
+    u32 count = 0, base = 0;
+#else
     LDS u32 c[256][2];
+#endif
     const int l = tid();
     if (n <= N) { for (int i = l; i < n; i += 256) out[i] = i; return; }
     const int run = ((n + 255) / 256 + 15) & ~15, i0 = l * run, i1 = i0 + run < n ? i0 + run : n;   // this thread's values, a contiguous run
@@ -153,6 +161,28 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
         barrier();
         const int sh = lshift(level);
         const u32 mask = level == 0 ? 0u : ~0u << lshift(level - 1), dm = level == 2 ? 1023 : 2047;
+#ifdef NEMO_TOP_CACHE
+        if (level == 2) {
+            // Only the low ten bits remain. Bucket 1024 denotes any
+            // key above this entire bin, so the exact rank within it
+            // cannot matter. Preserve every candidate's original index.
+            base = pre;
+#pragma unroll 1
+            for (int i = i0; i < i1; i += 16) {
+                u32 k[16];
+#pragma unroll
+                for (int j = 0; j < 16; ++j) k[j] = okey(v[i + j < n ? i + j : n - 1]);
+#pragma unroll
+                for (int j = 0; j < 16; ++j) if (i + j < n && k[j] >= base) {
+                    const u32 digit = k[j] - base;
+                    if (digit < 1024) __atomic_fetch_add(&hb[digit], 1u, __ATOMIC_RELAXED);
+                    if (count < NEMO_TOP_CACHE)
+                        saved[count][l] = ((digit < 1024 ? digit : 1024u) << 12) | (u32)(i + j - i0);
+                    ++count;
+                }
+            }
+        } else
+#endif
 #pragma unroll 1
         for (int i = i0; i < i1; i += 16) {
             u32 k[16];
@@ -186,6 +216,17 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     }
     // pre = the Nth largest value, rem = how many equal to it are kept
     u32 gt = 0, eq = 0;
+#ifdef NEMO_TOP_CACHE
+    const bool cached = count <= NEMO_TOP_CACHE && run <= 4096;
+    const u32 cutoff = pre - base;
+    if (cached) {
+#pragma unroll 1
+        for (u32 j = 0; j < count; ++j) {
+            const u32 digit = saved[j][l] >> 12;
+            gt += digit > cutoff; eq += digit == cutoff;
+        }
+    } else
+#endif
 #pragma unroll 1
     for (int i = i0; i < i1; i += 16) {
         u32 k[16];
@@ -201,6 +242,17 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     u32 g = gp, e = ep;
 #pragma unroll
     for (int w = 0; w < 8; ++w) if (w < l >> 5) { g += c[w][0]; e += c[w][1]; }
+#ifdef NEMO_TOP_CACHE
+    if (cached) {
+#pragma unroll 1
+        for (u32 j = 0; j < count; ++j) {
+            const u32 value = saved[j][l], digit = value >> 12, idx = i0 + (value & 4095u);
+            if (digit > cutoff) { out[g + (e < rem ? e : rem)] = idx; ++g; }
+            else if (digit == cutoff) { if (e < rem) out[g + e] = idx; ++e; }
+        }
+        return;
+    }
+#endif
     if (gt | eq)
 #pragma unroll 1
         for (int i = i0; i < i1; i += 16) {
@@ -252,13 +304,12 @@ KERNEL WG(64) void s_adjust(AdjustArgs a) {
     if (e >> 31) v = v > 0 ? v / a.rep : v * a.rep;
     *l = v - as_f32(a.list[i * 2 + 1]);
 }
-KERNEL WG(256) void s_max(SampleArgs a) {                  // 64 groups of 4096: red[g] = {max, argmax}
-    own_row(a);
+DEV void block_max(const f32* logits, f32* red) {
     LDS f32 r[8]; LDS u32 ri[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f; u32 mi = 0;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) { const u32 j = g * 4096 + i * 256 + l; const f32 v = a.logits[j]; if (v > m) { m = v; mi = j; } }
+    for (int i = 0; i < 16; ++i) { const u32 j = g * 4096 + i * 256 + l; const f32 v = logits[j]; if (v > m) { m = v; mi = j; } }
     auto mg = [&](u32 o, u32 oi) { const f32 f = as_f32(o); if (f > m || (f == m && oi < mi)) { m = f; mi = oi; } };
     mg(xmask<1>(as_u32(m)), xmask<1>(mi)); mg(xmask<2>(as_u32(m)), xmask<2>(mi)); mg(xmask<4>(as_u32(m)), xmask<4>(mi));
     mg(xmask<8>(as_u32(m)), xmask<8>(mi)); mg(swap16(as_u32(m)), swap16(mi));
@@ -267,9 +318,12 @@ KERNEL WG(256) void s_max(SampleArgs a) {                  // 64 groups of 4096:
     if (l == 0) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) if (r[i] > m || (r[i] == m && ri[i] < mi)) { m = r[i]; mi = ri[i]; }
-        a.red[g * 4] = m;
-        ((u32*)a.red)[g * 4 + 1] = mi;
+        red[g * 4] = m;
+        ((u32*)red)[g * 4 + 1] = mi;
     }
+}
+KERNEL WG(256) void s_max(SampleArgs a) {
+    block_max(a.logits + (i64)gidy() * VOCAB_ROW, a.red + gidy() * 512);
 }
 DEV u32 rnd(u32 x, u32 y, u32 z) {                         // pcg3d hash
     x = x * 1664525u + 1013904223u; y = y * 1664525u + 1013904223u; z = z * 1664525u + 1013904223u;
@@ -402,7 +456,14 @@ KERNEL WG(32) void d_table(TableArgs a) {
 
 // ================================================================ a draft head's guess: the best token and its probability
 struct GuessArgs { const f32* logits; f32* red; u32* token; u32* host; i32 n; };
+// Both the short MTP head and the full DFlash2 head have a compact
+// stride of n groups of 4096 logits. Each row has its own reduction.
+KERNEL WG(256) void m_max(GuessArgs a) {
+    block_max(a.logits + gidy()*a.n*4096, a.red + gidy()*512);
+}
 KERNEL WG(256) void m_sum(GuessArgs a) {
+    a.logits += gidy()*a.n*4096;
+    a.red += gidy()*512;
     LDS f32 r[8];
     const int g = gid(), l = tid();
     f32 m = -3.4e38f, z = 0;
@@ -421,6 +482,9 @@ KERNEL WG(256) void m_sum(GuessArgs a) {
 }
 // The best token: to the next draft step, and with its probability to the host.
 KERNEL WG(1) void m_pick(GuessArgs a) {
+    a.red += gidy()*512;
+    a.token += gidy();
+    a.host += gidy()*16;
     f32 m = -3.4e38f, z = 0; u32 tok = 0;
     for (int i = 0; i < a.n; ++i) { z += a.red[i * 4 + 2]; if (a.red[i * 4] > m) { m = a.red[i * 4]; tok = ((const u32*)a.red)[i * 4 + 1]; } }
     *a.token = tok;

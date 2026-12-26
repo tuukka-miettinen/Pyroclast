@@ -1,0 +1,306 @@
+{
+  "format": "pyroclast-benchmark",
+  "schema_version": 1,
+  "protocol": {
+    "id": "pyroclast-bench-v1",
+    "corpus": "synthetic records (289 records ~4K tokens, 1165 records ~16K tokens; actual counts in each request record)"
+  },
+  "run": {
+    "id": "xtx-111005",
+    "started_at": "2026-12-25T11:10:05.722408+00:00",
+    "status": "complete",
+    "duration_s": 68.0,
+    "base_url": "loopback",
+    "timings_source": "server timings (prompt_n/prompt_ms, predicted_n/predicted_ms)"
+  },
+  "hardware": {
+    "gpu": "AMD Radeon RX 7900 XTX",
+    "cpu": "AMD Ryzen 7 5700X",
+    "ram_gib": 96.0,
+    "os": "Linux 7.0.0-48-generic",
+    "background": "server already running (warm expert cache); no other inference client"
+  },
+  "software": {
+    "server": {
+      "status": "ok",
+      "engine": "pyroclast",
+      "version": "0.5.10",
+      "model": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+      "arch": "muse",
+      "shim": "muse-tools",
+      "tools": true,
+      "vision": true,
+      "max_ctx": 131072,
+      "vram_experts": 0,
+      "total_experts": 0
+    },
+    "python": "3.14.4"
+  },
+  "model": {
+    "id": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+    "context_tokens": 131072,
+    "files": null,
+    "files_note": "model file paths and hashes are not reported by the server; record them with the run if you publish it"
+  },
+  "configuration": {
+    "track": "local-default",
+    "concurrency": 1,
+    "performance": {
+      "temperature": 0,
+      "top_p": 0.95,
+      "min_p": 0.005,
+      "seed": 1,
+      "reasoning_effort": "low",
+      "max_tokens": 512
+    },
+    "sanity": {
+      "temperature": 0,
+      "seed": 1,
+      "reasoning_effort": "none"
+    }
+  },
+  "quality": {
+    "passed": 0,
+    "total": 0,
+    "instruction": {
+      "passed": 0,
+      "total": 0
+    },
+    "retrieval": {
+      "passed": 0,
+      "total": 0
+    },
+    "tool_call": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "summaries": [
+    {
+      "case_id": "short",
+      "capped": 1,
+      "prompt_tokens": 178,
+      "prompt_tps": {
+        "median": 296.8270214943705,
+        "min": 296.8270214943705,
+        "max": 296.8270214943705,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 32.614037439127905,
+        "min": 32.614037439127905,
+        "max": 32.614037439127905,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 0.2086502030142583,
+        "min": 0.2086502030142583,
+        "max": 0.2086502030142583,
+        "n": 1
+      },
+      "total_s": {
+        "median": 15.791473229008261,
+        "min": 15.791473229008261,
+        "max": 15.791473229008261,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-4k",
+      "capped": 0,
+      "prompt_tokens": 3942,
+      "prompt_tps": {
+        "median": 930.3068268356794,
+        "min": 930.3068268356794,
+        "max": 930.3068268356794,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 26.41896453237784,
+        "min": 26.41896453237784,
+        "max": 26.41896453237784,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 4.216426340979524,
+        "min": 4.216426340979524,
+        "max": 4.216426340979524,
+        "n": 1
+      },
+      "total_s": {
+        "median": 19.50466375198448,
+        "min": 19.50466375198448,
+        "max": 19.50466375198448,
+        "n": 1
+      }
+    },
+    {
+      "case_id": "prompt-16k",
+      "capped": 0,
+      "prompt_tokens": 15330,
+      "prompt_tps": {
+        "median": 932.6349217937252,
+        "min": 932.6349217937252,
+        "max": 932.6349217937252,
+        "n": 1
+      },
+      "decode_tps": {
+        "median": 27.11449313391061,
+        "min": 27.11449313391061,
+        "max": 27.11449313391061,
+        "n": 1
+      },
+      "ttft_s": {
+        "median": 16.577341508003883,
+        "min": 16.577341508003883,
+        "max": 16.577341508003883,
+        "n": 1
+      },
+      "total_s": {
+        "median": 32.4732959800167,
+        "min": 32.4732959800167,
+        "max": 32.4732959800167,
+        "n": 1
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "warmup",
+      "phase": "warmup",
+      "case_id": "warmup",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 128,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 165,
+        "cached_tokens": 0,
+        "read_tokens": 165,
+        "output_tokens": 2,
+        "decode_tokens": 2
+      },
+      "timings": {
+        "prompt_s": 0.19030000000000002,
+        "decode_s": 0.0257,
+        "ttft_s": 0.21637261396972463,
+        "first_answer_s": 0.21637261396972463,
+        "total_s": 0.2422185789910145
+      },
+      "metrics": {
+        "prompt_tps": 867.0520231213872,
+        "decode_tps": 38.91050583657587,
+        "ttft_s": 0.21637261396972463,
+        "total_s": 0.2422185789910145
+      },
+      "prompt_chars": 43,
+      "evaluation": null
+    },
+    {
+      "id": "performance-short-r1",
+      "phase": "performance",
+      "case_id": "short",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "truncated",
+      "finish_reason": "length",
+      "error": null,
+      "tokens": {
+        "input_tokens": 178,
+        "cached_tokens": 149,
+        "read_tokens": 29,
+        "output_tokens": 512,
+        "decode_tokens": 512
+      },
+      "timings": {
+        "prompt_s": 0.09770000000000001,
+        "decode_s": 15.6681,
+        "ttft_s": 0.2086502030142583,
+        "first_answer_s": 0.7610643479856662,
+        "total_s": 15.791473229008261
+      },
+      "metrics": {
+        "prompt_tps": 296.8270214943705,
+        "decode_tps": 32.614037439127905,
+        "ttft_s": 0.2086502030142583,
+        "total_s": 15.791473229008261
+      },
+      "prompt_chars": 120,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-4k-r1",
+      "phase": "performance",
+      "case_id": "prompt-4k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 3942,
+        "cached_tokens": 155,
+        "read_tokens": 3787,
+        "output_tokens": 408,
+        "decode_tokens": 408
+      },
+      "timings": {
+        "prompt_s": 4.0706999999999995,
+        "decode_s": 15.4056,
+        "ttft_s": 4.216426340979524,
+        "first_answer_s": 7.50175442796899,
+        "total_s": 19.50466375198448
+      },
+      "metrics": {
+        "prompt_tps": 930.3068268356794,
+        "decode_tps": 26.41896453237784,
+        "ttft_s": 4.216426340979524,
+        "total_s": 19.50466375198448
+      },
+      "prompt_chars": 17758,
+      "evaluation": null
+    },
+    {
+      "id": "performance-prompt-16k-r1",
+      "phase": "performance",
+      "case_id": "prompt-16k",
+      "repetition": 1,
+      "seed": 1,
+      "max_output_tokens": 512,
+      "status": "completed",
+      "finish_reason": "stop",
+      "error": null,
+      "tokens": {
+        "input_tokens": 15330,
+        "cached_tokens": 0,
+        "read_tokens": 15330,
+        "output_tokens": 435,
+        "decode_tokens": 435
+      },
+      "timings": {
+        "prompt_s": 16.4373,
+        "decode_s": 16.0062,
+        "ttft_s": 16.577341508003883,
+        "first_answer_s": 18.32477409997955,
+        "total_s": 32.4732959800167
+      },
+      "metrics": {
+        "prompt_tps": 932.6349217937252,
+        "decode_tps": 27.11449313391061,
+        "ttft_s": 16.577341508003883,
+        "total_s": 32.4732959800167
+      },
+      "prompt_chars": 71195,
+      "evaluation": null
+    }
+  ],
+  "notes": [
+    "decode_tps uses (predicted_n - 1) / (predicted_ms/1000), matching the server's own predicted_per_second",
+    "prompt_tps uses freshly read tokens only (prompt_n); cached_tokens are reported per request",
+    "warm expert cache: the server had already answered requests before this run"
+  ]
+}

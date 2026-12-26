@@ -1,0 +1,122 @@
+{
+  "ref-1": {
+    "version": "0.5.11",
+    "executable_sha256": "71ce0ac0ceadac25a9218eb87c7ded0c30a1a147f3e8a8654581a8665bee63aa",
+    "scheduler": "--parallel 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "ref-2": {
+    "version": "0.5.11",
+    "executable_sha256": "71ce0ac0ceadac25a9218eb87c7ded0c30a1a147f3e8a8654581a8665bee63aa",
+    "scheduler": "--parallel 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "next-1": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--parallel 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "next-2": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--parallel 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "paced-ref-1": {
+    "version": "0.5.11",
+    "executable_sha256": "71ce0ac0ceadac25a9218eb87c7ded0c30a1a147f3e8a8654581a8665bee63aa",
+    "scheduler": "--parallel 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "paced-ref-2": {
+    "version": "0.5.11",
+    "executable_sha256": "71ce0ac0ceadac25a9218eb87c7ded0c30a1a147f3e8a8654581a8665bee63aa",
+    "scheduler": "--parallel 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "paced-next-1": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--parallel 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "paced-next-2": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--parallel 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4830,
+    "total_experts": 14336
+  },
+  "slots-1": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--slots 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4840,
+    "total_experts": 14336
+  },
+  "slots-2": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--slots 8",
+    "target_c": 77,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4840,
+    "total_experts": 14336
+  },
+  "paced-slots-1": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--slots 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4840,
+    "total_experts": 14336
+  },
+  "paced-slots-2": {
+    "version": "0.6.2",
+    "executable_sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+    "scheduler": "--slots 8",
+    "target_c": 81,
+    "context": 524288,
+    "chunk": 16384,
+    "vram_experts_at_startup": 4840,
+    "total_experts": 14336
+  }
+}

@@ -1,0 +1,20 @@
+Command: ['python3', 'tools/bench.py', '--rounds', '1', '--gpu', 'RX 7900 XTX', '--cpu', 'AMD Ryzen 7 5700X (AVX2)', '--ram-gib', '92']
+Pyroclast at http://127.0.0.1:8083: 4713 of 14336 experts in VRAM, context 131,072
+warmup                     completed    0.19 s, 94 tok/s read, 60 tok/s wrote
+performance-short-r1       completed    6.91 s, 125 tok/s read, 78 tok/s wrote
+performance-prompt-4k-r1   completed    9.72 s, 900 tok/s read, 80 tok/s wrote
+performance-prompt-16k-r1  truncated   17.92 s, 1501 tok/s read, 73 tok/s wrote
+sanity-I1                  completed    0.55 s, 80 tok/s read, 84 tok/s wrote | PASS
+sanity-I2                  completed    0.44 s, 120 tok/s read, 105 tok/s wrote | PASS
+sanity-I3                  completed    0.45 s, 114 tok/s read, 108 tok/s wrote | PASS
+sanity-I4                  completed    0.20 s, 109 tok/s read, 60 tok/s wrote | PASS
+sanity-R1                  completed    4.55 s, 914 tok/s read, 67 tok/s wrote | PASS
+sanity-R2                  completed    2.97 s, 1412 tok/s read, 75 tok/s wrote | PASS
+sanity-R3                  completed    9.67 s, 1702 tok/s read, 74 tok/s wrote | PASS
+sanity-R4                  completed    9.81 s, 1713 tok/s read, 93 tok/s wrote | PASS
+sanity-T1                  completed    0.75 s, 139 tok/s read, 103 tok/s wrote | PASS
+sanity-T2                  completed    0.74 s, 190 tok/s read, 107 tok/s wrote | PASS
+sanity-T3                  completed    0.72 s, 223 tok/s read, 122 tok/s wrote | PASS
+sanity-T4                  completed    0.57 s, 238 tok/s read, 149 tok/s wrote | PASS
+
+wrote docs/bench-results/2026-12-20-pyroclast-xtx-214256  (sanity 12/12)

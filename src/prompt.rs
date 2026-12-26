@@ -19,13 +19,22 @@ pub type Look<'a> = &'a dyn Fn(&str) -> Result<Arc<Picture>, String>;
 /// The model's own answers, by what they say. Clients send an answer back with small changes that mean nothing, such as other
 /// spaces in the arguments of a tool call; written out again it would be other tokens, and everything from there on would have
 /// to be read anew. So an answer that says the same returns as exactly the tokens the model wrote.
-#[derive(Default)]
-pub struct Memory { known: std::collections::HashMap<String, Vec<u32>>, order: std::collections::VecDeque<String> }
+#[derive(Clone, Default)]
+pub struct Memory(Arc<Recent>);
+#[derive(Clone, Default)]
+struct Recent {
+    known: std::collections::HashMap<Arc<str>, Arc<[u32]>>,
+    order: std::collections::VecDeque<Arc<str>>,
+}
 impl Memory {
-    pub fn get(&self, key: &str) -> Option<&Vec<u32>> { self.known.get(key) }
+    pub fn get(&self, key: &str) -> Option<&[u32]> { self.0.known.get(key).map(|ids| ids.as_ref()) }
     pub fn add(&mut self, key: String, ids: Vec<u32>) {
-        if self.known.insert(key.clone(), ids).is_none() { self.order.push_back(key); }
-        while self.order.len() > 1000 { let k = self.order.pop_front().unwrap(); self.known.remove(&k); }
+        // A prompt in progress may be reading the last version. In that case
+        // copy just the index, sharing all its text and token buffers.
+        let recent = Arc::make_mut(&mut self.0);
+        let key: Arc<str> = key.into();
+        if recent.known.insert(key.clone(), ids.into()).is_none() { recent.order.push_back(key); }
+        while recent.order.len() > 1000 { let k = recent.order.pop_front().unwrap(); recent.known.remove(&k); }
     }
 }
 /// What an answer says, whatever its layout.
@@ -106,6 +115,18 @@ pub fn role(m: &J) -> &str {
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
     match tk.family { tok::Family::Qwen if tk.next => return crate::flash::chat::build(body, tk, memory, look), tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), tok::Family::DeepSeek => return crate::deepseek::chat::build(body, tk, memory, look), tok::Family::Tekken => {} }
+    // Tool definitions and string results have a control token at both ends.
+    // Encode the whole block exactly as flush() would. All other content,
+    // including multimodal results, takes the ordinary path.
+    let cache = body.get("pyroclast_cache_tools").is_some_and(J::is_true);
+    // Concurrent follow-ups can all read the same last completed catalog.
+    let prior = cache.then(|| tk.tools.lock().unwrap().clone());
+    let mut next = tok::ToolBlocks::default();
+    let mut tool_text = |o: &mut Out, text: &str| {
+        debug_assert!(o.buf.is_empty());
+        if let Some(blocks) = &prior { next.append(blocks, text, &mut o.ids, || tk.encode(text)); }
+        else { o.text(text); }
+    };
     let mut base = 0;
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
@@ -136,7 +157,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
             "user" => {
                 if !settings {
                     settings = true;
-                    if !tools.is_empty() { o.special(tok::TOOLS); o.text(&J::Arr(tools.clone()).python()); o.special(tok::TOOLS_END); }
+                    if !tools.is_empty() { o.special(tok::TOOLS); tool_text(&mut o, &J::Arr(tools.clone()).python()); o.special(tok::TOOLS_END); }
                     if effort != "none" { o.special(tok::SETTINGS); o.text(&format!("{{\"reasoning_effort\": \"{effort}\"}}")); o.special(tok::SETTINGS_END); }
                 }
                 if base == 0 { o.flush(); base = o.ids.len(); }
@@ -146,7 +167,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
             }
             "assistant" => {
                 let prefix = m.get("prefix").is_some_and(|p| p.is_true());
-                if let Some(ids) = Some(m).filter(|_| first && last && !prefix).and_then(meaning_of).and_then(|k| memory.known.get(&k)) {
+                if let Some(ids) = Some(m).filter(|_| first && last && !prefix).and_then(meaning_of).and_then(|k| memory.get(&k)) {
                     o.flush();
                     o.ids.extend(ids);
                     o.special(tok::EOS);
@@ -179,7 +200,12 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
                     let order: Vec<String> = calls.iter().filter_map(|c| c.get("id").and_then(|i| i.str()).map(|s| s.to_string())).filter(|s| !s.is_empty()).collect();
                     let known = |m: &J| order.contains(&id(m));
                     let sorted: Vec<&J> = order.iter().flat_map(|c| results.iter().copied().filter(|m| id(m) == *c).collect::<Vec<_>>()).chain(results.iter().copied().filter(|m| !known(m))).collect();
-                    for m in sorted { o.special(tok::RESULTS); content(m, &mut false, &mut o)?; o.special(tok::RESULTS_END); }
+                    for m in sorted {
+                        o.special(tok::RESULTS);
+                        if let Some(J::Str(s)) = m.get("content") { tool_text(&mut o, s); }
+                        else { content(m, &mut false, &mut o)?; }
+                        o.special(tok::RESULTS_END);
+                    }
                     results.clear();
                     calls.clear();
                 }
@@ -201,6 +227,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     } else if effort == "none" && role(msgs.last().unwrap()) != "assistant" { o.special(tok::THINK); o.special(tok::THINK_END); }
     o.flush();
     let tools = tools.iter().filter_map(|t| t.get("function")?.get("name")?.str().map(|s| s.to_string())).collect();
+    if cache { *tk.tools.lock().unwrap() = Arc::new(next); }
     Ok(Prompt { ids: o.ids, start, tools, base, pictures: o.pictures, begun: vec![], schemas: vec![] })
 }
 
@@ -457,6 +484,70 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn answer_snapshot_survives_replacement_and_eviction() {
+        let mut current = Memory::default();
+        for i in 0..1000 { current.add(format!("call {i}"), vec![i]); }
+        let building = current.clone();
+        current.add("call 1".into(), vec![7, 9]);
+        current.add("call 1000".into(), vec![1000]);
+        assert_eq!(current.get("call 0"), None);
+        assert_eq!(current.get("call 1"), Some([7, 9].as_slice()));
+        assert_eq!(building.get("call 0"), Some([0].as_slice()));
+        assert_eq!(building.get("call 1"), Some([1].as_slice()));
+        assert_eq!(building.get("call 1000"), None);
+        assert!(std::ptr::eq(building.get("call 2").unwrap(), current.get("call 2").unwrap()));
+        assert_eq!((current.0.known.len(), current.0.order.len()), (1000, 1000));
+    }
+
+    #[test]
+    #[ignore = "set PYROCLAST_TEST_NEMO to the NemoChonk GGUF directory"]
+    fn tool_replay() {
+        let path = std::env::var_os("PYROCLAST_TEST_NEMO").unwrap();
+        let g = crate::gguf::Gguf::open(std::path::Path::new(&path)).unwrap();
+        let tk = Tokenizer::load(&g).unwrap();
+        assert_eq!(tk.family, tok::Family::Tekken);
+        let memory = Memory::default();
+        let run = |body: &J| build(body, &tk, &memory, None).unwrap();
+        let compare = |body: &J| {
+            let mut cached = body.clone();
+            if let J::Obj(fields) = &mut cached { fields.push(("pyroclast_cache_tools".into(), J::Bool(true))); }
+            let a = run(body);
+            let check = || {
+                let b = run(&cached);
+                assert_eq!(a.ids, b.ids);
+                assert_eq!((a.base, &a.tools, &a.start), (b.base, &b.tools, &b.start));
+            };
+            check();
+            std::thread::scope(|scope| {
+                for _ in 0..8 { scope.spawn(check); }
+            });
+        };
+        let sample = r#"{"messages":[{"role":"user","content":"read"},{"role":"assistant","reasoning_content":"review","tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}},{"id":"b","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"b","content":"DATA"},{"role":"tool","tool_call_id":"a","content":[{"type":"text","text":"DATA"}]}],"tools":[{"function":{"name":"read","description":"DESC"}}]}"#;
+        for tail in ["!", "?", " ", "🔥"] {
+            let s = sample.replace("DATA", &("ß[TOOL_RESULTS]".repeat(160) + tail)).replace("DESC", &("description ".repeat(80) + tail));
+            compare(&J::parse(&s).unwrap());
+        }
+        compare(&J::parse(r#"{"messages":[{"role":"user","content":"ok"}]}"#).unwrap());
+        if let Some(file) = std::env::var_os("PYROCLAST_TEST_REPLAY") {
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                let body = J::parse(line).unwrap();
+                compare(&body);
+                let mut cached = body.clone();
+                if let J::Obj(fields) = &mut cached { fields.push(("pyroclast_cache_tools".into(), J::Bool(true))); }
+                let mut ms = [vec![], vec![]];
+                for i in 0..32 {
+                    let k = (i / 2 + i) % 2;
+                    let t = std::time::Instant::now();
+                    let p = run(if k == 0 { &body } else { &cached });
+                    ms[k].push(t.elapsed().as_secs_f64() * 1000.);
+                    std::hint::black_box(p);
+                }
+                for v in &mut ms { v.sort_by(f64::total_cmp); }
+                println!("tokens={} plain_ms={:.3} cached_ms={:.3}", run(&body).ids.len(), (ms[0][7]+ms[0][8])/2., (ms[1][7]+ms[1][8])/2.);
+            }
+        }
+    }
     fn run(a: &mut Answer, toks: &[(u32, &[u8])]) -> (Vec<Piece>, bool) {
         let mut out = vec![];
         for &(id, b) in toks { if !a.token(id, b, id < 1000, &mut out) { return (out, false); } }

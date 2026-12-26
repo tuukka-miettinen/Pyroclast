@@ -1,8 +1,10 @@
 #![allow(dead_code)]
-// The slice of the HIP runtime Pyroclast uses, loaded at run time (amdhip64_7.dll on Windows, libamdhip64.so on Linux; nothing is linked).
+// The slice of the HIP runtime Pyroclast uses, loaded at run time from the Windows DLL or Linux shared library (nothing is linked).
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
@@ -16,13 +18,14 @@ extern "system" {
     fn GetProcAddress(m: H, name: *const c_char) -> H;
     fn GetLastError() -> u32;
 }
-#[cfg(not(windows))]
+
+#[cfg(target_os = "linux")]
+#[link(name = "dl")]
 extern "C" {
-    fn dlopen(filename: *const c_char, flags: i32) -> H;
-    fn dlsym(handle: H, symbol: *const c_char) -> H;
+    fn dlopen(name: *const c_char, flags: i32) -> H;
+    fn dlsym(m: H, name: *const c_char) -> H;
     fn dlerror() -> *const c_char;
 }
-const RTLD_NOW: i32 = 2;
 
 macro_rules! hip_api {
     ($($name:ident : fn($($t:ty),*);)*) => {
@@ -70,8 +73,11 @@ hip_api! {
 
 unsafe fn sym(m: H, name: &str) -> Result<H, String> {
     let c = CString::new(name).unwrap();
-    #[cfg(windows)] { let p = GetProcAddress(m, c.as_ptr()); if p.is_null() { return Err(format!("amdhip64_7.dll has no {name}")); } return Ok(p); }
-    #[cfg(not(windows))] { let p = dlsym(m, c.as_ptr()); if p.is_null() { return Err(format!("libamdhip64.so has no {name}")); } return Ok(p); }
+    #[cfg(windows)]
+    let p = GetProcAddress(m, c.as_ptr());
+    #[cfg(target_os = "linux")]
+    let p = dlsym(m, c.as_ptr());
+    if p.is_null() { Err(format!("HIP runtime has no {name}")) } else { Ok(p) }
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -99,17 +105,9 @@ pub fn rocm_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(windows)] { exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists()) }
     #[cfg(not(windows))] {
-        exe.ancestors().map(|a| a.join("rocm")).find(|p| hip_library_in(p).is_some())
-            .or_else(|| std::iter::once(PathBuf::from("/opt/rocm")).chain(["HIP_PATH", "ROCM_PATH"].iter().filter_map(std::env::var_os).map(PathBuf::from)).find(|p| hip_library_in(p).is_some()))
+        exe.ancestors().map(|a| a.join("rocm")).find(|p| hip_libraries(p).next().is_some())
+            .or_else(|| std::iter::once(PathBuf::from("/opt/rocm")).chain(["HIP_PATH", "ROCM_PATH"].iter().filter_map(std::env::var_os).map(PathBuf::from)).find(|p| hip_libraries(p).next().is_some()))
     }
-}
-
-/// The HIP runtime shared library inside a Linux ROCm folder (lib/libamdhip64.so.7, lib/libamdhip64.so, ...).
-#[cfg(not(windows))]
-fn hip_library_in(dir: &Path) -> Option<PathBuf> {
-    let names = ["lib/libamdhip64.so.7", "lib/libamdhip64.so", "bin/libamdhip64.so.7", "bin/libamdhip64.so"];
-    names.iter().map(|n| dir.join(n)).find(|p| p.exists())
-        .or_else(|| std::fs::read_dir(dir.join("lib")).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libamdhip64.so"))))
 }
 
 /// (chip, NemoChonk's kernels, Qwen4's, probe kernels, Qwen4's for 4-bit files, Muse's, Qwen4's for files with NVFP4 experts, Qwen4's for
@@ -194,34 +192,67 @@ fn settle_queues() {
 #[test] fn finds_rdna2_alone() {
     for (v, want) in [(&[0, 100300][..], true), (&[0, 100302, 100301], true), (&[0, 110000], false), (&[0, 100300, 110000], false), (&[0, 120001], false), (&[0, 90010], false), (&[0], false), (&[], false)] { assert_eq!(only_rdna2(v), want, "{v:?}"); }
 }
+
+#[cfg(windows)]
+fn load_runtime() -> Result<H, String> {
+    use std::os::windows::ffi::OsStrExt;
+    let dll = match rocm_dir() { Some(d) => d.join("bin").join("amdhip64_7.dll"), None => Path::new("amdhip64_7.dll").to_path_buf() };
+    let w: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        // 0x1100 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: its own folder first.
+        let m = LoadLibraryExW(w.as_ptr(), null_mut(), if dll.is_absolute() { 0x1100 } else { 0 });
+        if m.is_null() { return Err(format!("cannot load {} (Windows error {})", dll.display(), GetLastError())); }
+        Ok(m)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn hip_libraries(dir: &std::path::Path) -> impl Iterator<Item = PathBuf> {
+    let mut files = Vec::new();
+    for sub in ["lib", "lib64", "bin"] {
+        let folder = dir.join(sub);
+        for name in ["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"] {
+            let file = folder.join(name);
+            if file.is_file() { files.push(file); }
+        }
+        let mut versions: Vec<_> = std::fs::read_dir(&folder).into_iter().flatten().flatten()
+            .map(|entry| entry.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str())
+                .and_then(|name| name.strip_prefix("libamdhip64.so."))
+                .is_some_and(|s| s.contains(".") && s.split(".").all(|v| v.parse::<u32>().is_ok()))).collect();
+        versions.sort();
+        files.extend(versions);
+    }
+    files.into_iter()
+}
+
+#[cfg(target_os = "linux")]
+fn load_runtime() -> Result<H, String> {
+    let mut candidates = vec![];
+    if let Some(p) = std::env::var_os("PYROCLAST_HIP").or_else(|| std::env::var_os("PYROCLAST_HIP_LIBRARY")) {
+        candidates.push(PathBuf::from(p));
+    }
+    if let Some(rocm) = rocm_dir() { candidates.extend(hip_libraries(&rocm)); }
+    candidates.extend(["libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"].map(PathBuf::from));
+    let mut errors = vec![];
+    for path in candidates {
+        use std::os::unix::ffi::OsStrExt;
+        let name = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        unsafe {
+            let m = dlopen(name.as_ptr(), 2); // RTLD_NOW | RTLD_LOCAL
+            if !m.is_null() { return Ok(m); }
+            let error = dlerror();
+            let error = if error.is_null() { "unknown loader error".into() } else { CStr::from_ptr(error).to_string_lossy() };
+            errors.push(format!("{}: {error}", path.display()));
+        }
+    }
+    Err(format!("cannot load HIP runtime (set PYROCLAST_HIP or PYROCLAST_HIP_LIBRARY and check LD_LIBRARY_PATH):\n{}", errors.join("\n")))
+}
+
 pub fn init(want: Option<usize>) -> Result<(), String> {
     if API.get().is_some() { return Ok(()); }
     #[cfg(not(windows))] settle_queues();
-    #[cfg(windows)]
-    let m = {
-        use std::os::windows::ffi::OsStrExt;
-        let dll = match rocm_dir() { Some(d) => d.join("bin").join("amdhip64_7.dll"), None => Path::new("amdhip64_7.dll").to_path_buf() };
-        let w: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
-        // 0x1100 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: its own folder first.
-        let m = unsafe { LoadLibraryExW(w.as_ptr(), null_mut(), if dll.is_absolute() { 0x1100 } else { 0 }) };
-        if m.is_null() { return Err(format!("cannot load {} (Windows error {})", dll.display(), unsafe { GetLastError() })); }
-        m
-    };
-    #[cfg(not(windows))]
-    let m = {
-        let lib = if let Ok(p) = std::env::var("PYROCLAST_HIP") { PathBuf::from(p) }
-            else { match rocm_dir().and_then(|d| hip_library_in(&d)) { Some(p) => p, None => PathBuf::from("libamdhip64.so") } };
-        let c = CString::new(lib.to_string_lossy().into_owned()).unwrap();
-        // RTLD_NOW: everything resolved up front; $ORIGIN lets the runtime find the libraries beside it.
-        let m = unsafe { dlopen(c.as_ptr(), RTLD_NOW) };
-        if m.is_null() {
-            let why = unsafe { dlerror() };
-            let why = if why.is_null() { "unknown error".into() } else { unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned() };
-            return Err(format!("cannot load {} ({why})", lib.display()));
-        }
-        m
-    };
     unsafe {
+        let m = load_runtime()?;
         let a = Api::load(m)?;
         let _ = API.set(a);
         try_ck((api().hipInit)(0), "hipInit")?;
@@ -267,7 +298,10 @@ pub fn host_free(p: *mut u8) { ck(unsafe { (api().hipHostFree)(p as H) }, "hipHo
 pub fn host_register(p: *mut u8, n: usize) -> Result<Ptr, String> {
     try_ck(unsafe { (api().hipHostRegister)(p as H, n, 2) }, "hipHostRegister")?; // 2 = mapped
     let mut d = null_mut();
-    try_ck(unsafe { (api().hipHostGetDevicePointer)(&mut d, p as H, 0) }, "hipHostGetDevicePointer")?;
+    if let Err(e) = try_ck(unsafe { (api().hipHostGetDevicePointer)(&mut d, p as H, 0) }, "hipHostGetDevicePointer") {
+        host_unregister(p);
+        return Err(e);
+    }
     Ok(d as Ptr)
 }
 /// The address under which the GPU sees page-locked RAM.

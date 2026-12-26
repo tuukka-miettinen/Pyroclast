@@ -1,6 +1,10 @@
-// The recurrence of one head over the tokens of a pass. Included twice by nemochonk.cpp, for one chat and for several (--slots), so that
+// The recurrence of one head over the tokens of a pass. Single chats, packed spans and --slots share the loop so that
 // the kernels for one chat stay what they are.
 // GDP_NAME: the function; GDP_HEAD: the head; GDP_FROM: the state before the first token; GDP_TO(t): where the state after token t goes.
+#ifndef GDP_START
+#define GDP_START 0
+#define GDP_END a.T
+#endif
 DEV void GDP_NAME {
     LDS f32 c[704];                                        // q 128 | k 3 x 128 | v 3 x 64
     LDS f32 o[DV];
@@ -27,7 +31,7 @@ DEV void GDP_NAME {
 #pragma unroll
     for (int r = 0; r < 8; ++r) s[r] = *(const f32x4*)(ssm_in + base + r * DK);
 #pragma unroll 1
-    for (int t = 0; t < a.T; ++t) {
+    for (int t = GDP_START; t < GDP_END; ++t) {
         const f32* xt = a.x + (i64)t * GDIM;
         u8* next = GDP_TO(t);
         f32* conv_out = (f32*)(next + a.c_off);
@@ -78,6 +82,8 @@ DEV void GDP_NAME {
         }
     }
 }
+#undef GDP_START
+#undef GDP_END
 #undef GDP_NAME
 #undef GDP_HEAD
 #undef GDP_FROM

@@ -161,21 +161,23 @@ For `pyroclast serve`, `chat` and the other commands. Most of them are also on t
 | `--threads` | the processor's cores, at most 16 | processor threads for the experts |
 | `--simd` | the best there is | `avx2` or `avx512`: instructions for the experts on the processor |
 | `--card` | all there is | use no more graphics memory than a card with this many GiB has |
+| `--parallel` | 1 | One to eight active chats on one server for [NemoChonk](../LINUX.md#concurrent-agents-on-one-radeon) or [DeepSeek](../LINUX.md#deepseek-v41-flash). Both use a shared pool of context pages. |
+| `--kv-budget` | available space | Optional total KV capacity in tokens with multiple slots. Use multiples of 4096 and allow at least one full context. |
 | `--park` | 8 | GiB of RAM for keeping other chats ready (0 = off) |
 | `--ram` | what is free | GiB of RAM Pyroclast may use. If the experts do not fit, some are kept in graphics memory only, and the rarest on the SSD |
-| `--ssd` | auto | whether the experts that are needed least may stay on the SSD (NemoChonk and Qwen4). `auto`: only if the model would not start otherwise. `on`: also if the longest chat would be under 65,536 tokens otherwise. `off`: never. The answers are as good either way, but prompts are read slower. [More](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) |
+| `--ssd` | auto | Allow seldom-used experts to stay on the SSD. `auto` permits this if the model would otherwise fail to load. `on` also permits it to keep a longer context. `off` requires the experts to fit in RAM and VRAM. SSD reads slow prompt processing. See [NemoChonk and Qwen4](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) and [DeepSeek](MODELS.md#deepseek-v41-flash). |
 | `--table` | auto | Qwen4 only: where its word table for the layers is (4-bit file 10.7 GiB, 8-bit 20.3). `ram`, or `disk`: it stays on the SSD, and only the rows that are needed get read. The answers are the same. `auto` takes the SSD if RAM is so short that Pyroclast would not start or the longest chat would be under 65,536 tokens. [More](HARDWARE.md#qwen4-with-32-gb-of-ram) |
 | `--belt` | auto | how many batches of experts move between RAM and the graphics card at once. More than 1 also lets the card calculate some experts straight from RAM (Qwen4 only). `auto` is 4 where few experts fit on the card, otherwise 1. The answers are as good either way |
 | `--port` | 8083,8082 | ports to listen on |
 | `--bind` | 127.0.0.1 | address to listen on. `0.0.0.0` opens Pyroclast to your network: **every device there can use it, without password or encryption** |
 | `--tailscale` | off | `on`: learn this PC's name from Tailscale at the start, so that `tailscale serve --bg 8083`, which you run yourself, can pass requests on. Everyone your tailnet lets in can then use the model |
 | `--hosts` | none | names under which a proxy on this PC, such as llama-swap, is reached, separated by commas. Not needed for `localhost` and plain addresses, except if a web page served by the proxy is to use Pyroclast |
-| `--kv` | f16 | Not for DeepSeek. Keeps the context's keys and values in fewer bits than 16, so that more tokens fit on the card. Qwen4: `int8`, or `nvfp4` or `q4_0` with 4 bits, for 1.7 or 2.6 times as many tokens. NemoChonk and Muse Glimmer: `int8`, `k6v4` (keys in 6 bits, values in 4) or `q4_0`, for 1.6, 2.1 or 2.4 times as many with NemoChonk and 1.9, 2.9 or 3.6 times with Muse. **Not exact:** answers can differ from those without it ([Qwen4](MODELS.md#qwen4-files-with-nvfp4-experts), [NemoChonk and Muse](MODELS.md#a-chat-in-fewer-bits)) |
+| `--kv` | f16 | Not for DeepSeek. For NemoChonk, use `--parallel 1` with compressed KV. Keeps the context's keys and values in fewer bits than 16, so that more tokens fit on the card. Qwen4: `int8`, or `nvfp4` or `q4_0` with 4 bits, for 1.7 or 2.6 times as many tokens. NemoChonk and Muse Glimmer: `int8`, `k6v4` (keys in 6 bits, values in 4) or `q4_0`, for 1.6, 2.1 or 2.4 times as many with NemoChonk and 1.9, 2.9 or 3.6 times with Muse. **Not exact:** answers can differ from those without it ([Qwen4](MODELS.md#qwen4-files-with-nvfp4-experts), [NemoChonk and Muse](MODELS.md#a-chat-in-fewer-bits)) |
 | `--model` | nemochonk | `nemochonk`, `qwen4` (8-bit), `qwen4-4bit`, `qwen4-3bit`, `qwen4-unbound`, `flash-next`, `deepseek`, `muse`, `muse-int4`, `muse-3bit`, or a model folder or file |
-| `--kv-spill` | 0 (off) | GiB of page-locked RAM for streaming old KV blocks out of VRAM. Rounded down to whole blocks of the selected `--kv` format: 32 MiB for NemoChonk, 52, 27.6, 17.9 or 14.6 MiB for Muse Glimmer `f16`, `int8`, `k6v4` or `q4_0`, and 90, 51.25 or 32.5 MiB for Qwen4 `f16`, `int8` or 4-bit. Prompt reading stages spilled rows ahead in VRAM; Muse also stages them during writing, while NemoChonk and Qwen4 writing reads them directly over PCIe. Muse writing at 262K tokens is slower than without spill with an 8-block window (INT4: 197.5 tok/s off, 128.2 on; the automatic window reaches 199.9; [measurements](bench-results/2026-12-23-muse-kv-spill/README.md)) |
+| `--kv-spill` | 0 (off) | Requires `--parallel 1`. GiB of page-locked RAM for streaming old KV blocks out of VRAM. Rounded down to whole blocks of the selected `--kv` format: 32, 17, 11 or 9 MiB for NemoChonk `f16`, `int8`, `k6v4` or `q4_0`, 52, 27.6, 17.9 or 14.6 MiB for Muse Glimmer `f16`, `int8`, `k6v4` or `q4_0`, and 90, 51.25 or 32.5 MiB for Qwen4 `f16`, `int8` or 4-bit. Prompt reading stages spilled rows ahead in VRAM; Muse also stages them during writing, while NemoChonk and Qwen4 writing reads them directly over PCIe. Muse writing at 262K tokens is slower than without spill with an 8-block window (INT4: 197.5 tok/s off, 128.2 on; the automatic window reaches 199.9; [measurements](bench-results/2026-12-23-muse-kv-spill/README.md)) |
 | `--kv-window` | automatic | blocks of 4,096 positions kept in VRAM for streamed KV; a power of two. Automatic keeps at most 8 blocks for NemoChonk and Qwen4; Muse Glimmer chooses the largest power of two that preserves the most context and fits its two staging buffers. Requires `--kv-spill`; must hold the prompt chunk and at least one open block |
-| `--ple` | off | Qwen4 only: the word table for the layers from a file of its own, instead of the one in the model file. [More](MODELS.md#a-word-table-from-another-file) |
-| `--draft` | found by itself | draft head: a folder for NemoChonk, a file for Qwen4 and Muse, or `off` |
+| `--ple` | off | Qwen4 and DeepSeek can read the word table for the layers from a separate file. [More](MODELS.md#a-word-table-from-another-file) |
+| `--draft` | found by itself | a draft folder or MTP file for NemoChonk, a draft file for Qwen4, Qwen3.8-Flash-Next, Muse or DeepSeek, or `off` |
 | `--eyes` | found by itself | picture reader file, or `off` |
 
 **Which `--reserve`?** What it keeps free is never used for the chat, so the task manager always shows that much as free. With `--ctx`, or if the chat is shorter than the
@@ -197,6 +199,8 @@ On [a PC with graphics inside the processor](https://github.com/AlienTekOrigin/P
 `pyroclast help` lists all commands, such as `chat` for a single question without a server.
 
 ## Several agents at once
+
+This section describes upstream’s `--slots` scheduler. Mainframe uses the fork’s [`--parallel 8` scheduler](../LINUX.md#concurrent-agents-on-one-radeon) for NemoChonk and DeepSeek. It adds request priorities, shared KV pages and a configurable memory budget. [Compare the two modes on Mainframe](bench-results/mainframe-ddr4-3200-20261226/README.md#eight-clients-on-062). Choose one scheduler per server.
 
 With `--slots 4`, or **Agents at once** in the settings, Pyroclast writes up to four answers at the same time. A program
 like opencode can then run several agents side by side instead of one after another. Requests beyond that wait in line.
@@ -232,6 +236,7 @@ code 503 and `"status":"loading"`; chat requests wait until it is ready.
 | --- | --- |
 | `temperature`, `top_p`, `min_p`, `top_k`, `seed` | choosing words |
 | `max_tokens`, `stop` | ending an answer |
+| `priority` | Integer from −100 to 100. Higher values enter first. A main agent can send 50 and let workers use the default of 0. |
 | `reasoning_effort` | `none`, `low`, `high`, `max` |
 | `reasoning_budget_tokens` | ends the model's thoughts after so many tokens, so that `max_tokens` leaves room for the answer. 0 = no thoughts, -1 = no limit. A thought cut short can make the answer worse. `thinking_budget_tokens` means the same. Muse Glimmer cannot stop a thought: there it only chooses the effort (up to 512 `low`, up to 2,048 `medium`, above `high`), unless `reasoning_effort` is given |
 | `tools`, `tool_choice` | function calls |

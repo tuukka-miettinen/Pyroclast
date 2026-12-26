@@ -1,0 +1,27 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=0, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 24",
+  "version": "0.5.10",
+  "context": 131072,
+  "seed": 1427,
+  "records": 9940,
+  "requests": [
+    {
+      "case": 0,
+      "temperature": 0,
+      "prompt_tps": 359.7628568268097,
+      "decode_tps": 52.0039207144413,
+      "prompt_tokens": 128876,
+      "cached_tokens": 98304,
+      "read_tokens": 30572,
+      "output_tokens": 192,
+      "decode_tokens": 192,
+      "prompt_s": 84.9782,
+      "decode_s": 3.6728,
+      "finish": "length",
+      "digest": "b2bca7191bcee93846f811aa24e70cb7fcc201254eae1562937680873a74fd93",
+      "ttft_s": 85.05666952603497,
+      "total_s": 88.72957804502221
+    }
+  ],
+  "complete": false
+}

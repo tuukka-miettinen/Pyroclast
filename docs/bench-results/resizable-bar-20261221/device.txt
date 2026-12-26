@@ -1,0 +1,20 @@
+0c:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT/7900 XTX/7900 GRE/7900M] (rev c8) (prog-if 00 [VGA controller])
+	Subsystem: ASUSTeK Computer Inc. TUF Gaming Radeon RX 7900 XTX OC
+	Flags: bus master, fast devsel, latency 0, IRQ 112, IOMMU group 27
+	Memory at 7000000000 (64-bit, prefetchable) [size=32G]
+	Memory at 7800000000 (64-bit, prefetchable) [size=256M]
+	I/O ports at f000 [size=256]
+	Memory at fcc00000 (32-bit, non-prefetchable) [size=1M]
+	Expansion ROM at fcd00000 [disabled] [size=128K]
+	Capabilities: <access denied>
+	Kernel driver in use: amdgpu
+/sys/bus/pci/devices/0000:0c:00.0/mem_info_vis_vram_total:25753026560
+/sys/bus/pci/devices/0000:0c:00.0/mem_info_vram_total:25753026560
+/sys/bus/pci/devices/0000:0c:00.0/current_link_width:16
+/sys/bus/pci/devices/0000:0c:00.0/current_link_speed:16.0 GT/s PCIe
+/sys/bus/pci/devices/0000:0c:00.0/power_dpm_force_performance_level:auto
+/sys/bus/pci/devices/0000:0c:00.0/hwmon/hwmon7/power1_cap:315000000
+ROG STRIX X570-E GAMING
+5044
+balanced
+AnonHugePages:  48463872 kB

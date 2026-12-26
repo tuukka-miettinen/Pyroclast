@@ -1,6 +1,9 @@
-// The OpenAI-compatible HTTP server. One thread owns the engine and answers one request after another; every connection has
+// The OpenAI-compatible HTTP server. One thread owns the engine and schedules inference for all live requests; every connection has
 // its own thread that reads the request, builds the prompt and passes the answer on as it is written.
-use crate::run::{Engine, Pen, Penalty, Sampling, Told};
+#[path = "kv_budget.rs"]
+mod kv_budget;
+use kv_budget::{Budget, Claim};
+use crate::run::{MAX_SLOTS, Engine, Lane, Pen, Told, Penalty, Prefill, Reading, Sampling, Stats, Turns};
 use crate::grammar::{Rules, Words};
 use crate::json::{q, J};
 use crate::picture::{Album, Kind, Picture};
@@ -11,7 +14,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Name and kind of the model; programs that look for the engine know them.
@@ -32,7 +35,7 @@ const MAX_CONNECTIONS: usize = 64;
 pub const MOST_SLOTS: usize = 16;
 /// What a slot is doing, for those who watch (/stats): one of DOING, the prompt's tokens, how many of them are known, and those written.
 #[derive(Default)]
-struct Lane { doing: AtomicUsize, prompt: AtomicUsize, read: AtomicUsize, written: AtomicUsize }
+struct SlotStatus { doing: AtomicUsize, prompt: AtomicUsize, read: AtomicUsize, written: AtomicUsize }
 const DOING: [&str; 4] = ["idle", "reading", "writing", "waiting"];
 const IDLE: usize = 0;
 const READS: usize = 1;
@@ -45,9 +48,23 @@ pub struct Shared {
     all_experts: AtomicUsize,
     active: AtomicUsize,
     decoding: AtomicUsize,
+    parallel: AtomicUsize,
+    running: AtomicUsize,
+    batches: AtomicU64,
+    decode_batches: AtomicU64,
+    interleaved: AtomicU64,
+    prompt_yields: AtomicU64,
+    prompt_spills: AtomicU64,
+    kv_budget: AtomicUsize,
+    kv_reserved: AtomicUsize,
+    kv_blocked: AtomicUsize,
+    preemptions: AtomicU64,
+    paused: AtomicUsize,
+    kv_bytes: AtomicUsize,
+    kv_saved: AtomicUsize,
     reading: AtomicUsize,
     slots: AtomicUsize,
-    lanes: [Lane; MOST_SLOTS],
+    lanes: [SlotStatus; MOST_SLOTS],
     tokens: AtomicU64,
     pp_tokens: AtomicU64,
     pp_us: AtomicU64,
@@ -60,7 +77,7 @@ pub struct Shared {
     read: Mutex<(u64, f64)>, // tokens read and the milliseconds that took, counted after every portion of a prompt
     connections: AtomicUsize,
     serial: AtomicU64,
-    memory: Mutex<prompt::Memory>,
+    memory: RwLock<prompt::Memory>,
     sees: AtomicBool, // there is a picture reader
     kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
@@ -73,17 +90,19 @@ pub struct Shared {
 impl Shared {
     /// The slots as JSON; none with one slot, where the other numbers say it all.
     fn agents(&self) -> String {
-        let n = self.slots.load(SeqCst);
+        let n = self.capacity();
         (0..if n > 1 { n } else { 0 }).map(|i| { let l = &self.lanes[i]; format!("{{\"slot\":{i},\"state\":\"{}\",\"prompt\":{},\"read\":{},\"written\":{}}}", DOING[l.doing.load(SeqCst)], l.prompt.load(SeqCst), l.read.load(SeqCst), l.written.load(SeqCst)) }).collect::<Vec<_>>().join(",")
     }
     fn did_read(&self, tokens: usize, ms: f64) { let mut r = self.read.lock().unwrap(); (r.0, r.1) = (r.0 + tokens as u64, r.1 + ms); }
-    /// Requests that wait for a slot.
-    fn queued(&self) -> usize {
-        let run = if self.slots.load(SeqCst) > 1 { self.reading.load(SeqCst) + self.decoding.load(SeqCst) } else { 1 };
-        self.active.load(SeqCst).saturating_sub(run)
+    fn capacity(&self) -> usize { self.slots.load(SeqCst).max(self.parallel.load(SeqCst)) }
+    fn processing(&self) -> usize {
+        if self.slots.load(SeqCst) > 1 { self.reading.load(SeqCst) + self.decoding.load(SeqCst) }
+        else { self.running.load(SeqCst) }
     }
+    /// Requests that wait for a slot.
+    fn queued(&self) -> usize { self.active.load(SeqCst).saturating_sub(self.processing()) }
 }
-struct Job { seen: usize, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
+struct Job { priority: i32, seen: usize, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool> }
 enum Event { Piece(Piece), Done(Report), Failed(String) }
 #[derive(Clone)]
 /// drafted/accepted: tokens guessed ahead and kept (MTP head and repeated text together), llama.cpp's draft_n / draft_n_accepted.
@@ -110,7 +129,7 @@ pub struct Server { shared: Arc<Shared>, jobs: Receiver<Job> }
 impl Server {
     /// Takes the ports. Requests that come in while the model is loading wait for it.
     pub fn open(ports: &[u16], family: Family, name: String, hosts: Vec<String>, https_host: Option<String>, bind: &str) -> Result<Server, String> {
-        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), tokens: AtomicU64::new(0), pp_tokens: AtomicU64::new(0), pp_us: AtomicU64::new(0), tg_tokens: AtomicU64::new(0), tg_us: AtomicU64::new(0), cached: AtomicU64::new(0), last_prompt: AtomicU64::new(0), last_gen: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind(family)), name, album: Album::default(), words: OnceLock::new(), hosts, https_host });
+        let shared = Arc::new(Shared { ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), read: Mutex::default(), tokens: AtomicU64::new(0), pp_tokens: AtomicU64::new(0), pp_us: AtomicU64::new(0), tg_tokens: AtomicU64::new(0), tg_us: AtomicU64::new(0), cached: AtomicU64::new(0), last_prompt: AtomicU64::new(0), last_gen: AtomicU64::new(0), last: Mutex::new("null".into()), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: RwLock::default(), running: AtomicUsize::new(0), parallel: AtomicUsize::new(1), batches: AtomicU64::new(0), decode_batches: AtomicU64::new(0), interleaved: AtomicU64::new(0), prompt_yields: AtomicU64::new(0), prompt_spills: AtomicU64::new(0), kv_budget: AtomicUsize::new(0), kv_reserved: AtomicUsize::new(0), kv_blocked: AtomicUsize::new(0), preemptions: AtomicU64::new(0), paused: AtomicUsize::new(0), kv_bytes: AtomicUsize::new(0), kv_saved: AtomicUsize::new(0), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind(family)), name, album: Album::default(), words: OnceLock::new(), hosts, https_host });
         let (tx, jobs) = channel();
         // By default this PC only: nothing is reachable from the network. --bind lifts that, and there is no password.
         let ip: std::net::IpAddr = bind.parse().map_err(|e| format!("bind {bind}: {e}"))?;
@@ -129,43 +148,335 @@ impl Server {
     }
 
     /// Answers requests until the program is stopped.
-    pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>) {
+    pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>, kv_budget: Option<usize>) {
         self.shared.sees.store(eyes.is_some(), SeqCst);
         self.shared.kind.store(kind(tk.family), SeqCst);
         let tk = Arc::new(tk);
         self.shared.vram_experts.store(e.vram_experts(), SeqCst);
         self.shared.all_experts.store(e.all_experts(), SeqCst);
+        let parallel = e.opt().parallel;
+        self.shared.parallel.store(parallel, SeqCst);
         self.shared.slots.store(e.slots(), SeqCst);
         let _ = self.shared.ready.set((tk.clone(), e.max_ctx()));
         if e.slots() > 1 { return self.run_many(e, tk, eyes); }
-        let mut sources = crate::source::Sources::default();
-        for mut job in self.jobs {
-            if job.cancel.load(SeqCst) { continue; }
-            e.set_cancel(job.cancel.clone());
-            let t = Instant::now();
-            if !job.pictures.is_empty() { if let Err(x) = e.open_eyes(eyes.as_deref(), &job.pictures) { println!("{} {x}", clock()); let _ = job.to.send(Event::Failed(x)); continue; } }
-            e.set_pictures(std::mem::take(&mut job.pictures));
-            e.split_at(job.base);
-            e.passing(job.passing(&tk));
-            let swapped = e.switch_to(&job.ids);
-            // what the answer may copy is made ready meanwhile, so that it does not hold up the first word
-            let ((cached, _), texts) = std::thread::scope(|s| { let texts = s.spawn(|| sources.of(&tk, &job.ids)); (e.prepare(&job.ids), texts.join().unwrap_or_default()) });
-            e.sources(texts);
-            let read_ms = t.elapsed().as_secs_f64() * 1000.0;
-            if job.cancel.load(SeqCst) { println!("{} request cancelled while reading ({} tokens)", clock(), job.ids.len()); continue; }
-            self.shared.did_read(job.ids.len().saturating_sub(cached), read_ms);
-            let before = e.stats();
-            let (first, max, sp) = (*job.ids.last().unwrap(), job.max, job.sp);
-            let mut rules = job.rules.take();
-            let mut talk = Talk::new(job, &tk, cached, swapped, read_ms);
-            {
-                let _d = Count::new(&self.shared.decoding);
-                e.generate(first, max, &sp, rules.as_mut(), &mut |id| talk.token(id, &tk, &self.shared));
+        let sh = &self.shared;
+        // A scheduler turn can include generation between prefill layers
+        // followed by a solo slice or a packed pass.
+        const SOLO_SLICE: usize = 48;
+        let (capacity, page) = e.parallel_slots().map_or((usize::MAX, 1), |s| s.capacity());
+        let budget = capacity.min(kv_budget.unwrap_or(usize::MAX) / page);
+        let (ctx, width) = (e.max_ctx(), e.widest());
+        let turn = SOLO_SLICE.max(width) + e.parallel_slots().map_or(0, |s| s.interleaved_limit());
+        if parallel > 1 { sh.kv_budget.store(budget * page, Relaxed); }
+        let reserve = |j: &Job, written| if parallel == 1 { Claim::default() } else {
+            Claim::new(j.ids.len(), written, j.max, turn, width, ctx, page)
+        };
+        let mut kv = Budget::default();
+        let mut waiting = Vec::new();
+        let mut slots: Vec<Option<RequestState>> = (0..parallel).map(|_| None).collect();
+        let mut sources: Vec<_> = (0..parallel).map(|_| crate::source::Sources::default()).collect();
+        let mut paused: Option<RequestState> = None;
+        let mut cursor = 0;
+        // A text request may finish tokenizing before the other agents
+        // have decoded their images. Let a recent image survive up to
+        // two bursts of unrelated arrivals when another slot is free.
+        let mut recent_images = [0u8; MAX_SLOTS];
+        loop {
+            let empty = slots.iter().all(Option::is_none);
+            if empty && waiting.is_empty() && paused.is_none() {
+                if let Some(engine) = e.parallel_slots() { engine.end_batch(); }
+                let Ok(job) = self.jobs.recv() else { return };
+                waiting.push(job);
             }
-            let s = e.stats();
-            let told = Told { passes: s.passes - before.passes, guesses: s.guesses.saturating_sub(before.guesses), right: s.right.saturating_sub(before.right), lookups: s.lookups - before.lookups, cold: s.cold - before.cold };
-            self.shared.vram_experts.store(e.vram_experts(), SeqCst);
-            talk.end(told, rules.as_ref(), &self.shared, e.all_experts() > 0);
+            waiting.extend(self.jobs.try_iter());
+            // Coalesce a burst, including simultaneous arrivals while
+            // another stream is running. Wait for active tokenizers only
+            // once, and never wait for the queue when all slots are busy.
+            if parallel > 1 && !waiting.is_empty() && paused.is_none() {
+                let start = Instant::now();
+                let long = waiting[0].ids.len() > 512;
+                let running = sh.running.load(SeqCst);
+                while running + waiting.len() < parallel {
+                    let parsing = sh.active.load(SeqCst) > running + waiting.len();
+                    let ms = if !empty {
+                        if !long || !parsing { break; }
+                        8
+                    } else if long && parsing { 45 } else if long { 6 } else { 2 };
+                    let until = start + Duration::from_millis(ms);
+                    let Ok(job) = self.jobs.recv_timeout(until.saturating_duration_since(Instant::now())) else { break };
+                    waiting.push(job);
+                }
+            }
+            waiting.retain(|job| !job.cancel.load(Relaxed));
+            for (i, slot) in slots.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(|r| r.job.cancel.load(Relaxed)) {
+                    sh.lanes[i].doing.store(IDLE, Relaxed);
+                    *slot = None;
+                    kv = kv.with(i, Claim::default());
+                }
+            }
+            let mut free: Vec<_> = (0..parallel).filter(|&i| slots[i].is_none()).collect();
+            if paused.as_ref().is_some_and(|r| r.job.cancel.load(Relaxed)) {
+                e.parallel_slots().unwrap().abandon();
+                paused = None;
+                sh.paused.store(0, SeqCst);
+            }
+            // A higher-priority job can take one occupied slot. Text
+            // prompts can restart the current chunk from a committed
+            // boundary. Leave image reads and final decode passes alone.
+            let urgent = waiting.iter().min_by_key(|j| -j.priority);
+            if let Some(job) = urgent.filter(|j| parallel > 1 && paused.is_none()
+                && free.last().is_none_or(|&i| kv.with(i, reserve(j, 0)).reserved() > budget)) {
+                let highest = job.priority;
+                let victim = slots.iter().enumerate().filter_map(|(i, slot)| {
+                    let r = slot.as_ref()?;
+                    let cost = match &r.reading {
+                        Some(p) if r.seen == 0 => p.pos,
+                        None if r.job.max - r.n > width => r.job.ids.len() + r.n,
+                        _ => return None,
+                    };
+                    (r.job.priority < highest && kv.with(i, reserve(job, 0)).reserved() <= budget)
+                        .then_some((r.job.priority, cost, i))
+                }).min();
+                if let Some((_, _, i)) = victim {
+                    if e.parallel_slots().unwrap().suspend(i) {
+                        let mut r = slots[i].take().unwrap();
+                        kv = kv.with(i, Claim::default());
+                        if let Some(p) = r.reading.as_mut() { p.held = None; }
+                        r.decoding.take();
+                        r.running.take();
+                        paused = Some(r);
+                        free.push(i);
+                        sh.preemptions.fetch_add(1, Relaxed);
+                        sh.paused.store(1, SeqCst);
+                    }
+                }
+            }
+            if !free.is_empty() && (!waiting.is_empty() || paused.is_some()) {
+                while !free.is_empty() {
+                    let next = waiting.iter().enumerate().min_by_key(|(_, j)| -j.priority).map(|(i, _)| i);
+                    if paused.as_ref().is_some_and(|r| next.is_none_or(|i| waiting[i].priority <= r.job.priority)) {
+                        let r = paused.as_ref().unwrap();
+                        let next = kv.with(*free.last().unwrap(), reserve(&r.job, r.n));
+                        if next.reserved() > budget { break; }
+                        kv = next;
+                        let mut r = paused.take().unwrap();
+                        let index = free.pop().unwrap();
+                        let engine = e.parallel_slots().unwrap();
+                        engine.end_batch();
+                        engine.reclaim(&free, index, budget - kv.current());
+                        engine.resume(index);
+                        recent_images[index] = 0;
+                        r.running = Some(Count::new(&sh.running));
+                        if r.reading.is_none() { r.decoding = Some(Count::new(&sh.decoding)); }
+                        slots[index] = Some(r);
+                        sh.paused.store(0, SeqCst);
+                        continue;
+                    }
+                    let Some(i) = next else { break; };
+                    let claim = reserve(&waiting[i], 0);
+                    let needed = kv.with(free[0], claim).reserved();
+                    if needed > budget { break; } // preserve priority and FIFO when memory is tight
+                    let job = waiting.remove(i);
+                    let index = if let Some(engine) = e.parallel_slots() {
+                        engine.end_batch();
+                        let pending: Vec<_> = waiting.iter().take(free.len()-1)
+                            .map(|w| w.ids.as_slice()).collect();
+                        let slot = engine.preferred(&job.ids, &free, &pending, &recent_images);
+                        engine.reclaim(&free, slot, budget - kv.with(slot, claim).current());
+                        engine.select(slot);
+                        slot
+                    } else { 0 };
+                    slots[index] = RequestState::start(job, &mut *e, &tk, eyes.as_deref(), sh, &mut sources[index]);
+                    if slots[index].is_some() {
+                        for age in &mut recent_images { *age = age.saturating_sub(1); }
+                        recent_images[index] = if slots[index].as_ref().unwrap().seen > 0 { 2*parallel as u8 } else { 0 };
+                        kv = kv.with(index, claim);
+                        free.retain(|&s| s != index);
+                    }
+                }
+            }
+
+            // Extend only slots about to cross a page boundary. When
+            // capacity is tight a lane keeps its state and waits while a
+            // peer completes. The reservation invariant guarantees progress.
+            let mut granted = [true; MAX_SLOTS];
+            let mut order = [0; MAX_SLOTS];
+            let mut requests = 0;
+            for (i, slot) in slots.iter().enumerate() {
+                if slot.is_some() {
+                    order[requests] = i;
+                    requests += 1;
+                }
+            }
+            let order = &mut order[..requests];
+            order.sort_by_key(|&i| std::cmp::Reverse(slots[i].as_ref().unwrap().job.priority));
+            for &i in order.iter() {
+                let r = slots[i].as_ref().unwrap();
+                granted[i] = kv.grow(i, reserve(&r.job, r.n), budget);
+            }
+            // Publish the same per-chat progress for both schedulers.
+            if parallel > 1 {
+                for (i, slot) in slots.iter().enumerate() {
+                    let l = &sh.lanes[i];
+                    let Some(r) = slot else { l.doing.store(IDLE, Relaxed); continue };
+                    l.prompt.store(r.job.ids.len(), Relaxed);
+                    l.read.store(r.reading.as_ref().map_or(r.job.ids.len(), |p| p.pos), Relaxed);
+                    l.written.store(r.n, Relaxed);
+                    l.doing.store(if !granted[i] { WAITS } else if r.reading.is_some() { READS } else { WRITES }, Relaxed);
+                }
+            }
+            let needed = kv.reserved();
+            // The largest slot can grow while the total reservation
+            // stays constant. Recheck idle pages against actual claims.
+            if parallel > 1 && requests > 0 && !free.is_empty() {
+                e.parallel_slots().unwrap().reclaim(&free, MAX_SLOTS, budget - kv.current());
+            }
+            sh.kv_reserved.store(needed * page, Relaxed);
+            sh.kv_blocked.store(granted.iter().filter(|&&b| !b).count(), Relaxed);
+
+            // Give a newly arrived short request a bounded first turn even when
+            // another slot has a large backlog. Rotate ties across long reads.
+            let mut readers: Vec<_> = (0..parallel).filter_map(|i| {
+                let r = slots[i].as_ref()?;
+                let p = r.reading.as_ref()?;
+                Some((i, r.job.priority, p.end - p.pos, r.seen != 0, p.held.is_some()))
+            }).collect();
+            if !readers.is_empty() {
+                // A suspended leader may be building a prefix for the other
+                // readers. Let it publish the checkpoint before an equal
+                // priority peer starts the same long computation again.
+                readers.sort_by_key(|&(i, pri, n, _, held)| (-pri, n > 512, !held, (i + parallel - cursor) % parallel));
+                let (i, priority, left, pictures, resume) = readers[0];
+                cursor = (i + 1) % parallel;
+                let busy = slots.iter().enumerate().any(|(i,r)| granted[i] && r.as_ref().is_some_and(|r| r.reading.is_none()));
+                let mut group = vec![i];
+                if resume {
+                    // Resume only survivors of the same paused chunk.
+                    for &(slot, _, _, _, held) in &readers[1..] {
+                        if held { group.push(slot); }
+                    }
+                } else if !pictures && left > 0 {
+                    for &(slot, second, n, images, held) in &readers[1..] {
+                        if images || held || n == 0 || (busy && priority > second) { continue; }
+                        // A short prompt never waits behind an unrelated long
+                        // read just to save a round of weight transfers.
+                        if (n > 512) != (left > 512) || (priority > second && left <= 256 && n > 256) { continue; }
+                        group.push(slot);
+                    }
+                }
+                let active = sh.running.load(SeqCst);
+                let arrivals = (!resume && (!busy || active < parallel) && readers.len() == group.len()
+                    && paused.is_none() && waiting.is_empty())
+                    .then_some((&sh.active, active));
+                let engine = e.parallel_slots().unwrap();
+                engine.end_batch();
+                let mut turns = Turns { lanes: vec![], stats: [Stats::default(); crate::run::MAX_SLOTS],
+                    arrivals, interrupted: false, batches: 0, passes: 0, priority: readers[0].1 };
+                let mut prompts = Vec::with_capacity(group.len());
+                let mut prepare = [None; MAX_SLOTS];
+                for (slot, entry) in slots.iter_mut().enumerate() {
+                    let Some(r) = entry else { continue; };
+                    if group.contains(&slot) {
+                        if !r.prepared {
+                            prepare[slot] = Some(r.job.ids.as_slice());
+                            r.prepared = true;
+                        }
+                        let task = Prefill { slot, ids: &r.job.ids, plan: r.reading.as_mut().unwrap() };
+                        prompts.push(task);
+                    } else if granted[slot] && r.reading.is_none() && !r.finished() {
+                        turns.lanes.push(r.lane(slot, &tk, sh));
+                    }
+                }
+                prompts.sort_by_key(|r| group.iter().position(|&i| i == r.slot));
+                // Match the single-stream overlap. Build each request's candidates
+                // only once, even if its prompt yields or shares a prefix.
+                std::thread::scope(|scope| {
+                    let tokenizer = tk.as_ref();
+                    let work: Vec<_> = sources.iter_mut().enumerate().filter_map(|(slot, cache)| {
+                        let ids = prepare[slot]?;
+                        Some((slot, scope.spawn(move || cache.of(tokenizer, ids))))
+                    }).collect();
+                    engine.read(&mut prompts, &mut turns);
+                    for (slot, job) in work {
+                        engine.sources_for(slot, job.join().unwrap_or_default());
+                    }
+                });
+                if turns.interrupted && prompts[0].plan.held.is_some() { sh.prompt_yields.fetch_add(1, Relaxed); }
+                if group.len() > 1 { sh.batches.fetch_add(1, Relaxed); }
+                sh.interleaved.fetch_add(turns.passes, Relaxed);
+                sh.decode_batches.fetch_add(turns.batches, Relaxed);
+                let stats = turns.stats;
+                drop(turns);
+                for (slot, entry) in slots.iter_mut().enumerate() {
+                    if let Some(r) = entry { r.add(stats[slot]); }
+                }
+                for slot in group {
+                    let r = slots[slot].as_mut().unwrap();
+                    let p = r.reading.as_ref().unwrap();
+                    r.cached = p.cached;
+                    if p.pos == p.end { r.ready(sh); }
+                }
+            }
+            let mut ready = slots.iter_mut().enumerate().filter_map(|(i, slot)| {
+                let r = slot.as_mut()?;
+                (granted[i] && r.reading.is_none() && !r.finished()).then_some((i, r))
+            }).collect::<Vec<_>>();
+            if ready.len() >= 2 {
+                let mut lanes: Vec<_> = ready.iter_mut().map(|(i,r)| r.lane(*i, &tk, sh)).collect();
+                let stats = e.parallel_slots().unwrap().decode(&mut lanes);
+                sh.decode_batches.fetch_add(1, Relaxed);
+                drop(lanes);
+                for (i, r) in ready { r.add(stats[i]); }
+            } else if let Some((i,r)) = ready.pop() {
+                if let Some(engine) = e.parallel_slots() { engine.end_batch(); engine.select(i); }
+                let competing = readers.iter().filter(|q| q.0 != i).map(|q| q.1).max();
+                let solo = parallel > 1 && competing.is_none() && waiting.is_empty() && paused.is_none();
+                let quantum = match competing {
+                    None if parallel == 1 => usize::MAX,
+                    None if solo => SOLO_SLICE, // new arrivals are checked at each pass
+                    None => 16,
+                    Some(priority) if r.job.priority > priority => 32,
+                    Some(priority) if r.job.priority < priority => 4,
+                    Some(_) => 8,
+                };
+                let before = e.stats();
+                let limit = quantum.min(r.job.max - r.n);
+                let n = r.n;
+                let yielded = {
+                    let mut lane = r.lane(i, &tk, sh);
+                    if solo {
+                        lane.remaining = limit;
+                        e.parallel_slots().unwrap().stream(lane, &sh.active)
+                    } else {
+                        e.generate(lane.input, limit, lane.sp, lane.rules, &mut lane.emit);
+                        false
+                    }
+                };
+                let s = e.stats();
+                r.add(Stats { passes: s.passes - before.passes, guesses: s.guesses - before.guesses, right: s.right - before.right, lookups: s.lookups - before.lookups, cold: s.cold - before.cold, ..Stats::default() });
+                if !yielded && r.n - n < limit { r.job.max = r.n; }
+            } else if let Some(engine) = e.parallel_slots() { engine.end_batch(); }
+            if let Some(engine) = e.parallel_slots() {
+                sh.prompt_spills.store(engine.prompt_spills(), Relaxed);
+                let (used, saved) = engine.kv_usage();
+                sh.kv_bytes.store(used, Relaxed);
+                sh.kv_saved.store(saved, Relaxed);
+            }
+            let mut releases = 0;
+            for (i, slot) in slots.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(RequestState::finished) {
+                    sh.lanes[i].doing.store(IDLE, Relaxed);
+                    kv = kv.with(i, Claim::default());
+                    let r = slot.take().unwrap();
+                    releases += 1;
+                    r.finish(&*e, sh);
+                }
+            }
+            if releases > 0 {
+                sh.kv_reserved.store(kv.reserved() * page, Relaxed);
+                if slots.iter().all(Option::is_none) { sh.kv_blocked.store(0, Relaxed); }
+            }
         }
     }
 
@@ -325,7 +636,7 @@ impl Talk {
     fn end(mut self, told: Told, rules: Option<&Rules>, sh: &Shared, experts: bool) {
         let (n, job) = (self.n, &self.job);
         if !self.over { self.a.finish(&mut self.out); for p in self.out.drain(..) { let _ = job.to.send(Event::Piece(p)); } }
-        if self.a.ended && job.start == prompt::Start::Text { sh.memory.lock().unwrap().add(prompt::meaning(&self.said.0, &self.said.1, self.said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), self.wrote); }
+        if self.a.ended && job.start == prompt::Start::Text { sh.memory.write().unwrap().add(prompt::meaning(&self.said.0, &self.said.1, self.said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), self.wrote); }
         let finish = if !self.over { "length" } else if self.a.calls > 0 { "tool_calls" } else { "stop" };
         let r = Report { finish, prompt: job.ids.len(), cached: self.cached, written: n, thought: self.thought, drafted: told.guesses as usize, accepted: told.right as usize, read_ms: self.read_ms, write_ms: self.first.elapsed().as_secs_f64() * 1000.0 };
         *sh.last.lock().unwrap() = r.timings();
@@ -339,7 +650,7 @@ impl Talk {
         println!("{} {}read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), self.slot.map_or(String::new(), |s| format!("[{s}] ")), r.prompt - r.cached, r.prompt, r.read_ms / 1000.0,
             if self.swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / told.passes.max(1) as f64,
             if experts { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - told.cold as f64 / told.lookups.max(1) as f64)) } else { String::new() },
-            if self.pictures > 0 { format!(" | {} picture(s)", self.pictures) } else { String::new() }, rules.map_or(String::new(), |r| format!(" | {}, {} tokens redrawn", if r.free { "limited thought" } else { "JSON" }, r.redrawn)), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
+            if self.pictures > 0 { format!(" | {} picture(s)", self.pictures) } else { String::new() }, rules.map_or(String::new(), |r| format!(" | {}, {} tokens redrawn", r.label(), r.redrawn)), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
         let _ = job.to.send(Event::Done(r));
     }
 }
@@ -347,6 +658,145 @@ impl Talk {
 /// Whether the prompt ends within a thought. Some models have a line break after the mark, so what the chat code has begun counts as well.
 fn within_thought(ids: &[u32], begun: &[u32], tk: &Tokenizer) -> bool {
     tk.family != Family::Muse && (ids.last() == Some(&tk.c.think) || begun.contains(&tk.c.think) && !begun.contains(&tk.c.think_end))
+}
+
+struct RequestState<'a> {
+    job: Job,
+    answer: Answer,
+    seen: usize,
+    swapped: bool,
+    cached: usize,
+    prepared: bool,
+    reading: Option<Reading>,
+    start: Instant,
+    read_ms: f64,
+    first: Option<Instant>,
+    n: usize,
+    thinking: bool,
+    thought: usize,
+    input: u32,
+    over: bool,
+    wrote: Vec<u32>,
+    said: (String, String, Vec<(String, String)>),
+    stats: Stats,
+    running: Option<Count<'a>>,
+    decoding: Option<Count<'a>>,
+}
+
+impl<'a> RequestState<'a> {
+    fn start(mut job: Job, e: &mut dyn Engine, tk: &Tokenizer, eyes: Option<&std::path::Path>, sh: &'a Shared,
+             sources: &mut crate::source::Sources) -> Option<Self> {
+        let start = Instant::now();
+        let running = Count::new(&sh.running);
+        let seen = job.pictures.len();
+        if seen > 0 {
+            if let Err(x) = e.open_eyes(eyes, &job.pictures) { let _ = job.to.send(Event::Failed(x)); return None; }
+        }
+        e.set_cancel(job.cancel.clone());
+        e.set_pictures(std::mem::take(&mut job.pictures));
+        e.split_at(job.base);
+        e.passing(job.passing(tk));
+        let swapped = e.switch_to(&job.ids);
+        let reading = e.parallel_slots().map(|engine| engine.begin(&job.ids));
+        if reading.is_some() { job.max = job.max.min(e.max_ctx().saturating_sub(job.ids.len() - 1 + e.widest())); }
+        let cached = reading.as_ref().map_or_else(|| std::thread::scope(|scope| {
+            let work = scope.spawn(|| sources.of(tk, &job.ids));
+            let cached = e.prepare(&job.ids).0;
+            e.sources(work.join().unwrap_or_default());
+            cached
+        }), |p| p.cached);
+        let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
+        let answer = match tk.family {
+            Family::Qwen => Answer::qwen(&job.start, stops, job.one_call, tools, schemas, job.begun.contains(&tk.c.think) && !job.begun.contains(&tk.c.think_end)),
+            Family::DeepSeek => Answer::deepseek(&job.start, stops, job.one_call, tools, schemas, job.ids.last() == Some(&tk.c.think)),
+            Family::Muse => Answer::muse(&job.start, stops, job.one_call, tools, schemas, crate::muse::chat::within(&job.ids)),
+            Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
+        };
+        let input = *job.ids.last().unwrap();
+        let thinking = within_thought(&job.ids, &job.begun, tk);
+        let wrote = std::mem::take(&mut job.begun);
+        let mut r = Self {
+            job, answer, seen, swapped, cached, prepared: reading.is_none(), reading, start, read_ms: 0.0, first: None,
+            n: 0, thinking, thought: 0, input, over: false, wrote, said: Default::default(), stats: Stats::default(),
+            running: Some(running), decoding: None,
+        };
+        if r.reading.is_none() { r.ready(sh); }
+        Some(r)
+    }
+    fn ready(&mut self, sh: &'a Shared) {
+        self.reading = None;
+        self.read_ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        sh.did_read(self.job.ids.len().saturating_sub(self.cached), self.read_ms);
+        self.decoding = Some(Count::new(&sh.decoding));
+    }
+    fn finished(&self) -> bool { self.over || self.n >= self.job.max || self.job.cancel.load(Relaxed) }
+    fn add(&mut self, s: Stats) {
+        self.stats.passes += s.passes;
+        self.stats.guesses += s.guesses;
+        self.stats.right += s.right;
+        self.stats.cold += s.cold;
+        self.stats.lookups += s.lookups;
+    }
+    fn lane<'b>(&'b mut self, slot: usize, tk: &'b Tokenizer, sh: &'b Shared) -> Lane<'b> {
+        let Self { job, answer, first, n, thinking, thought, over, wrote, said, input, .. } = self;
+        let to = &job.to;
+        let cancel = &job.cancel;
+        let next = *input;
+        let remaining = job.max - *n;
+        let mut out = vec![];
+        Lane { slot, input: next, remaining, priority: job.priority, sp: &job.sp, rules: job.rules.as_mut(), emit: Box::new(move |id| {
+            first.get_or_insert_with(Instant::now);
+            *n += 1;
+            *input = id;
+            sh.tokens.fetch_add(1, Relaxed);
+            *over = !answer.token(id, tk.bytes(id), tk.is_special(id), &mut out);
+            if id != tk.c.eos { wrote.push(id); }
+            // The token counter lives with the request, even if it is parked
+            // and later resumes in a different slot. Muse uses message types.
+            if tk.family == Family::Muse {
+                if let Some(piece) = out.last() { *thinking = matches!(piece, Piece::Think(_)); }
+                if *thinking { *thought += 1; }
+            } else if id == tk.c.think { *thinking = true; }
+            else if id == tk.c.think_end { *thinking = false; }
+            else if *thinking { *thought += 1; }
+            for p in out.drain(..) {
+                match &p { Piece::Think(t) => said.0 += t, Piece::Text(t) => said.1 += t, Piece::Call { name, args } => said.2.push((name.clone(), args.clone())) }
+                if to.send(Event::Piece(p)).is_err() { cancel.store(true, SeqCst); }
+            }
+            !*over && !cancel.load(Relaxed)
+        }) }
+    }
+    fn finish(mut self, e: &dyn Engine, sh: &Shared) {
+        let Self { job, mut answer, over, wrote, said, n, thought, cached, first, stats: s, read_ms, seen, swapped, .. } = self;
+        if job.cancel.load(Relaxed) { return; }
+        if !over {
+            let mut out = vec![];
+            answer.finish(&mut out);
+            for p in out { let _ = job.to.send(Event::Piece(p)); }
+        }
+        if answer.ended && job.start == prompt::Start::Text {
+            let key = prompt::meaning(&said.0, &said.1, said.2.iter().map(|c| (c.0.as_str(), c.1.clone())));
+            sh.memory.write().unwrap().add(key, wrote);
+        }
+        let finish = if !over { "length" } else if answer.calls > 0 { "tool_calls" } else { "stop" };
+        let r = Report { finish, prompt: job.ids.len(), cached, written: n, thought, drafted: s.guesses as usize, accepted: s.right as usize, read_ms, write_ms: first.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) };
+        *sh.last.lock().unwrap() = r.timings();
+        sh.pp_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
+        sh.pp_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
+        sh.tg_tokens.fetch_add(r.written as u64, Relaxed); // together with their time, or a rate made of both would jump
+        sh.tg_us.fetch_add((r.write_ms * 1000.0) as u64, Relaxed);
+        sh.cached.fetch_add(r.cached as u64, Relaxed);
+        sh.last_prompt.store((r.prompt - r.cached) as u64, Relaxed);
+        sh.last_gen.store(r.written as u64, Relaxed);
+        sh.vram_experts.store(e.vram_experts(), SeqCst);
+        println!("{} read {} of {} tokens in {:.2} s{} | wrote {n} at {:.1} tok/s, {:.2} per pass{}{}{} | {}", clock(), r.prompt - cached, r.prompt, read_ms / 1000.0,
+            if swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / (s.passes).max(1) as f64,
+            if s.lookups == 0 || sh.parallel.load(Relaxed) > 1 { String::new() } else { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - (s.cold) as f64 / (s.lookups).max(1) as f64)) },
+            if seen > 0 { format!(" | {seen} picture(s)") } else { String::new() }, job.rules.as_ref().map_or(String::new(), |r| format!(" | {}, {} tokens redrawn", r.label(), r.redrawn)), finish);
+        self.decoding.take();
+        self.running.take();
+        let _ = job.to.send(Event::Done(r));
+    }
 }
 
 fn now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
@@ -457,7 +907,7 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
             }
             ("GET", "/stats") => {
                 let r = *sh.read.lock().unwrap();
-                let b = format!("{{\"active\":{},\"decoding\":{},\"slots\":{},\"queued\":{},\"agents\":[{}],\"tokens_total\":{},\"read\":[{},{:.1}],\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.slots.load(SeqCst), sh.queued(), sh.agents(), sh.tokens.load(SeqCst), r.0, r.1, sh.last.lock().unwrap(), now());
+                let b = format!("{{\"active\":{},\"decoding\":{},\"running\":{},\"prefill_batches\":{},\"decode_batches\":{},\"interleaved\":{},\"prompt_yields\":{},\"prompt_spills\":{},\"preemptions\":{},\"paused\":{},\"kv_capacity_tokens\":{},\"kv_reserved_tokens\":{},\"kv_blocked\":{},\"kv_bytes\":{},\"kv_saved_bytes\":{},\"slots\":{},\"queued\":{},\"agents\":[{}],\"read\":[{},{:.1}],\"tokens_total\":{},\"last\":{},\"now\":{:.3}}}", sh.active.load(SeqCst), sh.decoding.load(SeqCst), sh.processing(), sh.batches.load(Relaxed), sh.decode_batches.load(Relaxed), sh.interleaved.load(Relaxed), sh.prompt_yields.load(Relaxed), sh.prompt_spills.load(Relaxed), sh.preemptions.load(Relaxed), sh.paused.load(SeqCst), sh.kv_budget.load(Relaxed), sh.kv_reserved.load(Relaxed), sh.kv_blocked.load(Relaxed), sh.kv_bytes.load(Relaxed), sh.kv_saved.load(Relaxed), sh.capacity(), sh.queued(), sh.agents(), r.0, r.1, sh.tokens.load(SeqCst), sh.last.lock().unwrap(), now());
                 reply(&mut s, Some(&rq), 200, &b)?
             }
             ("GET", "/status") => {
@@ -465,13 +915,14 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
                 let (act, dec) = (sh.active.load(SeqCst), sh.decoding.load(SeqCst));
                 let phase = if dec > 0 { "decode" } else if act > 0 { "prefill" } else { "idle" };
                 let b = format!("{{\"busy\":{},\"queued\":{},\"running\":{},\"slots\":{},\"phase\":\"{phase}\",\"prompt_tokens\":{},\"generated\":{},\"model\":\"{}\"}}",
-                    act > 0, sh.queued(), act - sh.queued().min(act), sh.slots.load(SeqCst), sh.last_prompt.load(SeqCst), sh.last_gen.load(SeqCst), model(sh).0);
+                    act > 0, act.saturating_sub(sh.processing()), sh.processing(), sh.capacity(), sh.last_prompt.load(SeqCst), sh.last_gen.load(SeqCst), model(sh).0);
                 reply(&mut s, Some(&rq), 200, &b)?
             }
             ("GET", "/metrics") => {
                 // Prometheus text under the llama.cpp counter names: the hub tracker turns deltas into pp/tg rates.
-                let (pp_t, pp_us, tg_us, ca, tk, act) = (sh.pp_tokens.load(SeqCst), sh.pp_us.load(SeqCst), sh.tg_us.load(SeqCst), sh.cached.load(SeqCst), sh.tg_tokens.load(SeqCst), sh.active.load(SeqCst));
-                let b = format!("# HELP llamacpp:prompt_tokens_total Prompt tokens processed.\n# TYPE llamacpp:prompt_tokens_total counter\nllamacpp:prompt_tokens_total {pp_t}\n# HELP llamacpp:prompt_seconds_total Seconds spent processing prompts.\n# TYPE llamacpp:prompt_seconds_total counter\nllamacpp:prompt_seconds_total {:.3}\n# HELP llamacpp:tokens_predicted_total Tokens generated.\n# TYPE llamacpp:tokens_predicted_total counter\nllamacpp:tokens_predicted_total {tk}\n# HELP llamacpp:tokens_predicted_seconds_total Seconds spent generating.\n# TYPE llamacpp:tokens_predicted_seconds_total counter\nllamacpp:tokens_predicted_seconds_total {:.3}\n# HELP llamacpp:prompt_tokens_cached_total Prompt tokens served from cache.\n# TYPE llamacpp:prompt_tokens_cached_total counter\nllamacpp:prompt_tokens_cached_total {ca}\n# HELP llamacpp:requests_processing Requests in flight.\n# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing {}\n# HELP llamacpp:requests_deferred Requests waiting for a slot.\n# TYPE llamacpp:requests_deferred gauge\nllamacpp:requests_deferred {}\n", pp_us as f64 / 1e6, tg_us as f64 / 1e6, act - sh.queued().min(act), sh.queued());
+                let (pp_t, pp_us, tg_us, ca, tk, running) = (sh.pp_tokens.load(SeqCst), sh.pp_us.load(SeqCst), sh.tg_us.load(SeqCst), sh.cached.load(SeqCst), sh.tg_tokens.load(SeqCst), sh.processing());
+                let queued = sh.active.load(SeqCst).saturating_sub(running);
+                let b = format!("# HELP llamacpp:prompt_tokens_total Prompt tokens processed.\n# TYPE llamacpp:prompt_tokens_total counter\nllamacpp:prompt_tokens_total {pp_t}\n# HELP llamacpp:prompt_seconds_total Seconds spent processing prompts.\n# TYPE llamacpp:prompt_seconds_total counter\nllamacpp:prompt_seconds_total {:.3}\n# HELP llamacpp:tokens_predicted_total Tokens generated.\n# TYPE llamacpp:tokens_predicted_total counter\nllamacpp:tokens_predicted_total {tk}\n# HELP llamacpp:tokens_predicted_seconds_total Seconds spent generating.\n# TYPE llamacpp:tokens_predicted_seconds_total counter\nllamacpp:tokens_predicted_seconds_total {:.3}\n# HELP llamacpp:prompt_tokens_cached_total Prompt tokens served from cache.\n# TYPE llamacpp:prompt_tokens_cached_total counter\nllamacpp:prompt_tokens_cached_total {ca}\n# HELP llamacpp:requests_processing Requests in flight.\n# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing {running}\n# HELP llamacpp:requests_deferred Requests waiting for a slot.\n# TYPE llamacpp:requests_deferred gauge\nllamacpp:requests_deferred {queued}\n", pp_us as f64 / 1e6, tg_us as f64 / 1e6);
                 let keep = rq.keep;
                 s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{b}", b.len(), if keep { "keep-alive" } else { "close" }).as_bytes())?
             }
@@ -485,7 +936,7 @@ fn serve(mut s: TcpStream, sh: &Shared, jobs: &Sender<Job>) -> std::io::Result<(
             }
             ("GET", "/props") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
-                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst)))?
+                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.capacity(), sh.sees.load(SeqCst)))?
             }
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
             ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
@@ -536,7 +987,12 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
     let look = |url: &str| sh.album.get(Kind::for_model(tk.family), url);
-    let p = prompt::build(b, tk, &sh.memory.lock().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
+    // The engine needs the write lock to finish a turn. Never hold the
+    // read lock while tokenizing another client's history or opening images.
+    let p = {
+        let memory = sh.memory.read().unwrap().clone();
+        prompt::build(b, tk, &memory, if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?
+    };
     let rules = match form {
         form if tk.family == Family::Muse && (form.is_some() && p.start == prompt::Start::Text || p.start == prompt::Start::ToolName) => {
             let within = crate::muse::chat::within(&p.ids);
@@ -549,11 +1005,18 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
         Some(schema) if p.start == prompt::Start::Text => {
             if b.get("messages").and_then(|m| m.arr().last()).is_some_and(|m| m.get("role").and_then(|r| r.str()) == Some("assistant")) { return Err(bad("response_format cannot be combined with an answer that is already begun".into())); }
             let words = sh.words.get_or_init(|| Arc::new(Words::new(tk.clone()))).clone();
-            // some models have line breaks after these marks, so what the chat code has begun counts as well
-            let (thought, over) = (p.begun.contains(&tk.c.think), p.begun.contains(&tk.c.think_end));
-            let r = Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?;
-            Some(if thought && !over || p.ids.last() == Some(&tk.c.think) { r.thinking() } else { r })
+            let over = p.begun.contains(&tk.c.think_end);
+            Some(Rules::new(schema.as_ref(), words, !over && !p.ids.ends_with(&[tk.c.think, tk.c.think_end]), !p.tools.is_empty()).map_err(|e| bad(format!("response_format: {e}")))?)
         }
+        // Prior tool results can elicit another call even with the schemas
+        // hidden. DeepSeek spells the opening tag with '<' and DSML, so
+        // forbid its control token, leaving ordinary '<' available for code.
+        // DeepSeek has no single call opener and sets c.calls to PAD.
+        None if b.get("tool_choice").and_then(J::str) == Some("none") => match tk.family {
+            Family::DeepSeek => Some(Rules::no_calls(crate::tok::deepseek::DSML)),
+            Family::Tekken | Family::Qwen => Some(Rules::no_calls(tk.c.calls)),
+            Family::Muse => None,
+        },
         _ => None,
     };
     // llama.cpp's names and meaning: 0 = no thoughts, -1 = no limit
@@ -563,14 +1026,10 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     let rules = match (rules, budget) {
         (r, Some(_)) if tk.family == Family::Muse => r, // it has chosen the model's reasoning strength (muse/chat.rs)
-        (Some(r), Some(n)) => Some(r.budget(n)),
-        (None, Some(n)) => {
-            let words = sh.words.get_or_init(|| Arc::new(Words::new(tk.clone()))).clone();
-            let r = Rules::text(words).map_err(bad)?.budget(n);
-            Some(if within_thought(&p.ids, &p.begun, tk) { r.thinking() } else { r })
-        }
+        (rules, Some(n)) => Some(rules.unwrap_or_else(Rules::text).budget(n, tk.c.think, tk.c.think_end)),
         (r, None) => r,
     };
+    let rules = rules.map(|r| if within_thought(&p.ids, &p.begun, tk) { r.thinking() } else { r });
     // room for at least a short answer; the wording is the one clients know from llama.cpp
     if p.ids.len() + 64 > ctx { return Err(("exceed_context_size_error", format!("request ({} tokens) exceeds the available context size ({ctx} tokens), try increasing it", p.ids.len()))); }
     let max = match b.get("max_completion_tokens").or(b.get("max_tokens")) { None => usize::MAX, Some(v) => v.num().filter(|&n| n >= 1.0).ok_or_else(|| bad("'max_tokens' must be at least 1".into()))? as usize };
@@ -595,18 +1054,57 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
     let cancel = Arc::new(AtomicBool::new(false));
     let (to, events) = channel();
     let stream = b.get("stream").is_some_and(|x| x.is_true());
-    if jobs.send(Job { seen: p.pictures.len(), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
+    let priority = match number(&b, "priority", 0.0, -100.0, 100.0) {
+        Ok(v) if v.fract() == 0.0 => v as i32,
+        _ => { reply(s, Some(rq), 400, &fail("invalid_request_error", "priority must be an integer from -100 to 100"))?; return Ok(rq.keep); }
+    };
+    if jobs.send(Job { priority, seen: p.pictures.len(), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
     let r = if responses { answer(s, rq, &events, &mut crate::responses::Writer::new(stream, id.rsplit("pyro").next().unwrap_or(&id), made, &model)) }
         else if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to
     r.map(|k| k.unwrap_or(false))
 }
 
-/// The next event, or None if the client went away or the engine died.
-fn next(s: &TcpStream, ev: &Receiver<Event>, seen: &mut Instant) -> Option<Event> {
-    loop {
-        if seen.elapsed() > Duration::from_millis(250) { *seen = Instant::now(); if gone(s) { return None; } }
-        match ev.recv_timeout(Duration::from_millis(250)) { Ok(e) => return Some(e), Err(RecvTimeoutError::Timeout) => {} Err(_) => return None }
+// A queued request, a long prompt or a buffered tool call can leave a stream
+// silent for minutes. SSE comments keep the connection alive without a delta.
+const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+struct EventWait {
+    checked: Instant,
+    last_write: Option<Instant>, // None for a single JSON reply
+}
+impl EventWait {
+    fn new(stream: bool) -> Self {
+        let now = Instant::now();
+        Self { checked: now, last_write: stream.then_some(now) }
+    }
+    fn write(&mut self, s: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
+        let Some(last) = &mut self.last_write else { return Ok(()) };
+        if !bytes.is_empty() {
+            s.write_all(bytes)?;
+            *last = Instant::now();
+        }
+        Ok(())
+    }
+    fn keepalive(&mut self, s: &mut impl Write) -> std::io::Result<()> {
+        if self.last_write.is_some_and(|t| t.elapsed() >= SSE_KEEPALIVE) {
+            self.write(s, b": keepalive\n\n")?;
+        }
+        Ok(())
+    }
+    /// The next event, or None if the client went away or the engine died.
+    fn next(&mut self, s: &mut TcpStream, ev: &Receiver<Event>) -> std::io::Result<Option<Event>> {
+        let poll = Duration::from_millis(250);
+        loop {
+            if self.checked.elapsed() >= poll {
+                self.checked = Instant::now();
+                if gone(s) { return Ok(None); }
+            }
+            match ev.recv_timeout(poll) {
+                Ok(e) => return Ok(Some(e)),
+                Err(RecvTimeoutError::Timeout) => self.keepalive(s)?,
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
     }
 }
 fn call_json(index: Option<usize>, id: &str, n: usize, name: &str, args: &str) -> String {
@@ -619,9 +1117,9 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
     let head = format!("{{\"id\":\"{id}\",\"object\":\"chat.completion.chunk\",\"created\":{made},\"model\":{}", q(model));
     let chunk = |delta: &str, finish: &str, more: &str| format!("data: {head},\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]{more}}}\n\n");
     s.write_all(chunk("{\"role\":\"assistant\",\"content\":\"\"}", "null", "").as_bytes())?;
-    let (mut seen, mut n) = (Instant::now(), 0);
+    let (mut wait, mut n) = (EventWait::new(true), 0);
     loop {
-        let Some(mut e) = next(s, ev, &mut seen) else { return Ok(None) };
+        let Some(mut e) = wait.next(s, ev)? else { return Ok(None) };
         // everything that is already there goes out in one write
         let mut o = String::new();
         loop {
@@ -640,16 +1138,16 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
             }
             match ev.try_recv() { Ok(x) => e = x, Err(_) => break }
         }
-        s.write_all(o.as_bytes())?;
+        wait.write(s, o.as_bytes())?;
     }
 }
 
 /// The answer to a Responses API request, streamed or whole.
 fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::responses::Writer) -> std::io::Result<Option<bool>> {
     if w.stream { s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n{}", cors(Some(rq)), w.start()).as_bytes())?; }
-    let mut seen = Instant::now();
+    let mut wait = EventWait::new(w.stream);
     loop {
-        let Some(mut e) = next(s, ev, &mut seen) else { return Ok(None) };
+        let Some(mut e) = wait.next(s, ev)? else { return Ok(None) };
         let mut o = String::new();
         loop {
             match e {
@@ -665,15 +1163,15 @@ fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::
             }
             match ev.try_recv() { Ok(x) => e = x, Err(_) => break }
         }
-        if !o.is_empty() { s.write_all(o.as_bytes())?; }
+        wait.write(s, o.as_bytes())?;
     }
 }
 
 fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: u64, model: &str) -> std::io::Result<Option<bool>> {
     let (mut think, mut text, mut calls) = (String::new(), String::new(), vec![]);
-    let mut seen = Instant::now();
+    let mut wait = EventWait::new(false);
     loop {
-        match next(s, ev, &mut seen) {
+        match wait.next(s, ev)? {
             None => return Ok(None),
             Some(Event::Piece(Piece::Think(t))) => think += &t,
             Some(Event::Piece(Piece::Text(t))) => text += &t,
@@ -692,7 +1190,45 @@ fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: 
 
 #[cfg(test)]
 mod tests {
-    use super::{welcome, Report};
+    use super::{welcome, EventWait, Report, SSE_KEEPALIVE};
+    use std::time::Instant;
+
+    #[test]
+    fn keepalives_repeat_only_during_stream_silence() {
+        let mut out = vec![];
+        let mut wait = EventWait::new(true);
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.is_empty());
+        for _ in 0..2 {
+            wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+            wait.write(&mut out, b"").unwrap();
+            wait.keepalive(&mut out).unwrap();
+            wait.keepalive(&mut out).unwrap();
+        }
+        assert_eq!(out, b": keepalive\n\n: keepalive\n\n");
+        wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+        wait.write(&mut out, b"data: {}\n\n").unwrap();
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.ends_with(b"data: {}\n\n"));
+    }
+
+    #[test]
+    fn no_keepalive_before_a_nonstreaming_reply() {
+        let mut wait = EventWait::new(false);
+        let mut out = vec![];
+        wait.checked = Instant::now() - SSE_KEEPALIVE;
+        wait.write(&mut out, b"").unwrap();
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn failed_keepalive_propagates_the_write_error() {
+        let mut wait = EventWait::new(true);
+        wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+        let mut full: &mut [u8] = &mut [];
+        assert_eq!(wait.keepalive(&mut full).unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+    }
 
     #[test]
     fn timings_carries_draft_tokens() {

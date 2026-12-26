@@ -1,0 +1,117 @@
+{
+  "validation_path": "docs/bench-results/linux-port/20261220-175227",
+  "machine": "Linux test host",
+  "base_commit": "a7445c29c3703cec928816f316411032536f0ae2",
+  "cpu": "AMD Ryzen 7 5700X (AVX2)",
+  "gpu": "RX 7900 XTX",
+  "ram_gib": 92,
+  "context_tokens": 131072,
+  "threads": 8,
+  "unit_passed": 32,
+  "api_passed": 38,
+  "benchmark_sanity": [
+    {
+      "passed": 12,
+      "total": 12,
+      "instruction": {
+        "passed": 4,
+        "total": 4
+      },
+      "retrieval": {
+        "passed": 4,
+        "total": 4
+      },
+      "tool_call": {
+        "passed": 4,
+        "total": 4
+      }
+    },
+    {
+      "passed": 12,
+      "total": 12,
+      "instruction": {
+        "passed": 4,
+        "total": 4
+      },
+      "retrieval": {
+        "passed": 4,
+        "total": 4
+      },
+      "tool_call": {
+        "passed": 4,
+        "total": 4
+      }
+    },
+    {
+      "passed": 12,
+      "total": 12,
+      "instruction": {
+        "passed": 4,
+        "total": 4
+      },
+      "retrieval": {
+        "passed": 4,
+        "total": 4
+      },
+      "tool_call": {
+        "passed": 4,
+        "total": 4
+      }
+    }
+  ],
+  "benchmark_paths": [
+    "docs/bench-results/2026-12-20-pyroclast-xtx-175753",
+    "docs/bench-results/2026-12-20-pyroclast-xtx-175904",
+    "docs/bench-results/2026-12-20-pyroclast-xtx-180017"
+  ],
+  "performance": [
+    {
+      "case": "short",
+      "read": {
+        "median": 91.40008309098462,
+        "min": 88.06262230919765,
+        "max": 93.97344228804903,
+        "n": 3
+      },
+      "write": {
+        "median": 59.51598917413354,
+        "min": 57.59628498326214,
+        "max": 61.36076520483667,
+        "n": 3
+      },
+      "capped": 1
+    },
+    {
+      "case": "prompt-4k",
+      "read": {
+        "median": 948.8729816758172,
+        "min": 902.5437727122564,
+        "max": 956.2152826401531,
+        "n": 3
+      },
+      "write": {
+        "median": 71.39375068799043,
+        "min": 70.93558282208588,
+        "max": 72.19117225566065,
+        "n": 3
+      },
+      "capped": 0
+    },
+    {
+      "case": "prompt-16k",
+      "read": {
+        "median": 1436.6872426176824,
+        "min": 1408.111271775804,
+        "max": 1471.5908579857708,
+        "n": 3
+      },
+      "write": {
+        "median": 70.47984221342566,
+        "min": 66.09752942698228,
+        "max": 72.03371911078533,
+        "n": 3
+      },
+      "capped": 3
+    }
+  ]
+}

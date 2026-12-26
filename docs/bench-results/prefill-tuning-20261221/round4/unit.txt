@@ -1,0 +1,53 @@
+   Compiling pyroclast v0.1.0 (../pyroclast-round4)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 17s
+     Running unittests src/main.rs (target/release/deps/pyroclast-c95b22ebbf02acee)
+
+running 46 tests
+test cpu::tests::avx2_axpy_fused_and_reduction_order ... ok
+test gguf::tests::incomplete_model_is_rejected ... ok
+test grammar::tests::forgetting_changes_nothing ... ok
+test grammar::tests::real_words ... ignored
+test cpu::tests::avx2_half_conversion_all_bit_patterns ... ok
+test grammar::tests::arrays ... ok
+test hip::tests::picks_the_right_card ... ok
+test grammar::tests::any_object ... ok
+test nemochonk::engine::tests::penalties_follow_the_text ... ok
+test grammar::tests::joined_and_recursive ... ok
+test nemochonk::experts::tests::avx2_activation_extremes ... ok
+test nemochonk::engine::tests::forbidden_tokens_are_never_picked ... ok
+test grammar::tests::objects ... ok
+test picture::tests::base64_text ... ok
+test nemochonk::experts::avx2::mx4_matches_both_nibbles_including_signed_zero ... ok
+test grammar::tests::strings ... ok
+test picture::tests::qwen_sizes ... ok
+test picture::tests::sizes ... ok
+test prompt::tests::calls_and_thoughts ... ok
+test prompt::tests::cut_off_call_is_dropped ... ok
+test prompt::tests::older_call_form ... ok
+test prompt::tests::json_round_trip ... ok
+test gguf::tests::positioned_reads_at_unaligned_eof_are_thread_safe ... ok
+test prompt::tests::qwen_answers ... ok
+test prompt::tests::split_characters ... ok
+test prompt::tests::thoughts_before_the_name ... ok
+test prompt::tests::stop_strings ... ok
+test prompt::tests::same_meaning ... ok
+test qwen4::chat::tests::calls_become_json ... ok
+test qwen4::engine::tests::forbidden_tokens_are_never_picked ... ok
+test qwen4::engine::tests::penalties_follow_the_text ... ok
+test qwen4::kq::tests::real_files ... ignored
+test picture::tests::stand_ins ... ok
+test picture::tests::resizing ... ok
+test picture::tests::qwen_places ... ok
+test nemochonk::experts::tests::second_layer_by_columns ... ok
+test grammar::tests::numbers ... ok
+test qwen4::eyes::tests::learned_places ... ok
+test nemochonk::experts::tests::avx2_batched_expert_matches_single_token_paths ... ok
+test grammar::tests::random_texts_parse ... ok
+test nemochonk::experts::tests::avx2_expert_matches_scalar_reference ... ok
+test picture::tests::png_transparency_becomes_white ... ok
+test picture::tests::opens_a_bitmap ... ok
+test grammar::tests::random_schemas_hold ... ok
+test qwen4::experts::tests::one_token_or_many ... ok
+test qwen4::kq::tests::experts_of_all_kinds ... ok
+
+test result: ok. 44 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.15s

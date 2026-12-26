@@ -1,0 +1,147 @@
+{
+  "context": {
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 1",
+    "version": "0.5.10",
+    "seed": 1427,
+    "context": 262144,
+    "utc": "2026-12-25T10:13:55.080235+00:00",
+    "records": 18573,
+    "padding": 1944,
+    "rejected_input": 262081,
+    "input_tokens": 262080,
+    "cached_tokens": 0,
+    "completion_tokens": 12,
+    "wall_s": 334.534,
+    "prompt_ms": 332889.6,
+    "kv_bytes": 0,
+    "kv_blocked": 0,
+    "extra_tokens": 0,
+    "found": [
+      true,
+      true,
+      true
+    ],
+    "ordered": true,
+    "stopped": true
+  },
+  "drive": {
+    "peak_composite_c": 66.85,
+    "highest_c": 74.85,
+    "read_gib": 478.501,
+    "samples": 333,
+    "client_status": 0
+  },
+  "guard": {
+    "child_status": -15,
+    "cutoff_c": 90,
+    "elapsed_s": 381.349,
+    "error": null,
+    "peak_c": {
+      "edge": 61,
+      "junction": 85,
+      "mem": 76
+    },
+    "samples": 3733,
+    "signal": 15,
+    "target_c": 77
+  },
+  "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+  "temperature_trace": [
+    {
+      "s": 0,
+      "junction_c": 57,
+      "junction_max_c": 57,
+      "drive_c": 65.85,
+      "drive_max_c": 73.85,
+      "read_gib": 0
+    },
+    {
+      "s": 30.3,
+      "junction_c": 76.5,
+      "junction_max_c": 83,
+      "drive_c": 66.85,
+      "drive_max_c": 73.85,
+      "read_gib": 88.7
+    },
+    {
+      "s": 60.5,
+      "junction_c": 77.23,
+      "junction_max_c": 83,
+      "drive_c": 65.85,
+      "drive_max_c": 72.85,
+      "read_gib": 169.13
+    },
+    {
+      "s": 90.6,
+      "junction_c": 74.07,
+      "junction_max_c": 84,
+      "drive_c": 63.85,
+      "drive_max_c": 71.85,
+      "read_gib": 210.87
+    },
+    {
+      "s": 120.8,
+      "junction_c": 74.87,
+      "junction_max_c": 81,
+      "drive_c": 63.85,
+      "drive_max_c": 70.85,
+      "read_gib": 247.88
+    },
+    {
+      "s": 151,
+      "junction_c": 74.93,
+      "junction_max_c": 78,
+      "drive_c": 63.85,
+      "drive_max_c": 70.85,
+      "read_gib": 282.91
+    },
+    {
+      "s": 181.1,
+      "junction_c": 75.67,
+      "junction_max_c": 81,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 316.21
+    },
+    {
+      "s": 211.3,
+      "junction_c": 76.43,
+      "junction_max_c": 83,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 349.74
+    },
+    {
+      "s": 241.4,
+      "junction_c": 76.27,
+      "junction_max_c": 79,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 381.25
+    },
+    {
+      "s": 271.6,
+      "junction_c": 75.97,
+      "junction_max_c": 78,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 411.74
+    },
+    {
+      "s": 301.8,
+      "junction_c": 76.57,
+      "junction_max_c": 82,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 441.97
+    },
+    {
+      "s": 331.9,
+      "junction_c": 76.77,
+      "junction_max_c": 82,
+      "drive_c": 62.85,
+      "drive_max_c": 70.85,
+      "read_gib": 474.99
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+   Compiling pyroclast v0.1.0 (pyroclast)
+warning: field `0` is never read
+  --> src/nemochonk/experts.rs:77:54
+   |
+77 |         #[repr(align(64))] #[derive(Clone)] struct A([u8; 64]);
+   |                                                    - ^^^^^^^^
+   |                                                    |
+   |                                                    field in this struct
+   |
+   = help: consider removing this field
+   = note: `A` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+  --> src/nemochonk/experts.rs:94:54
+   |
+94 |         #[repr(align(64))] #[derive(Clone)] struct A([u8; 64]);
+   |                                                    - ^^^^^^^^
+   |                                                    |
+   |                                                    field in this struct
+   |
+   = help: consider removing this field
+   = note: `A` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: `pyroclast` (bin "pyroclast" test) generated 2 warnings
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 07s
+     Running unittests src/main.rs (target/release/deps/pyroclast-c95b22ebbf02acee)
+
+running 51 tests
+test cpu::tests::speed ... ignored
+test cpu::reference_tests::axpy_fused_and_reduction_order ... ok
+test cpu::tests::halves_and_sums ... ok
+test gguf::tests::incomplete_model_is_rejected ... ok
+test cpu::tests::finds_the_cores ... ok
+test grammar::tests::forgetting_changes_nothing ... ok
+test cpu::reference_tests::half_conversion_all_bit_patterns ... ok
+test grammar::tests::real_words ... ignored
+test grammar::tests::any_object ... ok
+test grammar::tests::arrays ... ok
+test grammar::tests::joined_and_recursive ... ok
+test nemochonk::avx2::mx4_matches_both_nibbles ... ok
+test hip::tests::picks_the_right_card ... ok
+test nemochonk::engine::tests::penalties_follow_the_text ... ok
+test grammar::tests::objects ... ok
+test nemochonk::engine::tests::forbidden_tokens_are_never_picked ... ok
+test picture::tests::base64_text ... ok
+test nemochonk::experts::reference_tests::avx2_activation_extremes ... ok
+test nemochonk::experts::tests::both_kinds_of_kernels_agree ... ok
+test gguf::tests::positioned_reads_at_unaligned_eof_are_thread_safe ... ok
+test picture::tests::qwen_sizes ... ok
+test picture::tests::sizes ... ok
+test grammar::tests::strings ... ok
+test prompt::tests::cut_off_call_is_dropped ... ok
+test prompt::tests::calls_and_thoughts ... ok
+test prompt::tests::qwen_answers ... ok
+test prompt::tests::json_round_trip ... ok
+test prompt::tests::older_call_form ... ok
+test prompt::tests::same_meaning ... ok
+test prompt::tests::split_characters ... ok
+test prompt::tests::stop_strings ... ok
+test qwen4::engine::tests::penalties_follow_the_text ... ok
+test qwen4::experts::tests::both_kinds_of_kernels_agree ... ok
+test prompt::tests::thoughts_before_the_name ... ok
+test qwen4::chat::tests::calls_become_json ... ok
+test qwen4::engine::tests::forbidden_tokens_are_never_picked ... ok
+test qwen4::kq::tests::real_files ... ignored
+test picture::tests::stand_ins ... ok
+test picture::tests::resizing ... ok
+test grammar::tests::numbers ... ok
+test qwen4::eyes::tests::learned_places ... ok
+test picture::tests::qwen_places ... ok
+test nemochonk::experts::tests::second_layer_by_columns ... ok
+test nemochonk::experts::reference_tests::avx2_batched_expert_matches_single_token_paths ... ok
+test grammar::tests::random_texts_parse ... ok
+test nemochonk::experts::reference_tests::avx2_expert_matches_scalar_reference ... ok
+test grammar::tests::random_schemas_hold ... ok
+test qwen4::experts::tests::one_token_or_many ... ok
+test picture::tests::png_transparency_becomes_white ... ok
+test picture::tests::opens_a_bitmap ... ok
+test qwen4::kq::tests::experts_of_all_kinds ... ok
+
+test result: ok. 48 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.16s

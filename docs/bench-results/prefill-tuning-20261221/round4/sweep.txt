@@ -1,0 +1,23 @@
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB) | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 47.0 GiB of RAM in 13.0 s
+  weights loaded after 31.9 s (4.44 GiB in VRAM)
+  ready after 33.0 s: 5485 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+trial 0
+round 1: read 16384 tokens in 4.600 s = 3562 tok/s  (waiting 1.57, planning 2.23, CPU 0.44, end 0.21 s)
+trial 1
+round 1: read 16384 tokens in 4.557 s = 3595 tok/s  (waiting 3.60, planning 0.05, CPU 0.48, end 0.27 s)
+trial 2
+round 1: read 16384 tokens in 4.524 s = 3622 tok/s  (waiting 3.56, planning 0.05, CPU 0.48, end 0.27 s)
+trial 3
+round 1: read 16384 tokens in 4.409 s = 3716 tok/s  (waiting 3.45, planning 0.08, CPU 0.46, end 0.27 s)
+trial 4
+round 1: read 16384 tokens in 4.402 s = 3722 tok/s  (waiting 3.45, planning 0.05, CPU 0.48, end 0.27 s)
+trial 5
+round 1: read 16384 tokens in 4.707 s = 3481 tok/s  (waiting 3.75, planning 0.05, CPU 0.47, end 0.28 s)
+trial 6
+round 1: read 16384 tokens in 4.598 s = 3563 tok/s  (waiting 3.64, planning 0.05, CPU 0.47, end 0.28 s)
+trial 7
+round 1: read 16384 tokens in 4.462 s = 3672 tok/s  (waiting 3.51, planning 0.05, CPU 0.47, end 0.27 s)
+trial 0
+round 1: read 16384 tokens in 4.589 s = 3571 tok/s  (waiting 3.63, planning 0.05, CPU 0.47, end 0.28 s)
+Warning: Resource leak detected by SharedSignalPool, 104524 Signals leaked.

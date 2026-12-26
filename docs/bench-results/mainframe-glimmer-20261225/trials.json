@@ -1,0 +1,512 @@
+{
+  "revision": "219744f11c812a6c6db5e3afa82ae05d25859f98",
+  "source": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "bench": [
+    {
+      "trial": "pilot1/auto",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 baseline, GPU guard 90 C stop",
+      "args": "--model muse",
+      "binary": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "startup_s": 9.3,
+      "context": 121856,
+      "chunk": 1024,
+      "vram_gib": 20.98,
+      "pacing": false,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 11.003,
+        "error": null,
+        "peak_c": {
+          "edge": 52.0,
+          "junction": 88.0,
+          "mem": 68.0
+        },
+        "samples": 111,
+        "signal": null,
+        "target_c": 74
+      },
+      "rounds": [
+        {
+          "pp": 1024,
+          "prompt_s": 0.674,
+          "pp_tps": 1520.0,
+          "tg": 128,
+          "tg_tps": 243.5,
+          "pass_ms": 30.67,
+          "tokens_per_pass": 7.47,
+          "ids_sha256": "051dbe254758de35ea56c07e202511b9ac1954ee9980a90c9f21ef374bfbfe8b"
+        }
+      ]
+    },
+    {
+      "trial": "pilot1/r125",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 baseline, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 1.25",
+      "binary": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "startup_s": 10.9,
+      "context": 131072,
+      "chunk": 1024,
+      "vram_gib": 21.09,
+      "pacing": false,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 12.539,
+        "error": null,
+        "peak_c": {
+          "edge": 53.0,
+          "junction": 88.0,
+          "mem": 68.0
+        },
+        "samples": 126,
+        "signal": null,
+        "target_c": 74
+      },
+      "rounds": [
+        {
+          "pp": 1024,
+          "prompt_s": 0.675,
+          "pp_tps": 1518.0,
+          "tg": 128,
+          "tg_tps": 243.6,
+          "pass_ms": 30.66,
+          "tokens_per_pass": 7.47,
+          "ids_sha256": "051dbe254758de35ea56c07e202511b9ac1954ee9980a90c9f21ef374bfbfe8b"
+        }
+      ]
+    },
+    {
+      "trial": "pilot1/s125",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 1.25",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 10.9,
+      "context": 131072,
+      "chunk": 1024,
+      "vram_gib": 21.09,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 12.755,
+        "error": null,
+        "peak_c": {
+          "edge": 53.0,
+          "junction": 82.0,
+          "mem": 68.0
+        },
+        "samples": 128,
+        "signal": null,
+        "target_c": 74
+      },
+      "rounds": [
+        {
+          "pp": 1024,
+          "prompt_s": 0.781,
+          "pp_tps": 1312.0,
+          "tg": 128,
+          "tg_tps": 201.4,
+          "pass_ms": 37.09,
+          "tokens_per_pass": 7.47,
+          "ids_sha256": "051dbe254758de35ea56c07e202511b9ac1954ee9980a90c9f21ef374bfbfe8b"
+        }
+      ]
+    },
+    {
+      "trial": "pilot1/s100",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 1",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 10.8,
+      "context": 131072,
+      "chunk": 1024,
+      "vram_gib": 21.09,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 23.091,
+        "error": null,
+        "peak_c": {
+          "edge": 54.0,
+          "junction": 82.0,
+          "mem": 71.0
+        },
+        "samples": 231,
+        "signal": null,
+        "target_c": 74
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.711,
+          "pp_tps": 1104.0,
+          "tg": 192,
+          "tg_tps": 102.7,
+          "pass_ms": 46.47,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 4.125,
+          "pp_tps": 993.0,
+          "tg": 192,
+          "tg_tps": 93.7,
+          "pass_ms": 48.52,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pilot1/s075",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 0.75",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 10.8,
+      "context": 131072,
+      "chunk": 1024,
+      "vram_gib": 21.09,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 23.352,
+        "error": null,
+        "peak_c": {
+          "edge": 54.0,
+          "junction": 82.0,
+          "mem": 72.0
+        },
+        "samples": 234,
+        "signal": null,
+        "target_c": 74
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.777,
+          "pp_tps": 1085.0,
+          "tg": 192,
+          "tg_tps": 98.0,
+          "pass_ms": 48.74,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 4.228,
+          "pp_tps": 969.0,
+          "tg": 192,
+          "tg_tps": 92.9,
+          "pass_ms": 48.95,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pilot2/s256",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 262144 --reserve 1.25",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 10.9,
+      "context": 262144,
+      "chunk": 1024,
+      "vram_gib": 22.72,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 22.616,
+        "error": null,
+        "peak_c": {
+          "edge": 56.0,
+          "junction": 82.0,
+          "mem": 72.0
+        },
+        "samples": 227,
+        "signal": null,
+        "target_c": 77
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.588,
+          "pp_tps": 1142.0,
+          "tg": 192,
+          "tg_tps": 109.8,
+          "pass_ms": 43.48,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 3.93,
+          "pp_tps": 1042.0,
+          "tg": 192,
+          "tg_tps": 96.8,
+          "pass_ms": 46.96,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pace80/p80x1024",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 2 --chunk 1024",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 11.3,
+      "context": 131072,
+      "chunk": 1024,
+      "vram_gib": 21.09,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 22.998,
+        "error": null,
+        "peak_c": {
+          "edge": 59.0,
+          "junction": 85.0,
+          "mem": 76.0
+        },
+        "samples": 230,
+        "signal": null,
+        "target_c": 80
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.596,
+          "pp_tps": 1139.0,
+          "tg": 192,
+          "tg_tps": 109.8,
+          "pass_ms": 43.48,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 3.945,
+          "pp_tps": 1038.0,
+          "tg": 192,
+          "tg_tps": 98.6,
+          "pass_ms": 46.1,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pace80/p80x512",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 2 --chunk 512",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 11.2,
+      "context": 131072,
+      "chunk": 512,
+      "vram_gib": 20.98,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 23.094,
+        "error": null,
+        "peak_c": {
+          "edge": 58.0,
+          "junction": 87.0,
+          "mem": 78.0
+        },
+        "samples": 231,
+        "signal": null,
+        "target_c": 80
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.703,
+          "pp_tps": 1106.0,
+          "tg": 192,
+          "tg_tps": 110.0,
+          "pass_ms": 43.43,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 4.018,
+          "pp_tps": 1019.0,
+          "tg": 192,
+          "tg_tps": 99.5,
+          "pass_ms": 45.7,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pace80/p80x768",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 2 --chunk 768",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 11.3,
+      "context": 131072,
+      "chunk": 768,
+      "vram_gib": 21.03,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 23.152,
+        "error": null,
+        "peak_c": {
+          "edge": 58.0,
+          "junction": 85.0,
+          "mem": 78.0
+        },
+        "samples": 232,
+        "signal": null,
+        "target_c": 80
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 3.685,
+          "pp_tps": 1111.0,
+          "tg": 192,
+          "tg_tps": 110.1,
+          "pass_ms": 43.38,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 4.037,
+          "pp_tps": 1015.0,
+          "tg": 192,
+          "tg_tps": 99.9,
+          "pass_ms": 45.53,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    },
+    {
+      "trial": "pace80/p80x256",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+      "args": "--model muse --ctx 131072 --reserve 2 --chunk 256",
+      "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+      "startup_s": 11.2,
+      "context": 131072,
+      "chunk": 256,
+      "vram_gib": 20.92,
+      "pacing": true,
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 23.994,
+        "error": null,
+        "peak_c": {
+          "edge": 58.0,
+          "junction": 85.0,
+          "mem": 78.0
+        },
+        "samples": 240,
+        "signal": null,
+        "target_c": 80
+      },
+      "rounds": [
+        {
+          "pp": 4096,
+          "prompt_s": 4.139,
+          "pp_tps": 990.0,
+          "tg": 192,
+          "tg_tps": 110.6,
+          "pass_ms": 43.18,
+          "tokens_per_pass": 4.78,
+          "ids_sha256": "69f9b344b495fefd9a41a2a53bd2a9861011a1973ad8bf6dc6f7fad1144de950"
+        },
+        {
+          "pp": 4096,
+          "prompt_s": 4.497,
+          "pp_tps": 911.0,
+          "tg": 192,
+          "tg_tps": 99.8,
+          "pass_ms": 45.56,
+          "tokens_per_pass": 4.55,
+          "ids_sha256": "23b1530170b86da0a9d821e6b62abf5435fd2afe7b2cbbe5b0ee99335c564c60"
+        }
+      ]
+    }
+  ],
+  "chat": {
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 candidate, GPU guard 90 C stop",
+    "args": "--model muse --ctx 262144 --reserve 1.25",
+    "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+    "cmd": "tune --set guess --to 3,0,0,3 --n 128",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 67.394,
+      "error": null,
+      "peak_c": {
+        "edge": 57.0,
+        "junction": 81.0,
+        "mem": 80.0
+      },
+      "samples": 673,
+      "signal": null,
+      "target_c": 77
+    },
+    "rounds": [
+      {
+        "guess": 3,
+        "individual_tps": [
+          88.3,
+          103.2,
+          74.8,
+          62.6
+        ],
+        "mean_tps": 79.4,
+        "tokens_per_pass": 2.99
+      },
+      {
+        "guess": 0,
+        "individual_tps": [
+          28.3,
+          27.5,
+          27.1,
+          27.0
+        ],
+        "mean_tps": 27.4,
+        "tokens_per_pass": 1.0
+      },
+      {
+        "guess": 0,
+        "individual_tps": [
+          27.0,
+          27.1,
+          27.2,
+          27.2
+        ],
+        "mean_tps": 27.1,
+        "tokens_per_pass": 1.0
+      },
+      {
+        "guess": 3,
+        "individual_tps": [
+          62.2,
+          71.7,
+          59.1,
+          56.6
+        ],
+        "mean_tps": 61.9,
+        "tokens_per_pass": 2.99
+      }
+    ]
+  }
+}

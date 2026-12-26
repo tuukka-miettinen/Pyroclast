@@ -10,12 +10,39 @@ const XM: usize = I;
 const XO: usize = L;
 const XG: (u32, u32) = (16, 3);
 const XT: (usize, u32) = (64, 128); // tokens of one expert per GPU group, and its threads
-const XT_WIDE: (usize, u32) = (128, 256); // the same for long prompts, where most experts have that many
 const WIDE_FROM: usize = 4096; // tokens of a chunk; with 2,000 it was no faster
+fn native_gfx1100() -> bool {
+    let gpu = hip::gpu();
+    gpu.chip == "gfx1100" && !gpu.rdna4() && !gpu.rdna2()
+}
+const XT_WIDE: (usize, u32) = (128, 256); // portable tile and generic GGUF kernels
+fn wide_expert_tokens() -> usize {
+    // Match the native expert tile and the portable WIDE_TW * 64.
+    if native_gfx1100() { 64 } else { XT_WIDE.0 }
+}
+// a_val_row splits independent heads across two waves on the XTX.
+// Decode uses DOTS keys per wave. Keep the original grouping for value sums.
+fn value_grid((x, y): (u32, u32)) -> (u32, u32) {
+    (if native_gfx1100() { 2 * x } else { x }, y)
+}
+fn single_group_limit() -> usize {
+    if native_gfx1100() { 65536 } else { 32768 }
+}
+// Consecutive rows share a read of the index keys. Match IDX(T) in
+// nemochonk.cpp. Packed and host-spill kernels have their own tile sizes.
+fn index_grid(n: usize, rows: usize) -> (u32, u32) {
+    let tile = if !native_gfx1100() { 128 } else if rows == 1 { 4 } else { 16 };
+    (groups(n, tile), 1)
+}
 const MAIL: usize = 4096; // bytes per mail
 const LOGITS: usize = VOCAB; // floats per row of logits
 const IMG: u32 = crate::tok::IMG;
-const AHEAD_TOKENS: usize = usize::MAX; // no experts are fetched ahead: too many are missing per layer, it made nothing faster
+const AHEAD_TOKENS: usize = usize::MAX; // off by default; --prefill-ahead enables it for medium chunks
+// At 2, 4 and 8 readers, staging overtakes packed decode around
+// 24, 32 and 48 total rows respectively on the Mainframe card.
+fn packed_tail_limit(readers: usize) -> usize {
+    if native_gfx1100() { (2 + readers / 2) * VT } else { 0 }
+}
 const TURNS: bool = false; // the threads calculate one expert after the other
 const FORESEEN: usize = 0;
 const WARM: usize = 0;
@@ -64,6 +91,7 @@ const SLOW: f32 = 40.0;
 const RING: usize = 9; // recurrent states: one before and one after every token of a pass; kernels know this number too
 const FEW_STATES: usize = RING; // the same on every card
 const ONE_STATE: bool = false;
+const DRAFT_TAPS: usize = 0;
 const SHOWN: usize = H * 4; // bytes per token of what the draft head sees of the model
 const ROOMY: usize = 0;
 /// Workgroups of `d_merge_ahead` that read the next projection while the pass waits for the CPU. More keep VRAM busier, but have more reads
@@ -101,6 +129,14 @@ const STATE: usize = 32 * (CONV + SSM);
 #[repr(C)] #[derive(Clone, Copy)] struct AttnChats { a: AttnA, kv: [Ptr; VT], pos: [i32; VT] }
 #[repr(C)] #[derive(Clone, Copy)] struct PrepBesideChats { a: AttnChats, f: FfnA }
 #[repr(C)] #[derive(Clone, Copy)] struct Gemm { w: Ptr, s: Ptr, x: Ptr, y: Ptr, t: i32, k: i32, n: i32, rows: i32 }
+
+// Keep the kernel arguments, grid orientation and thread count identical in the engine and probe.
+pub(crate) fn project(stream: &Stream, kernel: Kernel, m: &Mat, x: Ptr, y: Ptr, t: usize, any: bool) {
+    let (grid, rows) = hip::tiles(t, m.n);
+    let threads = if !any && native_gfx1100() { 256 } else { 128 };
+    assert!(m.k > 0 && m.k % 64 == 0);
+    stream.launch(kernel, grid, threads, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
+}
 #[repr(C)] #[derive(Clone, Copy)] struct Gate { gate: Ptr, x: Ptr, y: Ptr, t: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct PRoute { logits: Ptr, bias: Ptr, ids: Ptr, wts: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct ExpertA { groups: Ptr, tasks: Ptr, lat: Ptr, inter: Ptr, part: Ptr, /// only for `Model::any`
@@ -132,7 +168,7 @@ impl Sift {
     /// split. The lists always lie at the start of `score`. Behind them the rows, and the sample in `dots`; or, if fewer than 64 fit
     /// like that (the scratch of a short prompt, deep in a chat), the kept scores in `dots` and all the rest behind the lists.
     fn tokens(score: usize, dots: usize, end: usize) -> (usize, bool) {
-        let (rest, stride) = (score - Self::MOST * TOPN * 4, end.next_multiple_of(Self::SEG));
+        let (rest, stride) = (score.saturating_sub(Self::MOST * TOPN * 4), end.next_multiple_of(Self::SEG));
         let whole = (rest / Self::row(end)).min(dots / (Self::few(end, SIFT_STEP) * 4 + 4));
         let split = (dots / (stride * 4)).min(rest / (stride * 2 + Self::SEGS * 2 + 4));
         let (t, is_split) = if whole >= 64 || whole >= split { (whole, false) } else { (split, true) };
@@ -179,11 +215,11 @@ impl SiftL {
 /// The kernels for keys and values with fewer bits, those that depend on their format.
 #[derive(Clone, Copy)] struct Less { d_prep: Kernel, p_prep: Kernel, dot: Kernel, val: Kernel, tiles: Kernel, exact: Kernel }
 #[repr(C)] #[derive(Clone, Copy)] struct PrepBesideS { a: AttnAS, f: FfnA }
-#[derive(Clone, Copy)] struct SpillKernels { d_prep_s: Kernel, p_prep_s: Kernel, p_idx_score_s: Kernel, p_idx_tiles_s: Kernel, a_dot_s: Kernel, p_dot_tiles_s: Kernel, a_val_s: Kernel, p_attn_exact_s: Kernel, d_idx_score_s: [Kernel; VT], d_prep_beside_s: [Kernel; VT] }
+#[derive(Clone, Copy)] struct SpillKernels { d_prep_s: Kernel, p_prep_s: Kernel, p_prep_tiles_s: Kernel, p_idx_score_s: Kernel, p_idx_tiles_s: Kernel, a_dot_s: Kernel, p_dot_tiles_s: Kernel, a_val_s: Kernel, p_attn_exact_s: Kernel, d_idx_score_s: [Kernel; VT], d_prep_beside_s: [Kernel; VT] }
 impl SpillKernels {
     fn new(m: &Module) -> SpillKernels {
         SpillKernels {
-            d_prep_s: m.get("d_attn_prep_s"), p_prep_s: m.get("p_attn_prep_s"), p_idx_score_s: m.get("p_idx_score_s"), p_idx_tiles_s: m.get("p_idx_tiles_s"),
+            d_prep_s: m.get("d_attn_prep_s"), p_prep_s: m.get("p_attn_prep_s"), p_prep_tiles_s: m.get("p_prep_tiles_s"), p_idx_score_s: m.get("p_idx_score_s"), p_idx_tiles_s: m.get("p_idx_tiles_s"),
             a_dot_s: m.get("a_dot_s"), p_dot_tiles_s: m.get("p_dot_tiles_s"), a_val_s: m.get("a_val_s"), p_attn_exact_s: m.get("p_attn_exact_s"),
             d_idx_score_s: std::array::from_fn(|i| m.get(&format!("d_idx_score_s_t{}", i + 1))),
             d_prep_beside_s: std::array::from_fn(|i| m.get(&format!("d_prep_beside_s_t{}", i + 1))),
@@ -192,11 +228,27 @@ impl SpillKernels {
 }
 #[repr(C)] #[derive(Clone, Copy)] struct Norm { x: Ptr, u1: Ptr, u2: Ptr, n1: Ptr, o1: Ptr, n2: Ptr, o2: Ptr, xs: i32, os: i32, eps: f32 }
 
+#[repr(C)] #[derive(Clone, Copy)] struct GdpPack {
+    g: GdpA, f: FfnA, prior: [Ptr; MAX_SLOTS], start: [i32; MAX_SLOTS], len: [i32; MAX_SLOTS], count: i32,
+}
+#[repr(C)] #[derive(Clone, Copy)] struct PackedTop { a: Top, pos: [i32; VT] }
+#[repr(C)] #[derive(Clone, Copy)] struct AttnPack { a: AttnA, kv: [Ptr; VT], pos: [i32; VT] }
+#[repr(C)] #[derive(Clone, Copy)] struct PrepPack { p: AttnPack, f: FfnA }
+#[repr(C)] #[derive(Clone, Copy)] struct Gather {
+    q: Ptr, x: Ptr, router: Ptr, qo: Ptr, xo: Ptr, ro: Ptr, rows: [i32; MAX_SLOTS],
+}
+struct DraftInput {
+    i: usize, len: usize, pairs: usize, kv: Ptr, hidden: Ptr, confidence: f32, count: usize,
+}
+include!("dflash.rs");
+
 kernels! {
+    flash_tap flash_pack flash_history flash_linear flash_rows2 flash_rows4 flash_norm flash_conv flash_act flash_heads flash_attention flash_embed
+    d_pack_gdp d_pack_prep d_pack_dot d_pack_soft d_pack_val d_pack_sum d_pack_best d_pack_score d_pack_hist d_pack_pick d_pack_count d_pack_emit
     d_few d_few_own d_wide p_wide d_embed d_route d_table
     d_merge d_merge_ahead d_gdp p_gemm p_gemm_act p_gate p_route p_expert1 p_expert2 p_expert1_wide p_expert2_wide p_merge p_conv p_gdp p_gdp_blocks p_gdp_scan p_gdp_exact p_attn_exact p_gdp_norm d_attn_prep p_attn_prep d_idx_norm
-    p_idx_norm p_idx_score p_idx_tiles p_sift_few p_sift_floor p_sift p_sift_best p_dot_tiles t_row a_dot a_soft a_val d_attn_sum p_attn_sum t_hist t_pick t_count t_emit v_put s_adjust s_max s_gum s_sum s_pick d_token
-    d_copy d_flag d_stamp m_norm m_norm_many m_norm_half m_sum m_pick m_pick_own
+    p_idx_norm p_idx_score p_idx_tiles p_sift_few p_sift_floor p_sift p_sift_best p_prep_tiles p_dot_tiles t_row a_dot a_soft a_val d_attn_sum p_attn_sum t_hist t_pick t_count t_emit v_put s_adjust s_max s_gum s_sum s_pick d_token
+    d_copy d_flag d_stamp m_gather m_norm m_norm_many m_norm_half m_max m_sum m_pick m_pick_own
     c_gdp c_attn_prep c_dot c_soft c_val c_attn_sum
     d_attn_prep_i8 p_attn_prep_i8 a_dot_i8 a_val_i8 p_dot_tiles_i8 p_attn_exact_i8
     d_attn_prep_k6 p_attn_prep_k6 a_dot_k6 a_val_k6 p_dot_tiles_k6 p_attn_exact_k6
@@ -229,6 +281,10 @@ fn prompt_kind() -> Prompt {
         Ok("exact") => { eprintln!("prompts: linear attention and attention exact (f64), slow"); Prompt::Exact }
         _ => Prompt::Tiles,
     })
+}
+/// Workgroups for the first matrices beside the mixer, one wave per 64 or 32 rows.
+fn packed_groups(tokens: u32, any: bool) -> u32 {
+    tokens * if tokens < 4 || any { 80 } else { 160 }
 }
 /// GPU groups for the second matrices of a token's experts: rows of i-quants are read whole, 16 per group; of the others only the columns that count.
 fn second_groups(kind: usize) -> u32 { (KX * if super::iq::is(kind) { L / 16 } else { 6 }) as u32 }
@@ -751,7 +807,7 @@ pub fn chats_test() -> Result<(), String> {
                     s.launch(k("d_attn_prep"), (t as u32, 1), 256, &a);
                     if pos >= TOPN { a.list = at(dl, TOPN * 4); }
                     let e = keys_seen(pos + t);
-                    for (name, g, th) in [("a_dot", e, 32), ("a_soft", 16, 256), ("a_val", e, 32), ("d_attn_sum", 16, 256)] { s.launch(k(name), (g, t as u32), th, &a); }
+                    for (name, g, th) in [("a_dot", e, 32), ("a_soft", 16, 256), ("a_val", value_grid((e, t as u32)).0, 32), ("d_attn_sum", 16, 256)] { s.launch(k(name), (g, t as u32), th, &a); }
                 }
             }
             s.sync();
@@ -854,6 +910,13 @@ pub fn iq_test() -> Result<(), String> {
             s.launch(module.get(&format!("d_gdp_beside_t{t}")), (24 + t as u32 * 80, 1), 256, &GdpBeside { g, f });
             s.sync();
             if floats(ey, t * KX * I).iter().zip(&mid).any(|(a, b)| a.to_bits() != b.to_bits()) { return Err(format!("iq-test: kind {k}, {t} tokens: other bits beside the mixer")); }
+            // With no GDP spans every group computes routed experts, just as in a packed decode.
+            // A wide packed batch still needs 64 rows per wave for i-quants.
+            s.zero(ey, VT * KX * I * 4);
+            let pack = GdpPack { g: GdpA { t: t as i32, ..g }, f, prior: [0; MAX_SLOTS], start: [0; MAX_SLOTS], len: [0; MAX_SLOTS], count: 0 };
+            s.launch(module.get("d_pack_gdp"), (packed_groups(t as u32, true), 1), 256, &pack);
+            s.sync();
+            if floats(ey, t * KX * I).iter().zip(&mid).any(|(a, b)| a.to_bits() != b.to_bits()) { return Err(format!("iq-test: kind {k}, {t} tokens: packed experts differ")); }
         }
         if alone.iter().any(|a| *a != alone[0]) { return Err(format!("iq-test: kind {k}: a token's numbers depend on the others")); }
         if quants {
@@ -1059,11 +1122,13 @@ pub fn tiles_test() -> Result<(), String> {
     println!("position scores, {t} tokens x {n}: one by one {m0:.3} ms, off by {e0:.2e} | matrix units {m1:.3} ms, {e1:.2e}");
     if !(e1 < 3e-7) { bad.push("scores"); }
     let (k0, k1) = (k("a_dot"), k("p_dot_tiles"));
+    let q16: Vec<u16> = q.iter().map(|&x| f32_to_f16(x * 16.0)).collect();
+    let dq16 = up(q16.as_ptr().cast(), q16.len() * 2);
     for (what, a) in [("chosen positions", AttnA { list: dl, ..base }), ("first positions", AttnA { pos: 1000, ..base })] {
         let last = (a.pos as usize + t).min(TOPN);
         let m0 = best(&|| s.launch(k0, (groups(last, 64), t as u32), 32, &a));
         let v0 = fetch(dots, t * 16 * TOPN);
-        let m1 = best(&|| s.launch(k1, (groups(last, 64), t as u32), 32, &a));
+        let m1 = best(&|| s.launch(k1, (groups(last, 64), t as u32), 32, &AttnA { q: dq16, ..a }));
         let v1 = fetch(dots, t * 16 * TOPN);
         let mut pairs = [vec![], vec![]];
         for tt in (0..t).step_by(9) { for h in 0..16 { for i in (0..(a.pos as usize + tt + 1).min(TOPN)).step_by(5).chain([(a.pos as usize + tt).min(TOPN - 1)]) {
@@ -1075,6 +1140,71 @@ pub fn tiles_test() -> Result<(), String> {
         let (e0, e1) = (off(&mut p0.into_iter()), off(&mut p1.into_iter()));
         println!("queries x keys, {what}: one by one {m0:.3} ms, off by {e0:.2e} | matrix units {m1:.3} ms, {e1:.2e}");
         if !(e1 < 3e-7) { bad.push("queries x keys"); }
+    }
+    // Unequal histories, including partial tiles and repeated page keys
+    // (ties). Compare every index score with the consecutive-row kernel,
+    // then compare both selection paths with a stable CPU ranking.
+    {
+        let ks = Kernels::new(&module);
+        let stride = 65537usize;
+        let pos = [39, 2047, 2048, 4096, 8111, 16212, 32767, 65536];
+        let query = iq[..VT*512].iter().map(|&v| f16_to_f32(v)).collect::<Vec<_>>();
+        let x = up(query.as_ptr().cast(), query.len()*4);
+        let pages = stride.div_ceil(KV_POS);
+        let map: Vec<Ptr> = (0..VT*pages).map(|i| kv + ((i*3 % blocks)*KV_BLOCK) as Ptr).collect();
+        let table = up(map.as_ptr().cast(), map.len()*8);
+        let list = hip::malloc(VT*TOPN*4);
+        let scratch = [hip::malloc(VT*8192), hip::malloc(VT*16), hip::malloc(VT*1024)];
+        let pack = AttnPack {
+            a: AttnA { x, list, t: VT as i32, stride: stride as i32, ..base },
+            kv: std::array::from_fn(|i| table + (i*pages*8) as Ptr + 1), pos
+        };
+        s.zero(scratch[0], VT*8192);
+        s.zero(score, stride*VT*4);
+        let reference = k("d_idx_score_t1");
+        for (i,&last) in pos.iter().enumerate() {
+            if last < TOPN as i32 { continue; }
+            let a = AttnA { pos: last, kv: pack.kv[i], x: x + (i*512*4) as Ptr,
+                iw: diw + (i*16) as Ptr, score: score + (i*stride*4) as Ptr, t: 1, ..pack.a };
+            s.launch(reference, index_grid(last as usize + 1, 1), 32, &a);
+        }
+        let want = fetch(score, stride*VT);
+        s.zero(score, stride*VT*4);
+        s.launch(ks.d_pack_score, (groups(stride,32), VT as u32), 32, &pack);
+        if fetch(score, stride*VT) != want { bad.push("packed scores"); }
+        for multi in [false, true] {
+            s.zero(list, VT*TOPN*4);
+            if multi { packed_top(s, ks, scratch, &pack); }
+            else { s.launch(ks.d_pack_best, (VT as u32, 1), 256, &pack); }
+            let got = fetch(list, VT*TOPN);
+            for (i, &last) in pos.iter().enumerate() {
+                if last < TOPN as i32 { continue; }
+                let row = &want[i*stride..(i+1)*stride];
+                let mut ids = (0..=last as usize).collect::<Vec<_>>();
+                ids.sort_by(|&a, &b| row[b].total_cmp(&row[a]));
+                ids.truncate(TOPN);
+                ids.sort_unstable();
+                if ids.iter().enumerate().any(|(j,&id)| got[i*TOPN+j].to_bits() != id as u32) {
+                    bad.push("packed top positions");
+                }
+            }
+        }
+        // All widths must match the independent packed kernel even
+        // when only the last row reaches a new KV page.
+        for rows in 1..=VT {
+            let a = AttnA { kv: pack.kv[0], pos: (stride-rows) as i32, t: rows as i32, ..pack.a };
+            let same = AttnPack { a, kv: [a.kv; VT], pos: std::array::from_fn(|i| a.pos + i as i32) };
+            let len = stride * rows;
+            s.zero(score, len*4);
+            s.launch(ks.d_pack_score, (groups(stride,32), rows as u32), 32, &same);
+            let want = fetch(score, len);
+            s.zero(score, len*4);
+            s.launch(k(&format!("d_idx_score_t{rows}")), index_grid(stride, rows), 32, &a);
+            if fetch(score, len).iter().zip(want).any(|(x,y)| x.to_bits() != y.to_bits()) {
+                bad.push("shared index keys");
+            }
+        }
+        for p in [x, table, list].into_iter().chain(scratch) { hip::free(p); }
     }
     // the search deep in a chat: the same lists as scores of everything and the best 2048 of them. The keys repeat from some position
     // on, so there are equal scores, and one row in four has only negative weights.
@@ -1114,12 +1244,19 @@ pub fn tiles_test() -> Result<(), String> {
         }
         for p in [kv, score, l0, l1, room, diw] { hip::free(p); }
     }
-    for p in [kv, diq, diw, dq, dl, score, dots] { hip::free(p); }
+    for p in [kv, diq, diw, dq, dq16, dl, score, dots] { hip::free(p); }
     // the best 2048, with many equal values
     let old = ["t_hist", "t_pick", "t_count", "t_emit"].map(k);
     let new = k("t_row");
-    for (n, t) in [(2049usize, 128usize), (4096, 128), (32768, 128), (32768, 1), (131072, 64), (131072, 1), (262144, 32)] {
-        let v: Vec<f32> = (0..n * t).map(|i| { let r = rnd(); if i / n % 2 == 1 { (r * 40.0).round() * 0.25 } else { r * r * r * 7.0 } }).collect();
+    for (n, t) in [(2049usize, 128usize), (4096, 128), (32768, 128), (32768, 1), (131072, 64), (131072, 1), (262144, 32), (524287, 4), (1048576, 8)] {
+        let mut v: Vec<f32> = (0..n * t).map(|i| { let r = rnd(); if i / n % 2 == 1 { (r * 40.0).round() * 0.25 } else { r * r * r * 7.0 } }).collect();
+        if n == 1048576 {
+            // All ties, then just one lane with too many hits, then a
+            // winner at the largest possible local offset of the last lane.
+            v[..n].fill(1.0);
+            v[n..n+65].fill(100.0);
+            v[n*t-1] = 100.0;
+        }
         let dv = up(v.as_ptr() as _, v.len() * 4);
         let (hist, meta, cnt, out) = (up(vec![0u8; t * 8192].as_ptr(), t * 8192), hip::malloc(t * 16), hip::malloc(t * 1024), hip::malloc(t * TOPN * 4));
         let a = Top { v: dv, hist, meta, cnt, out, stride: n as i32, n0: (n + 1 - t) as i32, inc: 1, level: 0 };
@@ -1134,10 +1271,103 @@ pub fn tiles_test() -> Result<(), String> {
         if !same { bad.push("best 2048"); }
         for p in [dv, hist, meta, cnt, out] { hip::free(p); }
     }
+    // Cross both group boundaries and leave a one-token tail. Feed the
+    // same packed weights to both pairs of routed expert kernels.
+    {
+        use super::experts::{SLOT, W_NIB, W_SCL};
+        const N: usize = 129;
+        let mut weights = vec![0u8; SLOT];
+        for mat in weights.chunks_mut(W_NIB + W_SCL) {
+            for byte in &mut mat[..W_NIB] { *byte = ((rnd() + 1.0) * 128.0) as u8; }
+            for scale in &mut mat[W_NIB..] { *scale = (121.0 + rnd() * 3.0) as u8; }
+        }
+        let expert = up(weights.as_ptr(), SLOT);
+        let x: Vec<_> = (0..N.div_ceil(KX) * L).map(|_| f32_to_f16(rnd())).collect();
+        let lat = up(x.as_ptr() as _, x.len() * 2);
+        let order: Vec<_> = (0..N).map(|i| (i * 7 % N) as u32).collect();
+        let tasks = up(order.as_ptr() as _, N * 4);
+        let inter = hip::malloc(N * I * 2);
+        let part = hip::malloc(N * L * 4);
+        let run = |width: usize, threads, w1, w2| {
+            let list: Vec<_> = (0..N).step_by(width).map(|i| Group {
+                expert, off: i as u32, cnt: width.min(N - i) as u32,
+            }).collect();
+            let groups = up(list.as_ptr() as _, std::mem::size_of_val(list.as_slice()));
+            let a = ExpertA { groups, tasks, lat, inter, part, kind: 0 };
+            s.zero(inter, N * I * 2);
+            s.zero(part, N * L * 4);
+            s.launch(k(w1), (XG.0, list.len() as u32), threads, &a);
+            s.launch(k(w2), (XG.1, list.len() as u32), threads, &a);
+            let mut hidden = vec![0u16; N * I];
+            let mut result = vec![0u32; N * L];
+            s.copy_d2h(hidden.as_mut_ptr() as _, inter, N * I * 2);
+            s.copy_d2h(result.as_mut_ptr() as _, part, N * L * 4);
+            s.sync();
+            hip::free(groups);
+            (hidden, result)
+        };
+        let narrow = run(XT.0, XT.1, "p_expert1", "p_expert2");
+        let wide = run(wide_expert_tokens(), 256, "p_expert1_wide", "p_expert2_wide");
+        if native_gfx1100() && run(29, 256, "p_expert1_wide", "p_expert2_wide") != narrow {
+            bad.push("partial expert groups");
+        }
+        if narrow != wide || narrow.1.chunks_exact(L).any(|row| row.iter().all(|&x| x == 0))
+            || narrow.1.iter().any(|&x| !f32::from_bits(x).is_finite()) { bad.push("routed experts"); }
+        for p in [expert, lat, tasks, inter, part] { hip::free(p); }
+    }
+    // Q8 projections, including short strips, partial output tiles and both grid orders.
+    if native_gfx1100() {
+        for (t, cols, n) in [(17usize, 768usize, 512usize), (129, 3072, 4740), (257, 4096, 132)] {
+            let w: Vec<u8> = (0..n * cols).map(|_| ((rnd() + 1.0) * 128.0) as u8).collect();
+            let sc: Vec<_> = (0..n * cols / 32).map(|_| f32_to_f16(rnd() * 0.002)).collect();
+            let x: Vec<_> = (0..t * cols).map(|_| f32_to_f16(rnd())).collect();
+            let m = Mat { w: up(w.as_ptr(), w.len()), s: up(sc.as_ptr() as _, sc.len() * 2), k: cols, n };
+            let xd = up(x.as_ptr() as _, x.len() * 2);
+            let len = t * n;
+            let run = |name, rows: bool, threads| {
+                let mut out = vec![0x7e99u16; len + 128 * (n + 1)];
+                let bytes = out.len() * 2;
+                let y = up(out.as_ptr() as _, bytes);
+                let (nt, nr) = (t.div_ceil(128) as u32, n.div_ceil(128) as u32);
+                let grid = if rows { (nr, nt) } else { (nt, nr) };
+                s.launch(k(name), grid, threads, &Gemm { w: m.w, s: m.s, x: xd, y, t: t as i32, k: cols as i32, n: n as i32, rows: rows as i32 });
+                s.copy_d2h(out.as_mut_ptr() as _, y, bytes);
+                s.sync();
+                hip::free(y);
+                out
+            };
+            for (name, old) in [("p_gemm", "p_gemm_ref"), ("p_gemm_act", "p_gemm_act_ref")] {
+                let reference = run(old, false, 128);
+                if reference[..len].iter().any(|&v| !f16_to_f32(v).is_finite())
+                    || reference[len..].iter().any(|&v| v != 0x7e99)
+                    || run(name, false, 256) != reference || run(name, true, 256) != reference {
+                    bad.push(name);
+                }
+            }
+            for p in [m.w, m.s, xd] { hip::free(p); }
+        }
+    }
     if !bad.is_empty() { return Err(format!("tiles-test: FAIL ({})", bad.join(", "))); }
     println!("tiles-test: PASS");
     Ok(())
 }
+
+// One radix pass for all long rows, each with its own valid prefix.
+// The histograms, intermediate counts and results use disjoint rows.
+fn packed_top(s: Stream, k: Kernels, [hist, meta, cnt]: [Ptr; 3], p: &AttnPack) {
+    let a = Top { v: p.a.score, hist, meta, cnt,
+        out: p.a.list, stride: p.a.stride, n0: 0, inc: 0, level: 0 };
+    let mut args = PackedTop { a, pos: p.pos };
+    let grid = (groups(a.stride as usize, 8192), p.a.t as u32);
+    for level in 0..3 {
+        args.a.level = level;
+        s.launch(k.d_pack_hist, grid, 256, &args);
+        s.launch(k.d_pack_pick, (1, grid.1), 32, &args);
+    }
+    s.launch(k.d_pack_count, grid, 256, &args);
+    s.launch(k.d_pack_emit, grid, 256, &args);
+}
+
 
 /// `pyroclast spill-test`: streamed kernels against the normal kernels on made-up data in a window ring and host spill.
 pub fn spill_test() -> Result<(), String> {
@@ -1219,6 +1449,7 @@ pub fn spill_test() -> Result<(), String> {
     let nb_host: Vec<f32> = (0..ID).map(|i| -0.1 + 0.02 * ((i % 5) as f32)).collect();
     let (dxf, dx16, dnw, dnb) = (up(xf_host.as_ptr() as _, ADIM * 4), up(x16_host.as_ptr() as _, ADIM * 2), up(nw_host.as_ptr() as _, ID * 4), up(nb_host.as_ptr() as _, ID * 4));
     let (dq, diw) = (hip::malloc(AH * AD * 4), hip::malloc(IH * 4));
+    let dq_s = hip::malloc(AH * AD * 4);
     let mut route_host = vec![0u8; 8 * 124];
     for t in 0..8 { for k in 0..10 { let o = t * 124 + 84 + k * 4; route_host[o..o + 4].copy_from_slice(&(-1i32).to_le_bytes()); } }
     let droute = up(route_host.as_ptr(), route_host.len());
@@ -1236,6 +1467,11 @@ pub fn spill_test() -> Result<(), String> {
         s.launch(k("p_attn_prep_s"), (1, 1), 256, &psa);
         s.sync();
         same_pos(3, pos)?;
+        s.launch(k("p_prep_tiles"), (1, 1), 256, &pa);
+        s.launch(k("p_prep_tiles_s"), (1, 1), 256, &AttnAS { q: dq_s, ..psa });
+        s.sync();
+        same_pos(3, pos)?;
+        check("p_prep_tiles", dq, dq_s, AH * AD * 2)?;
         s.launch(k("d_prep_beside_t1"), (1 + 80, 1), 256, &PrepBeside { a: na, f: ffn });
         s.launch(k("d_prep_beside_s_t1"), (1 + 80, 1), 256, &PrepBesideS { a: sa, f: ffn });
         s.sync();
@@ -1283,7 +1519,7 @@ pub fn spill_test() -> Result<(), String> {
         let bs = AttnAS { x: dx, kv: norm_end, q: 0, iw: dw, nw: 0, nb: 0, y: 0, score: sc1, list: 0, dots: 0, part: 0, layer: 2, pos: p as i32, t: batch as i32, chunk: 32, stride: stride as i32, eps: 1e-6, win_base, spill, win_mask: mask, first: first as u32, stage: 0 };
         s.zero(sc0, batch * stride * 4);
         s.zero(sc1, batch * stride * 4);
-        s.launch(k(&format!("d_idx_score_t{batch}")), (groups(n, 128), 1), 32, &bn);
+        s.launch(k(&format!("d_idx_score_t{batch}")), index_grid(n, batch), 32, &bn);
         s.launch(k(&format!("d_idx_score_s_t{batch}")), (groups(n, 128), 1), 32, &bs);
         s.sync();
         check(&format!("d_idx_score_t{batch}"), sc0, sc1, batch * stride * 4)?;
@@ -1331,14 +1567,16 @@ pub fn spill_test() -> Result<(), String> {
     let a_sw = AttnAS { dots: dw_a, ..a_s };
     s.zero(part_n, at * chunks * AH * AD * 4);
     s.zero(part_s, at * chunks * AH * AD * 4);
-    s.launch(k("a_val"), g, 32, &a_nw);
+    s.launch(k("a_val"), value_grid(g), 32, &a_nw);
     s.launch(k("a_val_s"), g, 32, &a_sw);
     s.sync();
     check("a_val", part_n, part_s, at * chunks * AH * AD * 4)?;
     s.zero(dots_n, at * AH * TOPN * 4);
     s.zero(dots_s, at * AH * TOPN * 4);
-    s.launch(k("p_dot_tiles"), g, 32, &a_n);
-    s.launch(k("p_dot_tiles_s"), g, 32, &a_s);
+    let tile_q: Vec<u16> = q_host.iter().map(|&x| f32_to_f16(x)).collect();
+    let q = up(tile_q.as_ptr().cast(), tile_q.len() * 2);
+    s.launch(k("p_dot_tiles"), g, 32, &AttnA { q, ..a_n });
+    s.launch(k("p_dot_tiles_s"), g, 32, &AttnAS { q, ..a_s });
     s.sync();
     check("p_dot_tiles", dots_n, dots_s, at * AH * TOPN * 4)?;
     s.zero(y_n, at * AH * AD * 2);
@@ -1347,7 +1585,7 @@ pub fn spill_test() -> Result<(), String> {
     s.launch(k("p_attn_exact_s"), (16, at as u32), 256, &a_s);
     s.sync();
     check("p_attn_exact", y_n, y_s, at * AH * AD * 2)?;
-    hip::free(stage_dev);
+    for p in [q, dq_s, stage_dev] { hip::free(p); }
 
     println!("spill-test (NemoChonk): PASS");
     Ok(())
@@ -1368,7 +1606,7 @@ impl Scratch {
     fn fixed(v: &mut Vram) -> Scratch {
         Scratch { st: 0, xa: 0, xr: 0, um: 0, us: 0, uu: 0, logits: 0, lat: 0, inter: 0, part: 0, proj: 0, conv: 0, o: 0, iq: 0, aq: 0, aiw: 0, list: 0, groups: 0, tasks: 0, score: 0, score_len: 0, dots: 0, apart: 0, abatch: 0,
             route: v.get(2048), hid: v.get(VT * (KX * I + 12288) * 4), hist: v.get(ABATCH * 2048 * 4), meta: v.get(ABATCH * 16), cnt: v.get(ABATCH * 1024), red: v.get(VT * 2048), vocab: v.get(VT * VOCAB * 4), token: v.get(256),
-            join: v.get(VT * 2 * H * 4), res: v.get(VT * H * 4), na: v.get(VT * H * 4), nb: v.get(VT * H * 4), dh: v.get(H * 4), dkv: v.get(KV_POS * 1280), guessed: v.get((FEW + EXTRA) * 4),
+            join: v.get(VT * 2 * H * 4), res: v.get(VT * H * 4), na: v.get(VT * H * 4), nb: v.get(VT * H * 4), dh: v.get(MAX_SLOTS * H * 4), dkv: v.get(KV_POS * 1280), guessed: v.get((FEW + EXTRA) * 4),
         }
     }
     /// The same scratch with the buffers whose size depends on the number of tokens `c` in a chunk taken from `get`.
@@ -1386,6 +1624,201 @@ impl Scratch {
         }
     }
     fn size(self, c: usize) -> usize { let mut at = 0usize; self.sized(&mut |n| { at += n.next_multiple_of(4096); 0 }, c, 0); at }
+}
+
+/// End positions of recurrent passes. Save the last one or two intermediate
+/// states, keeping one buffer for the normal end checkpoint. Attention and
+/// expert batches stay whole. All internal boundaries are 128-token aligned.
+fn recurrent_steps(t: usize, spare: usize, shared: usize, pos: usize) -> (Vec<usize>, usize) {
+    // When revising a long document, a cache hit can leave less than SUB to
+    // process. Rebuild the tail checkpoints even on that shorter replay.
+    let replay = pos >= SUB && shared > 0 && t >= 384;
+    if spare < 2 || (t < SUB && !replay) {
+        return ((SUB..t).step_by(SUB).chain([t]).collect(), 0);
+    }
+    let near = (t - 96) / 128 * 128;
+    let mut ends: Vec<usize> = (SUB..near).step_by(SUB).chain([near, t]).collect();
+    if spare < 3 { return (ends, 1); }
+
+    let learned = shared / 128 * 128;
+    let early = if learned >= 128 && learned < near && near - learned <= SUB {
+        // A second edit at the same place can resume just before that edit.
+        learned
+    } else if near > SUB {
+        // Reposition an existing boundary, without adding a recurrent pass.
+        ((t - 1024) / 128 * 128).min((near - 1) / SUB * SUB)
+    } else {
+        return (ends, 1);
+    };
+    // Only borrow a slot if the whole chunk still fits in one turn of the ring.
+    if early.div_ceil(SUB) + 2 > RING { return (ends, 1); }
+    ends.retain(|&end| end < early);
+    ends.extend([early, near, t]);
+    (ends, 2)
+}
+
+// Leave space for the last two recurrent boundaries and the tool split.
+const JOIN_LIMIT: usize = (RING - 3) * SUB;
+
+impl Engine {
+    fn swap_draft_kv(&mut self, peer: &mut Peer) { std::mem::swap(&mut self.small.dkv, &mut peer.dkv); }
+
+    fn join_tool_read(&self, ids: &[u32], base: usize) -> bool {
+        self.opt.tail_checkpoint && !self.m.store.on_ssd && self.pictures.is_empty()
+            && self.opt.checkpoints >= self.opt.parallel + 4
+            && join_tool_boundary(ids, base)
+    }
+}
+
+fn join_tool_boundary(ids: &[u32], base: usize) -> bool {
+    // Keep short continuations on the existing full-precision decode path.
+    base >= 1024 && ids.len() <= JOIN_LIMIT && ids.len().saturating_sub(base) > direct_rows(VT, base, false)
+        && ids.get(base) == Some(&crate::tok::INST)
+        && !ids[..base].contains(&crate::tok::INST)
+        && ids[..base].contains(&crate::tok::TOOLS_END)
+}
+
+/// Save the common tools without a second expert or attention pass. Long
+/// prefixes used to end a whole chunk. Keep their exact recurrent boundary.
+fn tool_checkpoint(ids: &[u32], ends: &mut Vec<usize>) -> Option<usize> {
+    let base = ids.iter().take(JOIN_LIMIT).position(|&id| id == crate::tok::INST)?;
+    if base < 256 || !ids[..base].contains(&crate::tok::TOOLS_END) { return None; }
+    let keep = if base < 1024 {
+        // The small prefix was already inside one chunk. Preserve its
+        // 16-token GDP blocks and leave at most 15 tokens to reread.
+        base / 16 * 16
+    } else {
+        if !join_tool_boundary(ids, base) { return None; }
+        base
+    };
+    if let Err(i) = ends.binary_search(&keep) {
+        if ends.len() >= RING { return None; }
+        ends.insert(i, keep);
+    }
+    Some(keep)
+}
+
+// Two agents can branch from the same file history at the last user
+// instruction. The prompt-end state is already past that instruction.
+// Keep the last complete GDP block before it. Alignment is relative to
+// the previous step, which can itself be an unaligned tool boundary.
+fn turn_checkpoint(ids: &[u32], pos: usize, ends: &mut Vec<usize>) -> Option<usize> {
+    let user = ids.iter().rposition(|&id| id == crate::tok::INST)?;
+    if user < 64 || pos + user < KV_POS || ids.len() - user > 1024
+        || !ids[..user].contains(&crate::tok::RESULTS_END) { return None; }
+    let i = ends.partition_point(|&end| end <= user);
+    let start = if i == 0 { 0 } else { ends[i-1] };
+    let keep = start + (user-start) / 16 * 16;
+    if keep != start {
+        if ends.len() >= RING { return None; }
+        ends.insert(i, keep);
+    }
+    Some(keep)
+}
+
+#[test]
+fn last_instruction_after_tool_results() {
+    use crate::tok::{INST, RESULTS_END};
+    let mut ids = vec![1111; 1972];
+    ids[1840] = INST;
+    let mut ends = vec![991, 1972];
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), None);
+    ids[1755] = RESULTS_END;
+    assert_eq!(turn_checkpoint(&ids, 0, &mut ends), None);
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), Some(1839));
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut ends), Some(1839));
+    assert_eq!(ends, [991, 1839, 1972]);
+    let mut full: Vec<_> = (1..RING).map(|i| i*192).chain([1972]).collect();
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut full), None);
+    assert_eq!(full.len(), RING);
+    ids.resize(3000, 1111);
+    assert_eq!(turn_checkpoint(&ids, KV_POS, &mut vec![2048, 3000]), None);
+}
+
+#[test]
+fn tool_prefix_boundaries() {
+    let mut ids = vec![1111; 1536];
+    ids[619] = crate::tok::INST;
+    let mut ends = vec![1536];
+    assert_eq!(tool_checkpoint(&ids, &mut ends), None);
+    ids[618] = crate::tok::TOOLS_END;
+    assert_eq!(tool_checkpoint(&ids, &mut ends), Some(608));
+    assert_eq!(ends, [608, 1536]);
+    assert_eq!(tool_checkpoint(&ids, &mut ends), Some(608));
+    assert_eq!(ends, [608, 1536]);
+    ids[619] = 1111;
+    ids[1024] = crate::tok::INST;
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), Some(1024));
+    ids[255] = crate::tok::INST;
+    ids[254] = crate::tok::TOOLS_END;
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), None);
+    ids[255] = 1111;
+    ids[256] = crate::tok::INST;
+    let mut full = (1..=RING).map(|i| i * 1024).collect::<Vec<_>>();
+    assert_eq!(tool_checkpoint(&ids, &mut full), None);
+    assert_eq!(full.len(), RING);
+    assert_eq!(tool_checkpoint(&ids, &mut vec![1536]), Some(256));
+}
+
+#[test]
+fn joined_tool_pass_keeps_the_exact_boundary_and_tail() {
+    let mut ids = vec![1111; JOIN_LIMIT + 1];
+    ids[1022] = crate::tok::TOOLS_END;
+    for base in [1024, 1157, SUB, SUB + 7, 3 * SUB + 257, JOIN_LIMIT - 49] {
+        ids[base] = crate::tok::INST;
+        assert!(!join_tool_boundary(&ids, base));
+        assert!(!join_tool_boundary(&ids[..base+48], base));
+        for t in (base + 49..=JOIN_LIMIT).step_by(113).chain([JOIN_LIMIT]) {
+            assert!(join_tool_boundary(&ids[..t], base));
+            for shared in [0, base + 1, t - 256] {
+                let (mut ends, save) = recurrent_steps(t, 3, shared, 0);
+                let prior = ends.clone();
+                let tail = ends[ends.len() - 1 - save];
+                assert_eq!(tool_checkpoint(&ids[..t], &mut ends), Some(base));
+                assert!(ends.len() <= RING);
+                assert!(ends[0] <= SUB && ends.windows(2).all(|p| p[0] < p[1] && p[1]-p[0] <= SUB));
+                assert!(ends.contains(&base) && prior.iter().all(|n| ends.contains(n)));
+                assert_eq!(ends.iter().filter(|&&p| p >= tail && p != base && p < t).count(),
+                           save - usize::from(prior.contains(&base) && base >= tail));
+            }
+        }
+        ids[base] = 1111;
+    }
+    ids[1024] = crate::tok::INST;
+    ids[2048] = crate::tok::INST;
+    assert!(!join_tool_boundary(&ids[..3000], 2048));
+    ids[1022] = 1111;
+    assert!(!join_tool_boundary(&ids[..3000], 1024));
+}
+
+#[test]
+fn tail_boundaries() {
+    assert_eq!(recurrent_steps(SUB - 1, 3, 0, 0).1, 0);
+    assert_eq!(recurrent_steps(8192, 1, 0, 0).1, 0);
+    assert_eq!(recurrent_steps(8192, 2, 0, 0).1, 1);
+    // The title of the next section can change immediately before the fork.
+    let (ends, save) = recurrent_steps(4340, 2, 4340, 0);
+    assert_eq!(save, 1);
+    assert!((4096..4338).contains(&ends[ends.len()-2]));
+    assert_eq!(recurrent_steps(1240, 3, 818, 4096), (vec![768, 1024, 1240], 2));
+    assert_eq!(recurrent_steps(1240, 3, 818, 0).1, 0);
+    for t in 1usize..=16384 {
+        for shared in [0, 128, t.saturating_sub(700), t.saturating_sub(129), t] {
+            let (ends, save) = recurrent_steps(t, 3, shared, 4096);
+            assert!(ends.len() <= RING && save < ends.len());
+            assert_eq!(ends.last(), Some(&t));
+            let mut from = 0;
+            for &end in &ends {
+                assert!(from < end && end - from <= SUB && from % 128 == 0);
+                from = end;
+            }
+            if save > 0 { assert!((96..224).contains(&(t - ends[ends.len() - 2]))); }
+            if shared == 0 && t > SUB + 223 {
+                assert_eq!(save, 2);
+                assert!((1024..=SUB + 223).contains(&(t - ends[ends.len() - 3])));
+            }
+        }
+    }
 }
 
 /// NemoChonk has no table that could stay on the SSD (see qwen4/graph.rs). What it has here are the rare words that its chats have shown, for the
@@ -1464,15 +1897,23 @@ impl Engine {
     fn arena_of(&self, layer: usize) -> Ptr { debug_assert!(self.arena % 4096 == 0); self.arena + self.m.kind(layer) as Ptr }
     /// How the experts of a prompt chunk of `t` tokens run: tokens per group, threads per group, the two kernels.
     fn expert_shape(&self, t: usize) -> (usize, u32, Kernel, Kernel) {
-        if t >= WIDE_FROM || self.m.iq { (XT_WIDE.0, XT_WIDE.1, self.k.p_expert1_wide, self.k.p_expert2_wide) } else { (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2) }
+        self.expert_pair(t >= WIDE_FROM || native_gfx1100())
+    }
+    fn expert_pair(&self, wide: bool) -> (usize, u32, Kernel, Kernel) {
+        if !wide && !self.m.iq { return (XT.0, XT.1, self.k.p_expert1, self.k.p_expert2); }
+        (if self.m.any { XT_WIDE.0 } else { wide_expert_tokens() }, XT_WIDE.1, self.k.p_expert1_wide, self.k.p_expert2_wide)
     }
     fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) {
         let (k, per, th) = match m.k { 768 => (self.kt.d_gemv_768, 16, 96), 1536 => (self.kt.d_gemv_1536, 8, 96), 3072 => (self.kt.d_gemv_3072, 4, 96), 4096 => (self.kt.d_gemv_4096, 4, 128), 6144 => (self.kt.d_gemv_6144, 4, 192), 12288 => (self.kt.d_gemv_12288, 4, 384), _ => unreachable!() };
         self.main.launch(k[t - 1], (groups(m.n, per), 1), th, &Gemv { w: m.w, s: m.s, x, y, rows: m.n as i32 });
     }
     fn gemm(&self, m: &Mat, x: Ptr, y: Ptr, t: usize, act: bool) {
-        let (g, rows) = hip::tiles(if self.m.iq { t.div_ceil(2) } else { t }, m.n); // the kernels for i-quants take 256 tokens per group
-        self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, g, if self.m.iq { 256 } else { 128 }, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
+        if self.m.iq {
+            let (g, rows) = hip::tiles(t.div_ceil(2), m.n); // i-quant tiles cover 256 tokens
+            self.main.launch(if act { self.k.p_gemm_act } else { self.k.p_gemm }, g, 256, &Gemm { w: m.w, s: m.s, x, y, t: t as i32, k: m.k as i32, n: m.n as i32, rows: rows as i32 });
+        } else {
+            project(&self.main, if act { self.k.p_gemm_act } else { self.k.p_gemm }, m, x, y, t, self.m.any);
+        }
     }
     /// Update the streams (if u1), then up to two normalized reads.
     fn wide(&self, k: Kernel, t: usize, up: Option<(Ptr, Ptr, &WriteOp)>, o1: Option<(Ptr, &ReadOp)>, o2: Option<(Ptr, &ReadOp)>) {
@@ -1504,11 +1945,30 @@ impl Engine {
 
     /// The best positions of the `t` tokens of a pass. Up to so many positions, one group per token is quicker than eight launches.
     fn best(&self, v: Ptr, out: Ptr, stride: usize, n0: usize, t: usize) {
-        if n0 + t > 32768 { return self.top(v, out, stride, n0, 1, t); }
+        if n0 + t > single_group_limit() { return self.top(v, out, stride, n0, 1, t); }
         self.main.launch(self.k.t_row, (t as u32, 1), 256, &Top { v, hist: 0, meta: 0, cnt: 0, out, stride: stride as i32, n0: n0 as i32, inc: 1, level: 0 });
     }
     /// Where a pass leaves what the draft head wants to see of the model.
     fn for_draft(&self) -> Ptr { self.sc.xa }
+    fn attn_pack(&self, a: AttnA) -> AttnPack {
+        let mut p = AttnPack { a, kv: [a.kv; VT], pos: std::array::from_fn(|i| a.pos + i as i32) };
+        for r in &self.packed {
+            for j in 0..r.len {
+                p.kv[r.offset+j] = r.kv;
+                p.pos[r.offset+j] = (r.pos+j) as i32;
+            }
+        }
+        p
+    }
+    fn packed_attention(&self, pack: &AttnPack, keys: usize, n: u32) {
+        let (s,k) = (self.main,self.k);
+        let grid = value_grid((groups(keys, 32), n));
+        let dot = AttnA { chunk: DOTS as i32, ..pack.a };
+        s.launch(k.d_pack_dot, (groups(keys, DOTS), n), 32, &AttnPack { a: dot, ..*pack });
+        s.launch(k.d_pack_soft, (16, grid.1), 256, pack);
+        s.launch(k.d_pack_val, grid, 32, pack);
+        s.launch(k.d_pack_sum, (16, grid.1), 256, pack);
+    }
     /// Whether one pass can serve several chats, see `Rows` in engine.rs.
     fn shares(&self) -> bool { self.opt.kv == Kv::F16 } // the kernels for several chats read f16
     /// The 40 blocks for `n` tokens; their final hidden states land in sc.xa. With `rows` they belong to several chats, and `pos` means nothing.
@@ -1534,6 +1994,8 @@ impl Engine {
                     mail: p(self.mails) + (q.mi * VT * 4096) as Ptr, seq: seq_of(step, q.mi), batch: tn,
                 });
             }
+            // Only the native MXFP4 path halves the number of rows per wave.
+            let routed = if moe { packed_groups(tn, m.any) } else { 0 };
             match &blk.mixer {
                 Mixer::Gdp(g) => {
                     self.gemv(&g.proj, sc.xa, sc.proj, n);
@@ -1541,14 +2003,28 @@ impl Engine {
                     if let Some(c) = chats {
                         let per = 24 * c.chats as u32;
                         if moe { s.launch(kt.c_gdp_beside[i], (per + tn * 80, 1), 256, &GdpBesideChats { g: x, f: beside, c }); } else { s.launch(k.c_gdp, (per, 1), 256, &GdpChats { g: x, c }); }
-                    } else if moe { s.launch(kt.d_gdp_beside[i], (24 + tn * 80, 1), 256, &GdpBeside { g: x, f: beside }); } else { s.launch(k.d_gdp, (24, 1), 256, &x); }
+                    } else if self.packed.is_empty() {
+                        if moe { s.launch(kt.d_gdp_beside[i], (24 + tn * 80, 1), 256, &GdpBeside { g: x, f: beside }); }
+                        else { s.launch(k.d_gdp, (24, 1), 256, &x); }
+                    } else {
+                        let count = self.packed.len();
+                        let args = GdpPack {
+                            g: x, f: beside, count: count as i32,
+                            prior: std::array::from_fn(|j| self.packed.get(j).map_or(0, |r| r.state)),
+                            start: std::array::from_fn(|j| self.packed.get(j).map_or(0, |r| r.offset as i32)),
+                            len: std::array::from_fn(|j| self.packed.get(j).map_or(0, |r| r.len as i32)),
+                        };
+                        s.launch(k.d_pack_gdp, (24 * count as u32 + routed, 1), 256, &args);
+                    }
                     self.gemv(&g.out, sc.o, sc.um, n);
                     gi += 1;
                 }
                 Mixer::Attn(a) => {
                     self.gemv(&a.proj, sc.xa, sc.proj, n);
-                    let end = rows.map_or(pos + n, |r| r.end());
-                    let mut t = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32, pos: pos as i32, t: n as i32, chunk: 32, stride: end as i32, eps: 1e-6 };
+                    let end = rows.map_or_else(|| self.packed.iter().map(|r| r.pos + r.len).max().unwrap_or(pos + n), Rows::end);
+                    let t = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o,
+                        score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32,
+                        pos: pos as i32, t: n as i32, chunk: 32, stride: end as i32, eps: 1e-6 };
                     if let Some(r) = rows {
                         self.attend(r, a, t, moe.then_some(beside));
                         self.gemv(&a.out, sc.o, sc.um, n);
@@ -1560,46 +2036,71 @@ impl Engine {
                     if let Some(l) = less {
                         s.launch(l.d_prep, (tn, 1), 256, &self.less_args(t));
                         if moe { s.launch(kt.d_beside[i], (tn * 80, 1), 256, &beside); }
-                    } else if moe {
-                        if let Some(sk) = self.sk { s.launch(sk.d_prep_beside_s[i], (tn + tn * 80, 1), 256, &PrepBesideS { a: self.spill_args(t), f: beside }); }
-                        else { s.launch(kt.d_prep_beside[i], (tn + tn * 80, 1), 256, &PrepBeside { a: t, f: beside }); }
-                    } else if let Some(sk) = self.sk { s.launch(sk.d_prep_s, (tn, 1), 256, &self.spill_args(t)); }
-                    else { s.launch(k.d_attn_prep, (tn, 1), 256, &t); }
+                    } else if self.packed.is_empty() {
+                        if moe {
+                            if let Some(sk) = self.sk { s.launch(sk.d_prep_beside_s[i], (tn + tn * 80, 1), 256, &PrepBesideS { a: self.spill_args(t), f: beside }); }
+                            else { s.launch(kt.d_prep_beside[i], (tn + tn * 80, 1), 256, &PrepBeside { a: t, f: beside }); }
+                        } else if let Some(sk) = self.sk { s.launch(sk.d_prep_s, (tn, 1), 256, &self.spill_args(t)); }
+                        else { s.launch(k.d_attn_prep, (tn, 1), 256, &t); }
+                    } else {
+                        let pack = self.attn_pack(t);
+                        s.launch(k.d_pack_prep, (tn + routed, 1), 256, &PrepPack { p: pack, f: beside });
+                    }
                     if end > TOPN {
                         s.launch(k.d_idx_norm, (tn, 1), 256, &AttnA { x: sc.xa, nw: a.qw, nb: a.qb_b, y: sc.us, ..t });
-                        self.gemv(&a.qb, sc.us, self.sc.iq, n);
-                        let it = AttnA { x: sc.iq, ..t };
-                        if less.is_some() { s.launch(kt.d_idx_score_l[i], (groups(end, 128), 1), 32, &self.less_args(it)); }
-                        else if let Some(sk) = self.sk { s.launch(sk.d_idx_score_s[i], (groups(end, 128), 1), 32, &self.spill_args(it)); }
-                        else { s.launch(kt.d_idx_score[i], (groups(end, 128), 1), 32, &it); }
-                        self.best(sc.score, sc.list, end, pos + 1, n);
-                        t.list = sc.list;
+                        self.gemv(&a.qb, sc.us, sc.iq, n);
                     }
-                    let g = groups(end.min(TOPN), 32);
-                    // a_dot's results do not depend on its chunk; a_val's do, its chunks are sums of their own
-                    let (gd, dot) = (groups(end.min(TOPN), DOTS), AttnA { chunk: DOTS as i32, ..t });
-                    if let Some(l) = less {
-                        s.launch(l.dot, (gd, tn), 32, &self.less_args(dot));
-                        s.launch(k.a_soft, (16, tn), 256, &t);
-                        s.launch(l.val, (g, tn), 32, &self.less_args(t));
-                        s.launch(k.d_attn_sum_back, (16, tn), 256, &t);
-                    } else if let Some(sk) = self.sk {
-                        let ts = self.spill_args(t);
-                        s.launch(sk.a_dot_s, (gd, tn), 32, &self.spill_args(dot));
-                        s.launch(k.a_soft, (16, tn), 256, &t);
-                        s.launch(sk.a_val_s, (g, tn), 32, &ts);
-                        s.launch(k.d_attn_sum, (16, tn), 256, &t);
+                    if self.packed.is_empty() {
+                        let mut t = t;
+                        if end > TOPN {
+                            let args = AttnA { x: sc.iq, ..t };
+                            if less.is_some() {
+                                s.launch(kt.d_idx_score_l[i], (groups(end, 128), 1), 32, &self.less_args(args));
+                            } else if let Some(sk) = self.sk {
+                                s.launch(sk.d_idx_score_s[i], (groups(end, 128), 1), 32, &self.spill_args(args));
+                            } else if end <= 65536 && pos >= TOPN && (n > 1 || !native_gfx1100()) {
+                                s.launch(k.d_pack_score, (groups(end, 32), tn), 32, &self.attn_pack(args));
+                            } else {
+                                s.launch(kt.d_idx_score[i], index_grid(end, n), 32, &args);
+                            }
+                            self.best(sc.score, sc.list, end, pos + 1, n);
+                            t.list = sc.list;
+                        }
+                        let g = groups(end.min(TOPN), 32);
+                        // a_dot's results do not depend on its chunk; a_val's do, its chunks are sums of their own
+                        let (gd, dot) = (groups(end.min(TOPN), DOTS), AttnA { chunk: DOTS as i32, ..t });
+                        if let Some(l) = less {
+                            s.launch(l.dot, (gd, tn), 32, &self.less_args(dot));
+                            s.launch(k.a_soft, (16, tn), 256, &t);
+                            s.launch(l.val, (g, tn), 32, &self.less_args(t));
+                            s.launch(k.d_attn_sum_back, (16, tn), 256, &t);
+                        } else if let Some(sk) = self.sk {
+                            let ts = self.spill_args(t);
+                            s.launch(sk.a_dot_s, (gd, tn), 32, &self.spill_args(dot));
+                            s.launch(k.a_soft, (16, tn), 256, &t);
+                            s.launch(sk.a_val_s, (g, tn), 32, &ts);
+                            s.launch(k.d_attn_sum, (16, tn), 256, &t);
+                        } else {
+                            s.launch(k.a_dot, (gd, tn), 32, &dot);
+                            s.launch(k.a_soft, (16, tn), 256, &t);
+                            s.launch(k.a_val, value_grid((g, tn)), 32, &t);
+                            s.launch(k.d_attn_sum, (16, tn), 256, &t);
+                        }
                     } else {
-                        s.launch(k.a_dot, (gd, tn), 32, &dot);
-                        s.launch(k.a_soft, (16, tn), 256, &t);
-                        s.launch(k.a_val, (g, tn), 32, &t);
-                        s.launch(k.d_attn_sum, (16, tn), 256, &t);
+                        let pack = self.attn_pack(AttnA { x: sc.iq, list: sc.list, ..t });
+                        if end > TOPN {
+                            s.launch(k.d_pack_score, (groups(end, 32), tn), 32, &pack);
+                            if end <= single_group_limit() { s.launch(k.d_pack_best, (tn, 1), 256, &pack); }
+                            else { packed_top(s, k, [sc.hist, sc.meta, sc.cnt], &pack); }
+                        }
+                        self.packed_attention(&pack, end.min(TOPN), tn);
                     }
                     self.gemv(&a.out, sc.o, sc.um, n);
                 }
             }
             let (r1, r2) = self.next_reads(&m, b + 1);
             self.rest(&m, b, n, r1, r2);
+            self.flash_tap(b, pos, n, 4);
         }
     }
     /// Block `b` from the mixer's output on: the experts, and what the next block reads.
@@ -1647,7 +2148,7 @@ impl Engine {
                 let last = r.pos[o] + n;
                 if last <= TOPN { continue; }
                 let score = sc.score + (o * end * 4) as Ptr;
-                s.launch(kt.d_idx_score[n - 1], (groups(last, 128), 1), 32, &AttnA { x: sc.iq + (o * 512 * 4) as Ptr, kv: r.kv[o], iw: sc.aiw + (o * 16) as Ptr, score, pos: r.pos[o] as i32, t: n as i32, ..t });
+                s.launch(kt.d_idx_score[n - 1], index_grid(last, n), 32, &AttnA { x: sc.iq + (o * 512 * 4) as Ptr, kv: r.kv[o], iw: sc.aiw + (o * 16) as Ptr, score, pos: r.pos[o] as i32, t: n as i32, ..t });
                 self.best(score, sc.list + (o * TOPN * 4) as Ptr, end, r.pos[o] + 1, n);
             }
             c.a.list = sc.list;
@@ -1676,6 +2177,167 @@ impl Engine {
         let sc = &self.sc;
         AttnA { x: sc.proj, kv: sc.dkv + KV_BLOCK as Ptr, q: sc.aq, iw: sc.aiw, nw: d.attn.kw, nb: d.attn.kb, y: sc.o, score: 0, list: 0, dots: sc.dots, part: sc.apart, layer: 0, pos: (at % SEEN) as i32, t: n as i32, chunk: 32, stride: 0, eps: 1e-6 }
     }
+    // Each group advances the independently verified MTP histories in one
+    // projection batch. Only the last row of each span needs a prediction.
+    fn draft_group(&mut self, lanes: &[Lane], proposals: &mut [Proposal], budgets: &[usize; MAX_SLOTS]) -> bool {
+        let model = self.m.clone();
+        if let Some(f) = &model.flash {
+            return self.flash_group(f, lanes, proposals, budgets);
+        }
+        let Some(d) = &model.draft else { return false; };
+        if lanes.len() < 2 || self.opt.guess == 0 { return false; }
+        let mut inputs = Vec::with_capacity(lanes.len());
+        let mut ids = Vec::with_capacity(VT);
+        for (i, (lane, q)) in lanes.iter().zip(proposals.iter()).enumerate() {
+            self.select(lane.slot);
+            let len = self.last_n;
+            if len == 0 { continue; }
+            let at = self.tokens.len() + 1 - len;
+            ids.extend(self.tokens[at..].iter().map(|&id| word(id)));
+            ids.push(q.lead.unwrap_or(lane.input));
+            inputs.push(DraftInput { i, len, pairs: self.pairs, kv: self.small.dkv + KV_BLOCK as Ptr,
+                hidden: self.last_h, confidence: 1.0, count: if q.ids.is_empty() { budgets[i] } else { 0 } });
+        }
+        // A new stream can arrive just after an eight-token lookup pass.
+        // Fall back to the sequential implementation for this transition.
+        if ids.len() > VT { return false; }
+        if inputs.is_empty() { return true; }
+        // Under load a failed guess also delays other requests. Raise the
+        // threshold for spending a spare row as the target batch fills.
+        let first = self.opt.bar * (1.0 + 0.2 * (lanes.len() - 2).min(2) as f32);
+        for r in &inputs {
+            self.select(lanes[r.i].slot);
+            self.pairs += r.len;
+        }
+        let mut mails = 0usize;
+        for depth in 0..DRAFTS {
+            let width = inputs.iter().filter(|r| r.count > 0).count();
+            if width == 0 && depth != 0 { break; }
+            for i in 0..width {
+                unsafe { &*self.guess_at(i).cast::<AtomicU32>() }.store(u32::MAX, Release);
+            }
+            unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), self.h_ids, ids.len()); }
+            self.draft_batch_step(d, &inputs, ids.len(), width, mails);
+            self.flush();
+            mails += width;
+            ids.clear();
+            let mut j = 0;
+            inputs.retain_mut(|r| {
+                if r.count == 0 { return false; }
+                let row = j;
+                j += 1;
+                let host = unsafe { &*self.guess_at(row).cast::<[AtomicU32; 2]>() };
+                spin(|| host[0].load(Acquire) != u32::MAX);
+                let token = host[0].load(Acquire);
+                let prob = f32::from_bits(host[1].load(Acquire));
+                r.confidence *= self.trust[depth][bin(prob)];
+                if r.confidence < if depth == 0 { first } else { self.opt.bar } { return false; }
+                proposals[r.i].ids.push(token);
+                proposals[r.i].confidence.push(prob);
+                if r.count <= 1 || r.confidence < self.opt.bar * 1.6 { return false; }
+                ids.push(token);
+                r.pairs += r.len;
+                r.len = 1;
+                r.hidden = self.sc.dh + (row * H * 4) as Ptr;
+                r.count -= 1;
+                true
+            });
+        }
+        // Retain frequently used draft experts using the same evidence as
+        // solo generation. These mailboxes follow the target's MOE layers.
+        let mut cache = self.svc.cache.lock().unwrap();
+        for i in 0..mails {
+            let msg = unsafe { (self.mails as *const u8).add((MOE * VT + i) * MAIL).cast::<Mail>() };
+            for id in unsafe { std::ptr::read_volatile(&(*msg).ids) } {
+                cache.0.heat[MOE * EXPERTS + id as usize % EXPERTS] += DRAFT_WORTH / self.opt.memory;
+            }
+        }
+        true
+    }
+
+    fn draft_batch_step(&self, d: &Draft, inputs: &[DraftInput], n: usize, width: usize, mails: usize) {
+        let (s,k,sc,eps) = (self.main,self.k,self.sc,self.m.eps);
+        let (tn,w) = (n as u32,width as u32);
+        let h = H as i32;
+        let nm = Norm { x: sc.st, u1: 0, u2: 0, n1: d.e_norm, o1: sc.join, n2: 0, o2: 0, xs: 3*h, os: 2*h, eps };
+        s.launch(k.d_embed, (tn,1), 96, &Embed { table:self.m.embed_dev, ids:p(self.h_ids), st:sc.st });
+        s.launch(k.m_norm, (tn,1), 256, &nm);
+        let args = self.draft_attn(d,0,n);
+        let mut prep = AttnPack { a:args, kv:[0;VT], pos:[0;VT] };
+        let mut attend = AttnPack { a:AttnA { q:sc.proj, t:w as i32, ..args }, ..prep };
+        let mut take = Gather { q:sc.aq, x:sc.res, router:sc.nb, qo:sc.proj, xo:sc.xa, ro:sc.xr, rows:[0;MAX_SLOTS] };
+        let (mut offset, mut at, mut longest) = (0,0,0);
+        for r in inputs {
+            s.launch(k.m_norm, (r.len as u32,1), 256, &Norm {
+                x:r.hidden, n1:d.h_norm, o1:sc.join + ((offset*2+1)*H*4) as Ptr, xs:h, ..nm
+            });
+            for a in 0..r.len {
+                prep.kv[offset+a] = r.kv;
+                prep.pos[offset+a] = ((r.pairs+a)%SEEN) as i32;
+            }
+            offset += r.len;
+            if r.count > 0 {
+                let keys = (r.pairs+r.len).min(SEEN);
+                longest = longest.max(keys);
+                take.rows[at] = (offset-1) as i32;
+                attend.pos[at] = (keys-1) as i32;
+                attend.kv[at] = r.kv;
+                at += 1;
+            }
+        }
+        self.gemv(&d.join,sc.join,sc.res,n);
+        s.launch(k.m_norm, (tn,1), 256, &Norm { x:sc.res, n1:d.attn_norm, o1:sc.na,
+            n2:d.moe.read.norm, o2:sc.nb, xs:h, os:h, ..nm });
+        self.gemv(&d.attn.proj,sc.na,sc.proj,n);
+        let none = FfnA { sw:0, ss:0, sx:0, sy:0, arena:0, route:0, ex:0, ey:0 };
+        s.launch(k.d_pack_prep,(tn,1),256,&PrepPack { p:prep, f:none });
+        // Even when all target rows are in use, keep every MTP history
+        // current. No draft head or host wait is needed for those rows.
+        if width == 0 { return; }
+        let i = width - 1;
+        s.launch(k.m_gather,(w,1),256,&take);
+        self.packed_attention(&attend, longest, w);
+        self.gemv(&d.attn.out,sc.o,sc.um,width);
+        let q = &d.moe;
+        s.launch(self.kt.d_router[i], (320,1),96,&Router { gate:q.gate, dw:q.down.w, ds:q.down.s,
+            x:sc.xr, logits:sc.logits, lat:sc.lat });
+        let mail = p(self.mails) + ((MOE*VT + mails)*MAIL) as Ptr;
+        assert!(mails + width <= VT);
+        s.launch(k.d_route,(w,1),32,&RouteA { logits:sc.logits, bias:q.bias, lat:sc.lat,
+            table:self.table + (MOE*EXPERTS*4) as Ptr, route:sc.route, mail, seq:0, batch:w });
+        let nm = Norm { x:sc.xa, u1:sc.um, n1:d.ffn_norm, o1:sc.na, xs:h, os:h, ..nm };
+        s.launch(k.m_norm,(w,1),256,&nm);
+        let eh = sc.hid + (VT*I*4) as Ptr;
+        let f = FfnA { sw:q.s1.w, ss:q.s1.s, sx:sc.na, sy:sc.hid, arena:self.arena_of(MOE), route:sc.route, ex:sc.lat, ey:eh };
+        s.launch(self.kt.d_ffn1[i],(1024+groups(width*640,3),1),96,&f);
+        s.launch(self.kt.d_ffn2[i],(768 + w * second_groups(self.m.kind(MOE)), 1),128,&FfnA { sw:q.s2.w, ss:q.s2.s, sx:sc.hid, sy:sc.us, ex:eh, ey:sc.part, ..f });
+        s.launch(k.d_merge,(w,1),256,&Merge { route:sc.route, part:sc.part, flag:0, cpu:0, norm:q.norm, out:sc.conv, seq:0, eps });
+        self.gemv(&q.up,sc.conv,sc.uu,width);
+        s.launch(k.m_norm,(w,1),256,&Norm { u1:sc.us, u2:sc.uu, n1:d.norm, o1:sc.dh, ..nm });
+        self.draft_head(d, width, sc.token, p(self.guess_at(0)));
+    }
+
+    fn draft_head(&self, d: &Draft, width: usize, token: Ptr, host: Ptr) {
+        let sc = &self.sc;
+        // d_few projects one row. Grouped guesses share one read of the Q8 weights across rows.
+        let vocab = if let (1, Some((w, by))) = (width, d.few) {
+            self.main.launch(self.k.d_few, (groups(FEW, 4), 1), 32, &Gemv { w, s: by, x: sc.dh, y: sc.vocab, rows: FEW as i32 });
+            FEW
+        } else {
+            self.gemv(&Mat { n: SHORT, ..self.m.head }, sc.dh, sc.vocab, width);
+            SHORT
+        };
+        self.guess_head(width, vocab, token, host);
+    }
+
+    fn guess_head(&self, rows: usize, vocab: usize, token: Ptr, host: Ptr) {
+        let grid = ((vocab / 4096) as u32, rows as u32);
+        let args = Guess { logits: self.sc.vocab, red: self.sc.red, token, host, n: grid.0 as i32 };
+        self.main.launch(self.k.m_max, grid, 256, &args);
+        self.main.launch(self.k.m_sum, grid, 256, &args);
+        self.main.launch(self.k.m_pick, (1, grid.1), 1, &args);
+    }
+
     /// Before a draft step: the rare words that came since the last one. Only where the draft head has its 4-bit rows and the output head is plain
     /// Q8_0, as `d_few_own` reads it; elsewhere the list stays empty.
     fn hear(&mut self) {
@@ -1695,10 +2357,10 @@ impl Engine {
         let row = |p: Ptr, w: usize| p + ((n - 1) * w * 4) as Ptr;
         let keys = (at + n).min(SEEN);
         let a = AttnA { q: row(sc.aq, 4096), pos: keys as i32 - 1, t: 1, ..self.draft_attn(d, 0, 1) };
-        let g = groups(keys, 32);
+        let grid = value_grid((groups(keys, 32), 1));
         s.launch(k.a_dot, (groups(keys, DOTS), 1), 32, &AttnA { chunk: DOTS as i32, ..a });
         s.launch(k.a_soft, (16, 1), 256, &a);
-        s.launch(k.a_val, (g, 1), 32, &a);
+        s.launch(k.a_val, grid, 32, &a);
         s.launch(k.d_attn_sum, (16, 1), 256, &a);
         self.gemv(&d.attn.out, sc.o, sc.um, 1);
         let q = &d.moe;
@@ -1729,6 +2391,7 @@ impl Engine {
     fn draft(&mut self, input: u32, most: usize, _: (f32, [f32; ROWS])) -> (Ptr, Vec<(u32, f32)>) {
         self.hear();
         let m = self.m.clone();
+        if let Some(f) = &m.flash { return self.flash_draft(f, input, most); }
         let d = m.draft.as_ref().unwrap();
         let c = self.new_pairs(input);
         let gid = self.sc.token + 64;
@@ -1752,7 +2415,7 @@ impl Engine {
     }
     /// Before a pass with guesses from the text: the draft head still has to see the pairs of the last pass.
     fn draft_catch_up(&mut self, input: u32) {
-        if self.last_n == 0 { return; }
+        if self.last_n == 0 || self.m.flash.is_some() { return; }
         let (m, c) = (self.m.clone(), self.new_pairs(input));
         self.draft_in(m.draft.as_ref().unwrap(), self.pair_ids(), self.last_h, c, self.pairs);
         self.pairs += c;
@@ -1797,8 +2460,15 @@ impl Engine {
         t("latent up", 28, q.up.bytes(), &|| self.gemv(&q.up, sc.conv, sc.uu, 1));
         t("attention projection", 8, a.proj.bytes(), &|| self.gemv(&a.proj, sc.xa, sc.proj, 1));
         t("attention output", 8, a.out.bytes(), &|| self.gemv(&a.out, sc.o, sc.um, 1));
-        t("indexer score + top 2048", 8, 0, &|| { s.launch(self.kt.d_idx_score[0], (32, 1), 32, &AttnA { x: sc.iq, ..at }); self.top(sc.score, sc.list, 4096, 4096, 1, 1); });
-        t("dot + softmax + values", 8, 0, &|| { s.launch(k.a_dot, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.a_soft, (16, 1), 256, &at); s.launch(k.a_val, (64, 1), 32, &AttnA { list: sc.list, ..at }); s.launch(k.d_attn_sum, (16, 1), 256, &at); });
+        t("indexer score + top 2048", 8, 0, &|| { s.launch(self.kt.d_idx_score[0], index_grid(4096, 1), 32, &AttnA { x: sc.iq, ..at }); self.top(sc.score, sc.list, 4096, 4096, 1, 1); });
+        t("dot + softmax + values", 8, 0, &|| {
+            let a = AttnA { list: sc.list, ..at };
+            let grid = value_grid((64, 1));
+            s.launch(k.a_dot, (groups(TOPN, DOTS), 1), 32, &AttnA { chunk: DOTS as i32, ..a });
+            s.launch(k.a_soft, (16, 1), 256, &at);
+            s.launch(k.a_val, grid, 32, &a);
+            s.launch(k.d_attn_sum, (16, 1), 256, &at);
+        });
         t("dense up", 4, du.bytes(), &|| s.launch(self.kt.d_gemv_3072_act[0], (groups(du.n, 4), 1), 96, &Gemv { w: du.w, s: du.s, x: sc.xr, y: sc.hid, rows: du.n as i32 }));
         t("dense down", 4, dd.bytes(), &|| self.gemv(&dd, sc.hid, sc.us, 1));
         t("output head", 1, m.head.bytes(), &|| self.gemv(&m.head, sc.xa, sc.vocab, 1));
@@ -1841,16 +2511,16 @@ impl Engine {
         t("GDP recurrence", 64, 0.0, &|| { s.launch(k.p_gdp_blocks, (24, groups(n, 16)), 64, &x); s.launch(k.p_gdp_scan, (24, 4), 128, &x); });
         t("GDP norm", 64, 0.0, &|| s.launch(k.p_gdp_norm, (24, n as u32), 32, &x));
         t("GDP output", 64, mac(&g.out), &|| self.gemm(&g.out, sc.o, sc.um, n, false));
-        t("attention, all of it", 16, 0.0, &|| self.attention(&a, sc.xa, sc.um, 2048, n));
+        t("attention, all of it", 16, 0.0, &|| self.attention(&a, sc.xa, sc.um, self.kv_end, 2048, n));
         t("shared expert 1", 56, mac(&q.s1), &|| self.gemm(&q.s1, sc.xr, sc.inter, n, true));
         t("shared expert 2", 56, mac(&q.s2), &|| self.gemm(&q.s2, sc.inter, sc.us, n, false));
         t("latent up", 56, mac(&q.up), &|| self.gemm(&q.up, sc.lat, sc.uu, n, false));
         t("dense up", 8, mac(&du), &|| self.gemm(&du, sc.xr, sc.inter, n, true));
         t("dense down", 8, mac(&dd), &|| self.gemm(&dd, sc.inter, sc.us, n, false));
         // 160 experts with 128 tokens each = 20480 pairs = one chunk of 2048
-        for (name, wide, each) in [("routed experts, 128 each", false, 128), ("  128 tokens per group", true, 128), ("routed experts, 40 each", false, 40), ("  128 tokens per group", true, 40)] {
-            let shape = self.expert_shape(if wide { usize::MAX } else { 0 });
-            let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, per: shape.0, mark: 0, batches: vec![] };
+        for (name, wide, each) in [("routed experts, 128 each", false, 128), ("  256 threads per group", true, 128), ("routed experts, 40 each", false, 40), ("  256 threads per group", true, 40)] {
+            let shape = self.expert_pair(wide);
+            let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: self.opt.chunk * KX, per: shape.0, mark: 0, batches: vec![] };
             let mut i = 0u32;
             for e in 0..160 { let v: Vec<u32> = (0..each).map(|_| { i += 1; (i - 1) % (n * KX) as u32 }).collect(); w.add(&v, self.slot(30 + e * 7), e, None); }
             w.close(None);
@@ -1908,7 +2578,7 @@ impl Engine {
         let it = AttnA { x: sc.iq, kv: self.kv_end, q: 0, iw: sc.aiw, nw: 0, nb: 0, y: 0, score: sc.score, list: 0, dots: 0, part: 0, layer: a.layer as i32, pos: n as i32 - 1, t: 1, chunk: 32, stride: n as i32, eps: 1e-6 };
         if self.opt.kv != Kv::F16 { self.main.launch(self.kt.d_idx_score_l[0], (groups(n, 128), 1), 32, &self.less_args(it)); }
         else if let Some(sk) = self.sk { self.main.launch(sk.d_idx_score_s[0], (groups(n, 128), 1), 32, &self.spill_args(it)); }
-        else { self.main.launch(self.kt.d_idx_score[0], (groups(n, 128), 1), 32, &it); }
+        else { self.main.launch(self.kt.d_idx_score[0], index_grid(n, 1), 32, &it); }
         self.best(sc.score, sc.list, n, n, 1);
         self.main.sync();
         let get = |p: Ptr, bytes: usize| { let mut v = vec![0u32; bytes / 4]; self.main.copy_d2h(v.as_mut_ptr() as *mut u8, p, bytes); self.main.sync(); v };
@@ -1939,7 +2609,7 @@ impl Engine {
 
     /// Puts what the picture reader saw where the embeddings of the pictures' tokens would be, in a chunk from `pos` on.
     fn place_pictures(&self, pos: usize, t: usize) {
-        let rows = t.next_multiple_of(SUB).min(self.opt.chunk) / 2; // fit into sc.um
+        let rows = self.scratch_rows(t) / 2; // fit into sc.um
         for (at, p) in &self.pictures {
             let (mut i, end) = (pos.max(*at), (pos + t).min(at + p.tokens()));
             while i < end {
@@ -1956,8 +2626,136 @@ impl Engine {
     /// After a conversation came back from RAM: nothing more to do.
     fn restored(&self) {}
     /// Its positions simply count on, pictures or not.
-    fn turned(&mut self) {}
-    fn chunk(&mut self, ids: &[u32]) {
+    fn turned(&mut self) {
+        if let Some(f) = &self.m.flash {
+            f.start[self.selected].store(self.tokens.len(), Relaxed);
+            f.ready[self.selected].store(self.tokens.len(), Relaxed);
+        }
+    }
+    // Each prompt can span several recurrent steps. Only the last
+    // output of each sequence is its state at the chunk boundary.
+    fn final_states(&self) -> impl Iterator<Item = (&Span, Ptr)> {
+        let mut step = self.ring;
+        self.packed.iter().map(move |r| {
+            step = (step + r.len.div_ceil(SUB)) % RING;
+            (r, self.state[step])
+        })
+    }
+
+    // Lend the recurrent ring to decode, preserving just the completed
+    // layers. Later layers still need the old state of this conversation.
+    fn keep_layers(&self, first: usize, end: usize) {
+        if first == end { return; }
+        for (r, from) in self.final_states() {
+            for (base, stride) in [(0, CONV), (32 * CONV, SSM)] {
+                let at = (base + first * stride) as Ptr;
+                self.main.copy_d2d(r.state + at, from + at, (end - first) * stride);
+            }
+        }
+    }
+
+    // Uncommitted KV belongs exclusively to each prompt. Leave the last
+    // committed state untouched so a cancelled or evicted reader can
+    // always restart safely. Only the current residuals and mixer outputs
+    // need protection when the next prompt borrows the arena.
+    fn pause_read(&mut self, t: usize, block: usize, mixer: usize, ends: &[usize]) -> bool {
+        let size = t * 3 * H * 4;
+        let bytes = size + self.packed.len().max(1) * STATE;
+        let start = self.sc.st;
+        if self.parking_left() < bytes || start + bytes as Ptr > self.scratch_end() { return false; }
+        assert!(start >= self.slot(self.n_slots));
+        self.main.sync();
+        self.trim_parked(self.parking_left() - bytes);
+        let mut parts = vec![];
+        let steps = if self.packed.is_empty() {
+            self.main.copy_d2d(start + size as Ptr, self.prompt_state, STATE);
+            parts.push(PendingRead { slot: self.selected, cancel: self.cancel.clone(), offset: 0, len: t, state: size });
+            Some(ends.to_vec())
+        } else {
+            for (j, (r, from)) in self.final_states().enumerate() {
+                let state = size + j * STATE;
+                self.main.copy_d2d(start + state as Ptr, from, STATE);
+                let cancel = self.peers[r.slot].as_ref().map_or(&self.cancel, |p| &p.cancel);
+                parts.push(PendingRead { slot: r.slot, cancel: cancel.clone(), offset: r.offset, len: r.len, state });
+            }
+            None
+        };
+        let image = PromptImage::Device { start, bytes, slots: self.n_slots };
+        let moe = self.m.blocks[..block].iter().filter(|blk| matches!(blk.ffn, Ffn::Moe(_))).count();
+        self.in_progress = Some(PartialRead { parts, block, mixer, moe, ends: steps, image });
+        true
+    }
+
+    fn restore_read(&self, p: &PartialRead, t: usize) {
+        let read = |dst, offset: usize, bytes: usize| {
+            if bytes == 0 { return; }
+            assert!(offset + bytes <= p.image.len());
+            match &p.image {
+                PromptImage::Device { start, .. } => self.main.copy_d2d(dst, start + offset as Ptr, bytes),
+                PromptImage::Host(v) => self.main.copy_h2d(dst, v[offset..].as_ptr(), bytes),
+            }
+        };
+        // Copy states first since one of the residual moves may reuse
+        // their original range. Restore the remaining sequence(s) in
+        // source order even when some requests have left the batch.
+        let mut moves = Vec::new();
+        let mut consumed = 0;
+        assert_eq!(p.parts.len(), self.packed.len().max(1));
+        for (j, r) in p.parts.iter().enumerate() {
+            let cancel = self.peers[r.slot].as_ref().map_or(&self.cancel, |q| &q.cancel);
+            assert!(Arc::ptr_eq(&r.cancel, cancel));
+            if let Some(span) = self.packed.get(j) {
+                assert_eq!((r.slot, r.len, consumed), (span.slot, span.len, span.offset));
+                for (base, stride) in [(0, CONV), (32 * CONV, SSM)] {
+                    read(span.state + base as Ptr, r.state + base, p.mixer * stride);
+                }
+            } else {
+                assert_eq!(r.slot, self.selected);
+                read(self.prompt_state, r.state, STATE);
+            }
+            let row = 3 * H * 4;
+            let to = self.sc.st + (consumed * row) as Ptr;
+            if let PromptImage::Device { start, .. } = p.image {
+                moves.push((to, start + (r.offset * row) as Ptr, r.len * row));
+            } else {
+                read(to, r.offset * row, r.len * row);
+            }
+            consumed += r.len;
+        }
+        assert_eq!(consumed, t);
+        move_parts(&moves, |to, from, bytes| self.main.copy_d2d(to, from, bytes));
+        if matches!(p.image, PromptImage::Host(_)) { self.main.sync(); }
+    }
+
+    /// Yield only after a complete layer, with all host routing and scratch
+    /// consumers finished. The prompt owns its arena range for the whole turn.
+    fn between_layers(&mut self, turns: &mut Turns) {
+        let (reader, scratch) = (self.selected, self.sc);
+        self.main.sync();
+        self.back.sync();
+        {
+            let g = self.svc.cache.lock().unwrap();
+            self.push_table(&g.0);
+        }
+        self.during_prompt = true;
+        let prompts = std::mem::take(&mut self.packed);
+        let stats = self.decode(&mut turns.lanes);
+        turns.passes += 1;
+        if turns.lanes.len() > 1 { turns.batches += 1; }
+        for (total, delta) in turns.stats.iter_mut().zip(stats) {
+            total.passes += delta.passes;
+            total.guesses += delta.guesses;
+            total.right += delta.right;
+        }
+        turns.lanes.retain(|l| l.remaining > 0);
+        self.end_batch();
+        self.during_prompt = false;
+        self.select(reader);
+        self.packed = prompts;
+        self.sc = scratch;
+    }
+
+    fn chunk(&mut self, ids: &[u32], shared: usize, mut turns: Option<&mut Turns>) {
         let m = self.m.clone();
         let t = ids.len();
         let pos = self.tokens.len();
@@ -1965,19 +2763,79 @@ impl Engine {
         let s = self.main;
         let eps = m.eps;
         for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }
-        s.launch(k.d_embed, (t as u32, 1), 96, &Embed { table: m.embed_dev, ids: p(self.h_ids), st: self.sc.st });
-        self.place_pictures(pos, t);
-        let (r1, r2) = self.next_reads(&m, 0);
+        let resume = self.in_progress.as_ref().is_some_and(|p| p.holds(self.selected));
+        let (mut start, mut gi, mut prior) = (0, 0, None);
+        if resume {
+            let p = self.in_progress.take().unwrap();
+            assert!(turns.is_some());
+            self.restore_read(&p, t);
+            (start, gi, prior) = (p.block, p.mixer, p.ends);
+        } else {
+            s.launch(k.d_embed, (t as u32, 1), 96, &Embed { table: m.embed_dev, ids: p(self.h_ids), st: self.sc.st });
+            self.place_pictures(pos, t);
+        }
+        let (r1, r2) = self.next_reads(&m, start);
         self.wide(k.p_wide, t, None, r1, r2);
         let ring0 = self.ring;
-        let subs = t.div_ceil(SUB);
-        let mut gi = 0;
+        let mixed = !m.store.on_ssd && turns.as_ref().is_some_and(|q| !q.lanes.is_empty());
+        let joint = !self.packed.is_empty() && (mixed || resume);
+        let flexible = turns.is_some() && self.packed.is_empty();
+        let mut saved_layers = gi;
+        // A shared read can end just *after* the start of a heading
+        // ("Region 1" vs "Region 2"). Keep a state just before it too.
+        // An edit to the heading can otherwise invalidate the whole fork.
+        // Mixed and resumed reads have lent their intermediate ring states
+        // to other turns and cannot publish those states.
+        let fork = flexible && shared == t && self.opt.checkpoints >= self.opt.parallel + 2;
+        let spare = if mixed || resume || !self.opt.tail_checkpoint || !self.pictures.is_empty() {
+            0
+        } else if fork { 2 } else if self.last_chunk { self.spare.len() } else { 0 };
+        // Expert and dense layers see all rows. Both mixers restart at
+        // every prompt boundary, including in the middle of a tile.
+        let left = self.packed.first().map_or(t, |r| r.len);
+        let (mut ends, save) = if let Some(ends) = prior { (ends, 0) }
+            else { recurrent_steps(left, if !self.packed.is_empty() { 0 } else { spare }, shared, pos) };
+        // Inserting a tool boundary can move the saved steps or coincide
+        // with one of them. The first saved position stays the same.
+        let tail = ends[ends.len() - 1 - save];
+        // Only a fresh, uninterrupted reader owns the intermediate states.
+        // A paused read retains its partition but cannot publish those states.
+        let tool = if pos == 0 && flexible && !mixed && !resume && !fork && self.opt.tail_checkpoint
+            && self.pictures.is_empty() && self.opt.checkpoints >= self.opt.parallel + save + 2 {
+            tool_checkpoint(ids, &mut ends)
+        } else { None };
+        // A long history can fill every host buffer with chunk boundaries.
+        // Recycle an interior checkpoint through the normal eviction rule,
+        // which protects the newest state of each other slot.
+        let turn = if self.last_chunk && flexible && !mixed && !resume && !fork
+            && self.opt.tail_checkpoint && self.pictures.is_empty() && !self.m.store.on_ssd
+            && self.opt.checkpoints >= self.opt.parallel + save + 3
+            && (self.spare.len() >= save + 2 + usize::from(tool.is_some())
+                || (save == 0 && self.opt.checkpoints >= 2*self.opt.parallel)) {
+            turn_checkpoint(ids, pos, &mut ends)
+        } else { None };
+        let first_steps = ends.len();
+        let mut partitions = Vec::new();
+        for r in self.packed.iter().skip(1) {
+            let end = r.offset + r.len;
+            ends.extend((r.offset + SUB..end).step_by(SUB).chain([end]));
+            partitions.push((r.slot, (ring0 + ends.len()) % RING));
+        }
+        let recurrent = ends.len();
+        // At most a full turn of the ring. Each layer has its own slice of
+        // each state and reads its input before the last step can reuse it.
+        debug_assert!(recurrent <= RING);
         let host0 = Instant::now();
+        let mut last_turn = host0;
         self.stamp("");
-        let attn_layers: Vec<(usize, usize)> = m.blocks.iter().enumerate().filter_map(|(b, blk)| if let Mixer::Attn(a) = &blk.mixer { Some((b, a.layer)) } else { None }).collect();
+        let attn_layers: Vec<_> = if self.stage_bufs[0] == 0 { vec![] } else {
+            m.blocks.iter().enumerate().skip(start).filter_map(|(b, blk)| match &blk.mixer {
+                Mixer::Attn(a) => Some((b, a.layer)), _ => None,
+            }).collect()
+        };
         if let Some(&(_, l0)) = attn_layers.first() { self.prefetch_layer(l0, 0); }
         let mut attn_at = 0usize;
-        for (b, blk) in m.blocks.iter().enumerate() {
+        for (b, blk) in m.blocks.iter().enumerate().skip(start) {
             let mut seq = 0;
             if let Ffn::Moe(q) = &blk.ffn {
                 let sc = &self.sc;
@@ -2002,15 +2860,34 @@ impl Engine {
                 attn_at += 1;
             }
             let sc = &self.sc;
+            let gdp = matches!(blk.mixer, Mixer::Gdp(_));
+            let subs = if gdp || !self.packed.is_empty() { recurrent } else { t.div_ceil(SUB) };
             for j in 0..subs {
-                let (o, n) = (j * SUB, SUB.min(t - j * SUB));
+                let (o, n) = if gdp || !self.packed.is_empty() {
+                    let start = if j == 0 { 0 } else { ends[j - 1] };
+                    (start, ends[j] - start)
+                } else { (j * SUB, SUB.min(t - j * SUB)) };
+                let owner = self.packed.iter().find(|r| o >= r.offset && o < r.offset + r.len);
                 let x = sc.xa + (o * H * 2) as Ptr;
                 let um = sc.um + (o * H * 2) as Ptr;
                 match &blk.mixer {
                     Mixer::Gdp(g) => {
                         self.gemm(&g.proj, x, sc.proj, n, false);
                         self.stamp("linear attention, projection");
-                        let (from, to) = (self.state[(ring0 + j) % RING], self.state[(ring0 + j + 1) % RING]);
+                        let (from, to) = if joint {
+                            let from = owner.filter(|r| r.offset == o).map_or(self.state[(self.ring+j) % RING], |r| r.state);
+                            (from, self.state[(self.ring+j+1) % RING])
+                        } else if flexible {
+                            // Finishing each layer in a dedicated state
+                            // leaves the ring free for any number of turns.
+                            let from = self.state[(self.ring + j) % RING];
+                            let to = if j+1 == recurrent { self.prompt_state }
+                                else { self.state[(self.ring + j+1) % RING] };
+                            (from, to)
+                        } else {
+                            let from = owner.filter(|r| o == r.offset).map_or(self.state[(ring0 + j) % RING], |r| r.state);
+                            (from, self.state[(ring0 + j + 1) % RING])
+                        };
                         let (c, z) = ((gi * CONV) as Ptr, (32 * CONV + gi * SSM) as Ptr);
                         let a = PGdp { x: sc.proj, c: sc.conv, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, conv_in: from + c, conv_out: to + c, ssm_in: from + z, ssm_out: to + z, o: sc.o, t: n as i32, eps, prep: sc.inter };
                         s.launch(k.p_conv, (66, groups(n, CONV_T)), 256, &a);
@@ -2026,10 +2903,14 @@ impl Engine {
                         self.gemm(&g.out, sc.o, um, n, false);
                         self.stamp("linear attention, output");
                     }
-                    Mixer::Attn(a) => { self.attention(a, x, um, pos + o, n); self.stamp("attention"); }
+                    Mixer::Attn(a) => {
+                        let (kv, start) = owner.map_or((self.kv_end, pos + o), |r| (r.kv, r.pos + o - r.offset));
+                        self.attention(a, x, um, kv, start, n);
+                        self.stamp("attention");
+                    }
                 }
             }
-            if matches!(blk.mixer, Mixer::Gdp(_)) { gi += 1; }
+            if gdp { gi += 1; }
             let (r1, r2) = self.next_reads(&m, b + 1);
             let sc = &self.sc;
             let xf = sc.xr;
@@ -2065,39 +2946,89 @@ impl Engine {
                     self.wide(k.p_wide, t, Some((sc.us, sc.uu, &blk.fwrite)), r1, r2);
                 }
             }
+            self.flash_tap(b, pos, t, 2);
             self.stamp(if matches!(blk.ffn, Ffn::Dense(..)) { "dense" } else { "wide" });
             if b % 8 == 7 { self.flush(); }
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot {
+                pacer.tick(s);
+                self.stamp("thermal pacing");
+            }
+            if let Some(turns) = turns.as_deref_mut().filter(|_| !joint && b+1 < m.blocks.len()) {
+                if flexible && self.cancel.load(Relaxed) {
+                    turns.interrupted = true;
+                    return;
+                }
+                let pending = turns.arrivals.is_some_and(|(active, seen)| active.load(Relaxed) > seen);
+                if pending && t >= 1024 && b+2 < m.blocks.len() && self.in_progress.is_none()
+                    && self.pause_read(t, b+1, gi, &ends)
+                {
+                    turns.interrupted = true;
+                    return;
+                }
+            }
+            if let Some(turns) = turns.as_deref_mut().filter(|r| mixed && !r.lanes.is_empty()) {
+                let higher = turns.lanes.iter().any(|l| l.priority > turns.priority);
+                let limit_ms = if higher { 25 } else { 40 };
+                if b+1 < m.blocks.len() && last_turn.elapsed().as_millis() >= limit_ms {
+                    if joint { self.keep_layers(saved_layers, gi); saved_layers = gi; }
+                    self.between_layers(turns);
+                    last_turn = Instant::now();
+                }
+            }
         }
-        self.ring = (ring0 + subs) % RING;
+        if joint {
+            self.keep_layers(saved_layers, gi);
+        } else if flexible {
+            std::mem::swap(&mut self.state[self.ring], &mut self.prompt_state);
+        } else {
+            self.ring = (ring0 + first_steps) % RING;
+            for (slot, end) in partitions {
+                std::mem::swap(&mut self.peers[slot].as_mut().unwrap().state, &mut self.state[end]);
+            }
+        }
+        if mixed {
+            for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }
+        }
         let t1 = Instant::now();
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();
+        // KV is already in place. Save in increasing order before decode reuses these slots.
+        for (j, &end) in ends[..first_steps - 1].iter().enumerate() {
+            let base = tool == Some(end);
+            if base || end >= tail || turn == Some(end) {
+                self.mark_at(pos + end, (ring0 + j + 1) % RING, base);
+            }
+        }
         self.report_stamps(t, host0.elapsed().as_secs_f64());
         let svc = self.svc.clone();
         let g = svc.cache.lock().unwrap();
         self.push_table(&g.0);
     }
 
-    fn attention(&self, a: &Attn, x: Ptr, um: Ptr, pos: usize, n: usize) {
+    fn attention(&self, a: &Attn, x: Ptr, um: Ptr, kv: Ptr, pos: usize, n: usize) {
         let (k, s, sc) = (self.k, self.main, &self.sc);
         self.gemm(&a.proj, x, sc.proj, n, false);
         let end = pos + n;
-        let base = AttnA { x: sc.proj, kv: self.kv_end, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32, pos: pos as i32, t: n as i32, chunk: 64, stride: end as i32, eps: 1e-6 };
+        let base = AttnA { x: sc.proj, kv, q: sc.aq, iw: sc.aiw, nw: a.kw, nb: a.kb, y: sc.o, score: sc.score, list: 0, dots: sc.dots, part: sc.apart, layer: a.layer as i32, pos: pos as i32, t: n as i32, chunk: 64, stride: end as i32, eps: 1e-6 };
         let less = k.less(self.opt.kv);
+        let tiles = prompt_kind() == Prompt::Tiles;
+        let query_bytes = if tiles && less.is_none() { 2 } else { 4 };
         if let Some(l) = less { s.launch(l.p_prep, (n as u32, 1), 256, &self.less_args(base)); }
-        else if let Some(sk) = self.sk { s.launch(sk.p_prep_s, (n as u32, 1), 256, &self.spill_args(base)); }
-        else { s.launch(k.p_attn_prep, (n as u32, 1), 256, &base); }
+        else if let Some(sk) = self.sk { s.launch(if tiles { sk.p_prep_tiles_s } else { sk.p_prep_s }, (n as u32, 1), 256, &self.spill_args(base)); }
+        else { s.launch(if tiles { k.p_prep_tiles } else { k.p_attn_prep }, (n as u32, 1), 256, &base); }
         if end > TOPN {
             s.launch(k.p_idx_norm, (n as u32, 1), 256, &AttnA { x, nw: a.qw, nb: a.qb_b, y: um, ..base }); // um is free until the output
             self.gemm(&a.qb, um, sc.iq, n, false);
         }
         self.stamp("attention, projections");
-        let deep = pos >= SIFT_FROM && end <= Sift::SEG * Sift::SEGS && prompt_kind() == Prompt::Tiles && self.sk.is_none() && sifting();
+        // The search for `many` tokens at once serves several batches. sc.dots is free until then.
+        let (many, split) = if pos >= SIFT_FROM && end <= Sift::SEG * Sift::SEGS && tiles && self.sk.is_none() && sifting() {
+            Sift::tokens(sc.score_len * 4, sc.abatch * (16 * TOPN + 64 * 4096) * 4, end)
+        } else { (0, false) };
+        let deep = many > 0;
         let batch = if deep { sc.abatch } else { sc.abatch.min(sc.score_len / end).max(1) };
-        // deep in a chat: the search for `many` tokens at once, whose lists serve several batches. sc.dots and the rest of its buffer are free until then
-        let (many, split) = if deep { Sift::tokens(sc.score_len * 4, sc.abatch * (16 * TOPN + 64 * 4096) * 4, end) } else { (0, false) };
         let mut lists = 0..0;
-        let tiles = prompt_kind() == Prompt::Tiles;
         let mut next = 0;
         while next < n {
             let o = next;
@@ -2122,7 +3053,7 @@ impl Engine {
             next += c;
             let last = pos + o + c;
             let off = |b: Ptr, per: usize| b + (o * per) as Ptr;
-            let mut t = AttnA { q: off(sc.aq, 4096 * 4), iw: off(sc.aiw, 16), y: off(sc.o, 4096 * 2), pos: (pos + o) as i32, t: c as i32, ..base };
+            let mut t = AttnA { q: off(sc.aq, 4096 * query_bytes), iw: off(sc.aiw, 16), y: off(sc.o, 4096 * 2), pos: (pos + o) as i32, t: c as i32, ..base };
             if last > TOPN {
                 let x = AttnA { x: off(sc.iq, 1024), ..t };
                 if deep {
@@ -2166,7 +3097,7 @@ impl Engine {
                 s.launch(if tiles { k.p_dot_tiles } else { k.a_dot }, g, 32, &t);
                 self.stamp("attention, keys");
                 s.launch(k.a_soft, (16, c as u32), 256, &t);
-                s.launch(k.a_val, g, 32, &t);
+                s.launch(k.a_val, value_grid(g), 32, &t);
                 s.launch(k.p_attn_sum, (16, c as u32), 256, &t);
                 self.stamp("attention, softmax and values");
             }
@@ -2200,9 +3131,41 @@ impl Engine {
     }
     /// After a chunk of the prompt: the draft head sees its last pairs.
     fn prompt_pairs(&mut self, ids: &[u32], at: usize, t: usize) {
+        if self.m.flash.is_some() {
+            self.last_n = 1;
+            for r in self.packed.iter().skip(1) { self.peers[r.slot].as_mut().unwrap().last_n = 1; }
+            return;
+        }
         if let Some(d) = &self.m.clone().draft {
             // the draft head sees the last SEEN pairs of the prompt
             self.wide(self.k.d_wide, t, None, Some((self.sc.xa, &self.m.head_read)), None);
+            if !self.packed.is_empty() {
+                // All hidden rows are in xa. Never pair the last row of one
+                // prompt with the first token of its neighbour.
+                self.main.sync();
+                let bytes = H * 4;
+                let original = self.sc.dkv;
+                for i in 0..self.packed.len() {
+                    let r = self.packed[i];
+                    let end = r.offset + r.len;
+                    let dest = if i == 0 {
+                        (self.last_h, self.last_n) = (self.small.xa, 1);
+                        self.last_h
+                    } else {
+                        let p = self.peers[r.slot].as_mut().unwrap();
+                        (p.last_h, p.last_n) = (p.xa, 1);
+                        std::mem::swap(&mut self.pairs, &mut p.pairs);
+                        self.sc.dkv = p.dkv;
+                        p.xa
+                    };
+                    self.main.copy_d2d(dest, self.sc.xa + ((end - 1) * bytes) as Ptr, bytes);
+                    self.many_pairs(d, r.offset.max(end.saturating_sub(SEEN)), end-1);
+                    if i != 0 { std::mem::swap(&mut self.pairs, &mut self.peers[r.slot].as_mut().unwrap().pairs); }
+                }
+                self.sc.dkv = original;
+                self.main.sync();
+                return;
+            }
             let st = ids.len().saturating_sub(SEEN).max(at) - at;
             self.many_pairs(d, st, t - 1);
             if at + t == ids.len() {
@@ -2247,6 +3210,13 @@ mod layout_tests {
         }
     }
     use super::*;
+    #[test] fn long_search_splits_short_prompts_or_skips_tiny_buffers() {
+        let dots = ABATCH * (16 * TOPN + 64 * 4096) * 4;
+        let (n, split) = Sift::tokens(64 << 20, dots, 524288);
+        assert!(n > 0 && split);
+        assert_eq!(Sift::tokens(0, dots, 524288).0, 0);
+        assert_eq!(Sift::tokens(64 << 20, 0, 524288).0, 0);
+    }
     #[test] fn streamed_layout_sums_to_full_block() {
         assert_eq!(KV_KV_BLOCK + KV_IDX_BLOCK, KV_BLOCK);
         assert_eq!((KV_KV_BLOCK, KV_IDX_BLOCK), (32 << 20, 8 << 20));
@@ -2282,7 +3252,7 @@ mod layout_tests {
     #[test] fn rare_words_are_heard_once_in_every_chat() {
         let mut ids = vec![0u32; EXTRA];
         let (mut near, mut l, few) = (Near::over(ids.as_mut_ptr()), Lookup::default(), FEW as u32);
-        l.sources(vec![vec![5, few + 1]]);
+        l.sources(&[5, few + 1, u32::MAX]);
         l.start(&[1, few + 2], 3);
         near.hear(&mut l);
         assert_eq!((near.n, l.heard), (2, [3, 3])); // a text and its end
@@ -2290,7 +3260,7 @@ mod layout_tests {
         near.hear(&mut l);
         assert_eq!((near.n, l.heard), (3, [4, 3]));
         // another chat, the same up to its first word: what comes after that is looked through again, and the old words stay
-        l.sources(vec![]);
+        l.sources(&[]);
         l.start(&[1, few + 4], few + 5);
         assert_eq!(l.heard, [1, 0]);
         near.hear(&mut l);

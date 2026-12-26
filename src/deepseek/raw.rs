@@ -501,17 +501,23 @@ mod w256 {
         [w(0, _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24)), w(1, _mm256_setr_epi32(23, 22, 21, 20, 19, 18, 17, 16)),
          w(2, _mm256_setr_epi32(15, 14, 13, 12, 11, 10, 9, 8)), w(3, _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0))]
     }
+    #[inline]
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn open_row<const TY: u32>(mut p: *const u8, kb: usize, row: &mut [Open; LONGEST]) -> *const u8 {
+        for b in 0..kb {
+            _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(AHEAD) as _);
+            _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(AHEAD + 64) as _);
+            open::<TY>(p, row.get_unchecked_mut(b));
+            p = p.add(block(TY));
+        }
+        p
+    }
     #[target_feature(enable = "avx2,fma,f16c")]
     pub unsafe fn rows<const TY: u32>(m: *const u8, kb: usize, r0: usize, r1: usize, x: *const f32, out: *mut f32) {
         let (t, mut row) = (tables(), [EMPTY; LONGEST]);
         let mut p = m.add(r0 * kb * block(TY));
         for r in r0..r1 {
-            for b in 0..kb {
-                _mm_prefetch::<_MM_HINT_T0>(p.add(AHEAD) as _);
-                _mm_prefetch::<_MM_HINT_T0>(p.add(AHEAD + 64) as _);
-                open::<TY>(p, row.get_unchecked_mut(b));
-                p = p.add(block(TY));
-            }
+            p = open_row::<TY>(p, kb, &mut row);
             let mut a = [_mm256_setzero_ps(); 8];
             for b in 0..kb {
                 let o = row.get_unchecked(b);
@@ -525,6 +531,48 @@ mod w256 {
             }
             *out.add(r - r0) = sum16(add2(add2([a[0], a[1]], [a[2], a[3]]), add2([a[4], a[5]], [a[6], a[7]])));
         }
+    }
+    // Two to six inputs can share decoded weights. Keep one group of 16
+    // partial sums per input live at a time (up to 12 YMM registers).
+    // Visit every fourth group in order, then reduce as in rows.
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn batch<const TY: u32, const N: usize>(m: *const u8, kb: usize, r0: usize, r1: usize, x: &[*const f32; N], y: &[*mut f32; N]) {
+        let (t, mut row) = (tables(), [EMPTY; LONGEST]);
+        let mut p = m.add(r0 * kb * block(TY));
+        for r in r0..r1 {
+            p = open_row::<TY>(p, kb, &mut row);
+            let mut parts = [[[_mm256_setzero_ps(); 2]; N]; 4];
+            for b in 0..kb {
+                for half in 0..2 {
+                    macro_rules! evaluate {
+                        ($p:literal) => {{
+                            let mut a = parts[half * 2 + $p];
+                            for c in (half..8).step_by(2) {
+                                let w = weights::<TY>(row.get_unchecked(b), t, c);
+                                for l in 0..2 {
+                                    let j = 2 * $p + l;
+                                    let off = b * 256 + c * 32 + j * 8;
+                                    for i in 0..N { a[i][l] = _mm256_fmadd_ps(w[j], _mm256_loadu_ps(x[i].add(off)), a[i][l]); }
+                                }
+                            }
+                            parts[half * 2 + $p] = a;
+                        }};
+                    }
+                    evaluate!(0);
+                    evaluate!(1);
+                }
+            }
+            for i in 0..N {
+                *y[i].add(r - r0) = sum16(add2(add2(parts[0][i], parts[1][i]), add2(parts[2][i], parts[3][i])));
+            }
+        }
+    }
+    #[target_feature(enable = "avx2,fma,f16c")]
+    pub unsafe fn few<const TY: u32>(m: *const u8, kb: usize, r0: usize, r1: usize, x: &[*const f32], y: &[*mut f32]) {
+        macro_rules! run {
+            ($n:literal) => { batch::<TY, $n>(m, kb, r0, r1, x.try_into().unwrap(), y.try_into().unwrap()) };
+        }
+        match x.len() { 2 => run!(2), 3 => run!(3), 4 => run!(4), 5 => run!(5), 6 => run!(6), _ => unreachable!() }
     }
     #[target_feature(enable = "avx2,fma,f16c")]
     pub unsafe fn gemm<const TY: u32>(m: *const u8, kb: usize, r0: usize, r1: usize, x: &[*const f32], y: &[*mut f32], sums: &mut Vec<__m256>) {
@@ -572,7 +620,16 @@ pub fn bytewise(ty: u32) -> bool { static B: OnceLock<bool> = OnceLock::new(); *
 /// row r0. The bits do not depend on how many tokens there are, up to FEW of them.
 pub unsafe fn rows(ty: u32, m: &[(*const u8, &[*mut f32])], k: usize, r0: usize, r1: usize, x: &[*const f32]) {
     assert!(k / 256 <= LONGEST && x.len() <= FEW);
-    if !wide() { for (m, y) in m { if let ([x], [y]) = (x, y) { by_type!(ty, w256::rows(*m, k / 256, r0, r1, *x, *y)) } else { gemm(ty, *m, k, r0, r1, x, y) } } return; }
+    if !wide() {
+        for (m, y) in m {
+            if let ([x], [y]) = (x, y) {
+                by_type!(ty, w256::rows(*m, k / 256, r0, r1, *x, *y));
+            } else if !x.is_empty() {
+                by_type!(ty, w256::few(*m, k / 256, r0, r1, x, y));
+            }
+        }
+        return;
+    }
     thread_local! { static X: std::cell::RefCell<Vec<__m512>> = const { std::cell::RefCell::new(vec![]) }; }
     X.with(|v| {
         let v = &mut *v.borrow_mut();
@@ -615,7 +672,7 @@ pub mod tests {
         for ty in ALL { for kb in [9, 20] {
             let (n, k) = (37, kb * 256);
             let m = made_up(ty, n, kb, &mut next);
-            let xs: Vec<Vec<f32>> = (0..5).map(|_| (0..k).map(|_| (next() % 20001) as f32 / 1000.0 - 10.0).collect()).collect();
+            let xs: Vec<Vec<f32>> = (0..FEW).map(|_| (0..k).map(|_| (next() % 20001) as f32 / 1000.0 - 10.0).collect()).collect();
             let mut got = vec![0f32; n - 2];
             unsafe { rows(ty, &[(m.as_ptr(), &[got.as_mut_ptr()])], k, 2, n, &[xs[0].as_ptr()]) };
             for r in 2..n {
@@ -623,12 +680,37 @@ pub mod tests {
                 let (sum, size) = w.iter().zip(&xs[0]).fold((0f64, 0f64), |a, (w, x)| (a.0 + w * *x as f64, a.1 + (w * *x as f64).abs()));
                 assert!(size > 0.0 && (sum - got[r - 2] as f64).abs() < size * 2e-7, "type {ty}, row {r}: {} instead of {sum}", got[r - 2]);
             }
-            // many at once, to the bit
-            let mut many = vec![vec![0f32; n - 2]; 5];
-            unsafe { rows(ty, &[(m.as_ptr(), &many.iter_mut().map(|y| y.as_mut_ptr()).collect::<Vec<_>>())], k, 2, n, &xs.iter().map(|x| x.as_ptr()).collect::<Vec<_>>()) };
-            for (x, y) in xs.iter().zip(&many) {
-                unsafe { rows(ty, &[(m.as_ptr(), &[got.as_mut_ptr()])], k, 2, n, &[x.as_ptr()]) };
-                assert!(got.iter().zip(y).all(|(a, b)| a.to_bits() == b.to_bits()), "type {ty}: one vector and many differ");
+            // Exercise every decode width, including an odd number of rows
+            // and a nonzero starting row, with the same FP32 reduction.
+            for count in 2..=FEW {
+                let mut many = vec![vec![0f32; n - 2]; count];
+                let inputs: Vec<_> = xs[..count].iter().map(|x| x.as_ptr()).collect();
+                let outputs: Vec<_> = many.iter_mut().map(|y| y.as_mut_ptr()).collect();
+                unsafe { rows(ty, &[(m.as_ptr(), &outputs)], k, 2, n, &inputs) };
+                for (x, y) in xs.iter().zip(&many) {
+                    unsafe { rows(ty, &[(m.as_ptr(), &[got.as_mut_ptr()])], k, 2, n, &[x.as_ptr()]) };
+                    assert!(got.iter().zip(y).all(|(a, b)| a.to_bits() == b.to_bits()), "type {ty}: one vector and {count} differ");
+                }
+            }
+        } }
+    }
+    #[test] fn avx2_batches_match_gemm() {
+        if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")) { return; }
+        let mut next = dice(91);
+        for ty in ALL { for kb in [9, 20] {
+            let m = made_up(ty, 23, kb, &mut next);
+            let xs: Vec<Vec<f32>> = (0..FEW).map(|_| (0..kb * 256).map(|_| (next() % 20001) as f32 * 0.001 - 10.0).collect()).collect();
+            let x: Vec<_> = xs.iter().map(|x| x.as_ptr()).collect();
+            let mut reference = [[0f32; 21]; FEW];
+            let y = reference.each_mut().map(|r| r.as_mut_ptr());
+            unsafe { by_type!(ty, w256::gemm(m.as_ptr(), kb, 1, 22, &x, &y, &mut vec![])); }
+            for n in 2..=FEW {
+                let mut got = [[0f32; 21]; FEW];
+                let y = got.each_mut().map(|r| r.as_mut_ptr());
+                unsafe { by_type!(ty, w256::few(m.as_ptr(), kb, 1, 22, &x[..n], &y[..n])); }
+                for i in 0..n {
+                    assert_eq!(got[i].map(f32::to_bits), reference[i].map(f32::to_bits), "type {ty}, {kb} blocks, {n} vectors");
+                }
             }
         } }
     }

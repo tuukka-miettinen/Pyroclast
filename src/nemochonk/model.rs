@@ -82,6 +82,7 @@ pub const FEW: usize = 131072;
 pub const SHORT: usize = 32768;
 
 pub struct Model {
+    pub flash: Option<super::engine::Flash>,
     pub draft: Option<Draft>,
     pub blocks: Vec<Block>,
     pub head: Mat,
@@ -375,7 +376,7 @@ impl Model {
         let draft = match draft { None => None, Some(g) => { let (mut d, n, jobs, kinds) = Draft::load(g, threads, way, l.round)?; l.kinds.extend(kinds); vram += n; later[1] = jobs; if roomy { d.few = Some(if any || few_bits && head.s & FEW_BITS != 0 { few_of(&l.s, l.g, threads, &mut vram)? } else { few(&l.s, &head, threads, &mut vram) }); } Some(d) } };
         let eps = match g.meta.get("nemochonk.attention.layer_norm_rms_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-5 };
         let ctx = g.int("nemochonk.context_length").unwrap_or(1 << 20) as usize;
-        Ok(Model { draft, blocks, head, head_read, embed_dev, store: Store::none(), names: vec![], source: None, later, host, eps, ctx, vram, any: any || few_bits, iq: few_bits, classes: if few_bits { classes(&l.kinds) } else if any { Sizes::of(&l.kinds.iter().map(|&k| mix::used(k as usize)).collect::<Vec<_>>()) } else { (vec![], Sizes::one(SLOT)) }, kinds: l.kinds })
+        Ok(Model { flash: None, draft, blocks, head, head_read, embed_dev, store: Store::none(), names: vec![], source: None, later, host, eps, ctx, vram, any: any || few_bits, iq: few_bits, classes: if few_bits { classes(&l.kinds) } else if any { Sizes::of(&l.kinds.iter().map(|&k| mix::used(k as usize)).collect::<Vec<_>>()) } else { (vec![], Sizes::one(SLOT)) }, kinds: l.kinds })
     }
     /// The plan of the blocks, the head and what the head reads; `l` then has the jobs that load it all.
     fn plan(l: &mut Loader) -> Result<(Vec<Block>, Mat, ReadOp), String> {

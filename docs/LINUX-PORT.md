@@ -1,5 +1,9 @@
 # Linux port
 
+> This report describes the original upstream Fedora port. For this fork, see
+> [Linux setup](../LINUX.md) and [runtime and build options](../LINUX.md#implementation).
+> Buffered reads and GdkPixbuf are the defaults here.
+
 By [tanc](https://github.com/tanc), [pull request 4](https://github.com/AlienTekOrigin/Pyroclast/pull/4).
 
 Pyroclast also builds and runs on Linux x86_64. The Windows build is unchanged; both share the same Rust code, HIP

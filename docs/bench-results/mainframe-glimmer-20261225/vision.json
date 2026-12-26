@@ -1,0 +1,449 @@
+{
+  "hardware": "AMD Radeon RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux",
+  "revision": "219744f11c812a6c6db5e3afa82ae05d25859f98",
+  "usage": "see FILE --model muse --out PREFIX",
+  "samples": {
+    "img1344": [
+      {
+        "variant": "vis1/a",
+        "binary": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+        "model": "muse",
+        "width": 1344,
+        "height": 896,
+        "tokens": 1536,
+        "fixture": "8745422724758ef78f2e9f95167ac7caab5eb4b73c1439983cea4e615a4bc45e",
+        "patches": "d638df31b857c5d41812e9d982a2ba7af392ae56f5024030d40d2c36840f7db6",
+        "embedding": "f285c201d6f0994ec1558f990fbdb482158fbf66f54cf8197c85e1b30394030d",
+        "read_ms": [
+          1645,
+          1633
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 6.196,
+          "error": null,
+          "peak_c": {
+            "edge": 59.0,
+            "junction": 89.0,
+            "mem": 74.0
+          },
+          "samples": 64,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis1/b",
+        "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+        "model": "muse",
+        "width": 1344,
+        "height": 896,
+        "tokens": 1536,
+        "fixture": "8745422724758ef78f2e9f95167ac7caab5eb4b73c1439983cea4e615a4bc45e",
+        "patches": "d638df31b857c5d41812e9d982a2ba7af392ae56f5024030d40d2c36840f7db6",
+        "embedding": "f285c201d6f0994ec1558f990fbdb482158fbf66f54cf8197c85e1b30394030d",
+        "read_ms": [
+          1625,
+          1609
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 6.233,
+          "error": null,
+          "peak_c": {
+            "edge": 58.0,
+            "junction": 89.0,
+            "mem": 74.0
+          },
+          "samples": 64,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis1/b2",
+        "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+        "model": "muse",
+        "width": 1344,
+        "height": 896,
+        "tokens": 1536,
+        "fixture": "8745422724758ef78f2e9f95167ac7caab5eb4b73c1439983cea4e615a4bc45e",
+        "patches": "d638df31b857c5d41812e9d982a2ba7af392ae56f5024030d40d2c36840f7db6",
+        "embedding": "f285c201d6f0994ec1558f990fbdb482158fbf66f54cf8197c85e1b30394030d",
+        "read_ms": [
+          1624
+        ],
+        "guard": {
+          "child_status": -9,
+          "cutoff_c": 90,
+          "elapsed_s": 5.142,
+          "error": "GPU temperature reached the 90 C cutoff {'edge': 58.0, 'junction': 90.0, 'mem': 74.0}",
+          "peak_c": {
+            "edge": 58.0,
+            "junction": 90.0,
+            "mem": 74.0
+          },
+          "samples": 50,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v1",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 1344,
+        "height": 896,
+        "tokens": 1536,
+        "fixture": "8745422724758ef78f2e9f95167ac7caab5eb4b73c1439983cea4e615a4bc45e",
+        "patches": "d638df31b857c5d41812e9d982a2ba7af392ae56f5024030d40d2c36840f7db6",
+        "embedding": "f285c201d6f0994ec1558f990fbdb482158fbf66f54cf8197c85e1b30394030d",
+        "read_ms": [
+          1993,
+          2036
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 6.898,
+          "error": null,
+          "peak_c": {
+            "edge": 55.0,
+            "junction": 80.0,
+            "mem": 70.0
+          },
+          "samples": 71,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v2",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 1344,
+        "height": 896,
+        "tokens": 1536,
+        "fixture": "8745422724758ef78f2e9f95167ac7caab5eb4b73c1439983cea4e615a4bc45e",
+        "patches": "d638df31b857c5d41812e9d982a2ba7af392ae56f5024030d40d2c36840f7db6",
+        "embedding": "f285c201d6f0994ec1558f990fbdb482158fbf66f54cf8197c85e1b30394030d",
+        "read_ms": [
+          2007,
+          2059
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 7.036,
+          "error": null,
+          "peak_c": {
+            "edge": 55.0,
+            "junction": 81.0,
+            "mem": 70.0
+          },
+          "samples": 72,
+          "signal": null,
+          "target_c": 77
+        }
+      }
+    ],
+    "img280": [
+      {
+        "variant": "vis1/a",
+        "binary": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+        "model": "muse",
+        "width": 280,
+        "height": 280,
+        "tokens": 100,
+        "fixture": "1f0c6a9f83ae569f02352c38cd52862855a9fc150a06c6e74093a5d2ee9fa383",
+        "patches": "8cd4ab193a5c5c34f690ebbfc71991dbc57373898a0699e01bde30b4ce5cc7ac",
+        "embedding": "bd2c5b46ad5c4bade0ad53116e4f1f1ca0f5112ea2754acbf33b0c23bd6eec54",
+        "read_ms": [
+          208,
+          167
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 2.89,
+          "error": null,
+          "peak_c": {
+            "edge": 53.0,
+            "junction": 65.0,
+            "mem": 70.0
+          },
+          "samples": 31,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis1/b",
+        "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+        "model": "muse",
+        "width": 280,
+        "height": 280,
+        "tokens": 100,
+        "fixture": "1f0c6a9f83ae569f02352c38cd52862855a9fc150a06c6e74093a5d2ee9fa383",
+        "patches": "8cd4ab193a5c5c34f690ebbfc71991dbc57373898a0699e01bde30b4ce5cc7ac",
+        "embedding": "bd2c5b46ad5c4bade0ad53116e4f1f1ca0f5112ea2754acbf33b0c23bd6eec54",
+        "read_ms": [
+          206,
+          166
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.285,
+          "error": null,
+          "peak_c": {
+            "edge": 54.0,
+            "junction": 70.0,
+            "mem": 72.0
+          },
+          "samples": 35,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v1",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 280,
+        "height": 280,
+        "tokens": 100,
+        "fixture": "1f0c6a9f83ae569f02352c38cd52862855a9fc150a06c6e74093a5d2ee9fa383",
+        "patches": "8cd4ab193a5c5c34f690ebbfc71991dbc57373898a0699e01bde30b4ce5cc7ac",
+        "embedding": "bd2c5b46ad5c4bade0ad53116e4f1f1ca0f5112ea2754acbf33b0c23bd6eec54",
+        "read_ms": [
+          206,
+          167
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.186,
+          "error": null,
+          "peak_c": {
+            "edge": 49.0,
+            "junction": 67.0,
+            "mem": 68.0
+          },
+          "samples": 34,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v3",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 280,
+        "height": 280,
+        "tokens": 100,
+        "fixture": "1f0c6a9f83ae569f02352c38cd52862855a9fc150a06c6e74093a5d2ee9fa383",
+        "patches": "8cd4ab193a5c5c34f690ebbfc71991dbc57373898a0699e01bde30b4ce5cc7ac",
+        "embedding": "bd2c5b46ad5c4bade0ad53116e4f1f1ca0f5112ea2754acbf33b0c23bd6eec54",
+        "read_ms": [
+          206,
+          167
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.287,
+          "error": null,
+          "peak_c": {
+            "edge": 52.0,
+            "junction": 68.0,
+            "mem": 72.0
+          },
+          "samples": 35,
+          "signal": null,
+          "target_c": 77
+        }
+      }
+    ],
+    "img729": [
+      {
+        "variant": "vis1/a",
+        "binary": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+        "model": "muse",
+        "width": 729,
+        "height": 517,
+        "tokens": 513,
+        "fixture": "9153f9129a63ae3ec035603d081270cf57656d6a791a7ec7546cbec2ae500715",
+        "patches": "ce1ca16d5c563fcf61004e0333e1837f6693b083331feecf3037d5882acd5c13",
+        "embedding": "f4a5aa6ecf0fb0b71caa4a574399dc2ef1031a672838f0422ef1977535511b53",
+        "read_ms": [
+          469,
+          440
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.79,
+          "error": null,
+          "peak_c": {
+            "edge": 57.0,
+            "junction": 86.0,
+            "mem": 72.0
+          },
+          "samples": 40,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis1/b",
+        "binary": "fcd54f3a9b6101d7a37e024fbec73c3e3f768d7673bcb0ebb33664e167246d41",
+        "model": "muse",
+        "width": 729,
+        "height": 517,
+        "tokens": 513,
+        "fixture": "9153f9129a63ae3ec035603d081270cf57656d6a791a7ec7546cbec2ae500715",
+        "patches": "ce1ca16d5c563fcf61004e0333e1837f6693b083331feecf3037d5882acd5c13",
+        "embedding": "f4a5aa6ecf0fb0b71caa4a574399dc2ef1031a672838f0422ef1977535511b53",
+        "read_ms": [
+          467,
+          438
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.74,
+          "error": null,
+          "peak_c": {
+            "edge": 57.0,
+            "junction": 86.0,
+            "mem": 72.0
+          },
+          "samples": 40,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v1",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 729,
+        "height": 517,
+        "tokens": 513,
+        "fixture": "9153f9129a63ae3ec035603d081270cf57656d6a791a7ec7546cbec2ae500715",
+        "patches": "ce1ca16d5c563fcf61004e0333e1837f6693b083331feecf3037d5882acd5c13",
+        "embedding": "f4a5aa6ecf0fb0b71caa4a574399dc2ef1031a672838f0422ef1977535511b53",
+        "read_ms": [
+          479,
+          473
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.891,
+          "error": null,
+          "peak_c": {
+            "edge": 53.0,
+            "junction": 81.0,
+            "mem": 68.0
+          },
+          "samples": 41,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v3",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 729,
+        "height": 517,
+        "tokens": 513,
+        "fixture": "9153f9129a63ae3ec035603d081270cf57656d6a791a7ec7546cbec2ae500715",
+        "patches": "ce1ca16d5c563fcf61004e0333e1837f6693b083331feecf3037d5882acd5c13",
+        "embedding": "f4a5aa6ecf0fb0b71caa4a574399dc2ef1031a672838f0422ef1977535511b53",
+        "read_ms": [
+          491,
+          496
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 3.923,
+          "error": null,
+          "peak_c": {
+            "edge": 56.0,
+            "junction": 81.0,
+            "mem": 72.0
+          },
+          "samples": 41,
+          "signal": null,
+          "target_c": 77
+        }
+      }
+    ],
+    "img1792": [
+      {
+        "variant": "vis2/v2",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 1792,
+        "height": 1792,
+        "tokens": 4096,
+        "fixture": "86bdf3f83def93ec3a8024cee4a0538c8f445f29ef4a65efad400dfc5e52ba53",
+        "patches": "4120e7a188d57d9dc96b7ead4930b43c53f4eef51b05ab5a984e15f4e00ccac5",
+        "embedding": "83833b83cb48b7f22d5dbb4431acc114e53cc2d757f77fb57baa84fb33050e76",
+        "read_ms": [
+          7685,
+          8057
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 18.777,
+          "error": null,
+          "peak_c": {
+            "edge": 57.0,
+            "junction": 81.0,
+            "mem": 76.0
+          },
+          "samples": 189,
+          "signal": null,
+          "target_c": 77
+        }
+      },
+      {
+        "variant": "vis2/v3",
+        "binary": "ac37c643126524242bdcb2e31890c09692b5031061b396f31ccf7e01838a16a2",
+        "model": "muse",
+        "width": 1792,
+        "height": 1792,
+        "tokens": 4096,
+        "fixture": "86bdf3f83def93ec3a8024cee4a0538c8f445f29ef4a65efad400dfc5e52ba53",
+        "patches": "4120e7a188d57d9dc96b7ead4930b43c53f4eef51b05ab5a984e15f4e00ccac5",
+        "embedding": "83833b83cb48b7f22d5dbb4431acc114e53cc2d757f77fb57baa84fb33050e76",
+        "read_ms": [
+          7890,
+          8202
+        ],
+        "guard": {
+          "child_status": 0,
+          "cutoff_c": 90,
+          "elapsed_s": 19.091,
+          "error": null,
+          "peak_c": {
+            "edge": 57.0,
+            "junction": 82.0,
+            "mem": 76.0
+          },
+          "samples": 193,
+          "signal": null,
+          "target_c": 77
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "machine": "Linux test host",
+  "cpu": "Ryzen 7 5700X / AVX2",
+  "gpu": "RX 7900 XTX",
+  "ram_gib": 92,
+  "context": 131072,
+  "threads": 8,
+  "results": [
+    {
+      "name": "unit",
+      "command": [
+        "cargo",
+        "test",
+        "--release"
+      ],
+      "exit_code": 0,
+      "seconds": 0.06373921700014762
+    },
+    {
+      "name": "build",
+      "command": [
+        "cargo",
+        "build",
+        "--release"
+      ],
+      "exit_code": 0,
+      "seconds": 0.015548221000244666
+    },
+    {
+      "name": "chat",
+      "command": [
+        "tools/run-linux.sh",
+        "chat",
+        "What is 17 times 23? Reply with the number only.",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--effort",
+        "none",
+        "--temp",
+        "0",
+        "--n",
+        "64",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 36.294902253000146
+    },
+    {
+      "name": "check",
+      "command": [
+        "tools/run-linux.sh",
+        "check",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--at",
+        "60,3000",
+        "--n",
+        "12",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 45.557910212000024
+    },
+    {
+      "name": "same",
+      "command": [
+        "tools/run-linux.sh",
+        "same",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--at",
+        "5000",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 78.52432392599985
+    },
+    {
+      "name": "server-test",
+      "command": [
+        "python3",
+        "tools/server_test.py"
+      ],
+      "exit_code": 0,
+      "seconds": 133.20025857899964
+    },
+    {
+      "name": "benchmark-1",
+      "command": [
+        "python3",
+        "tools/bench.py",
+        "--rounds",
+        "1",
+        "--gpu",
+        "RX 7900 XTX",
+        "--cpu",
+        "AMD Ryzen 7 5700X (AVX2)",
+        "--ram-gib",
+        "92"
+      ],
+      "exit_code": 0,
+      "seconds": 70.64062832699983
+    },
+    {
+      "name": "benchmark-2",
+      "command": [
+        "python3",
+        "tools/bench.py",
+        "--rounds",
+        "1",
+        "--gpu",
+        "RX 7900 XTX",
+        "--cpu",
+        "AMD Ryzen 7 5700X (AVX2)",
+        "--ram-gib",
+        "92"
+      ],
+      "exit_code": 0,
+      "seconds": 73.29415422799957
+    },
+    {
+      "name": "benchmark-3",
+      "command": [
+        "python3",
+        "tools/bench.py",
+        "--rounds",
+        "1",
+        "--gpu",
+        "RX 7900 XTX",
+        "--cpu",
+        "AMD Ryzen 7 5700X (AVX2)",
+        "--ram-gib",
+        "92"
+      ],
+      "exit_code": 0,
+      "seconds": 74.7968734469996
+    },
+    {
+      "name": "complete",
+      "passed": true
+    }
+  ],
+  "complete": true
+}

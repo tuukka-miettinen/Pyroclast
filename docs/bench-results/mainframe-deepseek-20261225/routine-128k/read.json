@@ -1,0 +1,153 @@
+{
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=77 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --chunk 4096 --prefill-cpu-cost 5 --draft off --parallel 8 --kv-budget 1048576",
+  "health": {
+    "status": "ok",
+    "engine": "pyroclast",
+    "version": "0.5.10",
+    "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "arch": "deepseek",
+    "shim": "deepseek-tools",
+    "tools": true,
+    "vision": true,
+    "max_ctx": 131072,
+    "vram_experts": 1985,
+    "total_experts": 15360
+  },
+  "props": {
+    "model_path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "total_slots": 8,
+    "default_generation_settings": {
+      "n_ctx": 131072
+    },
+    "modalities": {
+      "vision": true,
+      "audio": false
+    }
+  },
+  "samples": [
+    {
+      "case": "1165",
+      "ttft": 23.402024130977225,
+      "seconds": 23.776855608972255,
+      "read_gib": 62.295,
+      "avail_gib": 7.635,
+      "finish": "stop",
+      "sha": "f38c70dccdc74f86601cb77fbdb2b7273c0072656a1dba730b7db397e6e038f3",
+      "rates": {
+        "prompt_tps": 701.1695454818476,
+        "decode_tps": 10.675206832132373,
+        "prompt_tokens": 16343,
+        "cached_tokens": 0,
+        "read_tokens": 16343,
+        "output_tokens": 5,
+        "decode_tokens": 5,
+        "prompt_s": 23.3082,
+        "decode_s": 0.3747
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 16343,
+        "prompt_ms": 23308.2,
+        "prompt_per_second": 701.2,
+        "predicted_n": 5,
+        "predicted_ms": 374.7,
+        "predicted_per_second": 10.7,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "289",
+      "ttft": 5.946257983974647,
+      "seconds": 6.278871916991193,
+      "read_gib": 16.986,
+      "avail_gib": 7.633,
+      "finish": "stop",
+      "sha": "f38c70dccdc74f86601cb77fbdb2b7273c0072656a1dba730b7db397e6e038f3",
+      "rates": {
+        "prompt_tps": 696.7528141707804,
+        "decode_tps": 12.030075187969924,
+        "prompt_tokens": 4079,
+        "cached_tokens": 0,
+        "read_tokens": 4079,
+        "output_tokens": 5,
+        "decode_tokens": 5,
+        "prompt_s": 5.8543,
+        "decode_s": 0.3325
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 4079,
+        "prompt_ms": 5854.3,
+        "prompt_per_second": 696.8,
+        "predicted_n": 5,
+        "predicted_ms": 332.5,
+        "predicted_per_second": 12.0,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "92",
+      "ttft": 3.2511322250356898,
+      "seconds": 3.522528574045282,
+      "read_gib": 6.515,
+      "avail_gib": 7.605,
+      "finish": "stop",
+      "sha": "f38c70dccdc74f86601cb77fbdb2b7273c0072656a1dba730b7db397e6e038f3",
+      "rates": {
+        "prompt_tps": 412.79960001249964,
+        "decode_tps": 14.74382602285293,
+        "prompt_tokens": 1321,
+        "cached_tokens": 0,
+        "read_tokens": 1321,
+        "output_tokens": 5,
+        "decode_tokens": 5,
+        "prompt_s": 3.2001,
+        "decode_s": 0.2713
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 1321,
+        "prompt_ms": 3200.1,
+        "prompt_per_second": 412.8,
+        "predicted_n": 5,
+        "predicted_ms": 271.3,
+        "predicted_per_second": 14.7,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    },
+    {
+      "case": "0",
+      "ttft": 1.0672902130172588,
+      "seconds": 1.2793265809887089,
+      "read_gib": 1.446,
+      "avail_gib": 7.604,
+      "finish": "stop",
+      "sha": "f38c70dccdc74f86601cb77fbdb2b7273c0072656a1dba730b7db397e6e038f3",
+      "rates": {
+        "prompt_tps": 32.188841201716734,
+        "decode_tps": 18.867924528301888,
+        "prompt_tokens": 33,
+        "cached_tokens": 0,
+        "read_tokens": 33,
+        "output_tokens": 5,
+        "decode_tokens": 5,
+        "prompt_s": 1.0252000000000001,
+        "decode_s": 0.212
+      },
+      "timing": {
+        "cache_n": 0,
+        "prompt_n": 33,
+        "prompt_ms": 1025.2,
+        "prompt_per_second": 32.2,
+        "predicted_n": 5,
+        "predicted_ms": 212.0,
+        "predicted_per_second": 18.9,
+        "draft_n": 0,
+        "draft_n_accepted": 0
+      }
+    }
+  ]
+}

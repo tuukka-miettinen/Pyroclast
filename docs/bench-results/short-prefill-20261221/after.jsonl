@@ -1,0 +1,15 @@
+{"r": 0, "bytes": 512, "read": 135, "cached": 0, "ms": 564.8, "rate": 239.0, "ttft": 590.93, "ok": true}
+{"r": 0, "bytes": 1536, "read": 506, "cached": 0, "ms": 818.0, "rate": 618.6, "ttft": 841.73, "ok": true}
+{"r": 0, "bytes": 3072, "read": 996, "cached": 0, "ms": 930.9, "rate": 1070.0, "ttft": 952.64, "ok": true}
+{"r": 0, "bytes": 6144, "read": 1859, "cached": 0, "ms": 986.3, "rate": 1884.9, "ttft": 1009.99, "ok": true}
+{"r": 0, "bytes": 12288, "read": 3805, "cached": 0, "ms": 1301.1, "rate": 2924.5, "ttft": 1320.52, "ok": true}
+{"r": 1, "bytes": 512, "read": 137, "cached": 0, "ms": 403.6, "rate": 339.4, "ttft": 417.52, "ok": true}
+{"r": 1, "bytes": 1536, "read": 465, "cached": 0, "ms": 617.0, "rate": 753.7, "ttft": 629.11, "ok": true}
+{"r": 1, "bytes": 3072, "read": 980, "cached": 0, "ms": 768.3, "rate": 1275.6, "ttft": 781.78, "ok": true}
+{"r": 1, "bytes": 6144, "read": 1736, "cached": 0, "ms": 850.7, "rate": 2040.7, "ttft": 866.47, "ok": true}
+{"r": 1, "bytes": 12288, "read": 3446, "cached": 0, "ms": 1207.1, "rate": 2854.7, "ttft": 1225.92, "ok": true}
+{"r": 2, "bytes": 512, "read": 168, "cached": 0, "ms": 459.6, "rate": 365.5, "ttft": 475.87, "ok": true}
+{"r": 2, "bytes": 1536, "read": 469, "cached": 0, "ms": 660.7, "rate": 709.8, "ttft": 673.35, "ok": true}
+{"r": 2, "bytes": 3072, "read": 1095, "cached": 0, "ms": 875.8, "rate": 1250.3, "ttft": 890.83, "ok": true}
+{"r": 2, "bytes": 6144, "read": 2530, "cached": 0, "ms": 1046.6, "rate": 2417.3, "ttft": 1062.42, "ok": true}
+{"r": 2, "bytes": 12288, "read": 4648, "cached": 0, "ms": 1431.1, "rate": 3247.9, "ttft": 1448.39, "ok": true}

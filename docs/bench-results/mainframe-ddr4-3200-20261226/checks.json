@@ -1,0 +1,275 @@
+{
+  "verified_merge": "1838ebe2b236658ad10a9ff019b48b7909e3109f",
+  "previous": "aee057293a1431cf1984e4c2410129b59906c6e2",
+  "upstream": "ffb1d4a937e7e0537803e3d708c643973bdd7668",
+  "hardware": {
+    "gpu": "RX 7900 XTX 24 GiB",
+    "arch": "gfx1100",
+    "power_cap_w": 283,
+    "cpu": "Ryzen 7 5700X",
+    "ram": "96 GiB DDR4-3200",
+    "os": "Ubuntu 26.04.1",
+    "rust": "1.99.1",
+    "clang": "21.1.8",
+    "rocm": "7.1",
+    "configured_mts": [
+      3200,
+      3200,
+      3200,
+      3200
+    ],
+    "kernel": "7.0.0-48-generic"
+  },
+  "model_manifest": "../mainframe-upstream-0511-20261225/model-files.json",
+  "server_arguments": "--model nemochonk --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --memory 320 --belt 3 --checkpoints 64 --parallel 8 --swaps 32",
+  "environment": {
+    "PYROCLAST_HOTSPOT_C": 77,
+    "PYROCLAST_HUGEPAGES": 1,
+    "expert_profile_sha256": "7c94a4bd7f8da054c6e3a4b3b2288bcbd2f645feba3fa0e34b7af9d91f417c40"
+  },
+  "bench": {
+    "rounds": 3,
+    "pause_seconds": 1,
+    "marker": "a68c1225",
+    "sha256": "8c755703f7ffff207a8b7b06ee857f63b8ee25b9223dcaa4b0996393a77418cd",
+    "agent_marker": "a68dec26",
+    "bench_agents_sha256": "6a277f137b2faf1d6f2b74a54c167dbf1b6ad87698e24bf11d01846b20cb5233",
+    "order": [
+      "before-1",
+      "after-1",
+      "after-2",
+      "before-2"
+    ]
+  },
+  "executables": {
+    "ram_control": {
+      "commit": "7e56a5d50142ce907d154ee9f197b4dee644d61a",
+      "sha256": "892cd4148ee32d0d85a40eae99d5a7f6ef34e4293a6677dbe1bbaf442e97bdfe"
+    },
+    "before": {
+      "commit": "aee057293a1431cf1984e4c2410129b59906c6e2",
+      "sha256": "71ce0ac0ceadac25a9218eb87c7ded0c30a1a147f3e8a8654581a8665bee63aa"
+    },
+    "after": {
+      "commit": "1838ebe2b236658ad10a9ff019b48b7909e3109f",
+      "sha256": "f8c5ad399f2852b9afbdf6edcb6b93f6da3005b588c1e3b7061c9b800b4b2611"
+    },
+    "historical_service": {
+      "commit": "28b074bc6114411f11d4ee32fe8d7e95b515f6aa",
+      "sha256": "9ba8b94fa2bc8bf76eb4f6677eb9b5b732ce9ef872c34cf7d9dd85b297787b76"
+    },
+    "0.6.2": {
+      "commit": "0adeef0da19216efa9289b51f665da0b9fb91e75",
+      "sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb"
+    },
+    "0.6.21": {
+      "commit": "cc98142e8d70dee3677b587a6cd87549c81d85f7",
+      "sha256": "3d6eef726dbb9f4b68a4921b3f60eab7e51b9bd34812561fdebc24db6da9a707"
+    }
+  },
+  "release": {
+    "passed": 301,
+    "failed": 0,
+    "ignored": 14,
+    "additional_model_test_executions": {
+      "nemochonk": 3,
+      "qwen4": 2,
+      "deepseek": 2,
+      "muse": 1
+    },
+    "python_passed": 52,
+    "cargo_check_all_targets": "passed"
+  },
+  "cli": {
+    "source_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+    "top_token": [
+      {
+        "at": 60,
+        "mean_kl": 4.9e-05,
+        "worst_kl": 0.000521,
+        "matched": 12,
+        "total": 12
+      },
+      {
+        "at": 3000,
+        "mean_kl": 0.00013,
+        "worst_kl": 0.000727,
+        "matched": 12,
+        "total": 12
+      }
+    ],
+    "same": {
+      "at": 5000,
+      "n": 200,
+      "temperatures": [
+        0,
+        0.7,
+        1
+      ],
+      "matched": 600,
+      "total": 600
+    },
+    "same_parallel_8": {
+      "at": [
+        160,
+        5000
+      ],
+      "n": 104,
+      "matched": 1304,
+      "total": 1304,
+      "requests": 16,
+      "resumed": true
+    },
+    "same_slots_4": {
+      "n": 128,
+      "matched": 512,
+      "total": 512,
+      "requests": 4
+    },
+    "device_tests_passed": [
+      "tiles-test",
+      "chats-test",
+      "chats-test --model flash-next",
+      "any-test",
+      "beside-test",
+      "spill-test"
+    ],
+    "peak_sensor_c": 84
+  },
+  "long_context": {
+    "order": [
+      "long-before",
+      "long-after",
+      "long-whole"
+    ],
+    "overrides": {
+      "long-whole": {
+        "PYROCLAST_SEARCH": "whole"
+      }
+    },
+    "target_c": 74,
+    "pause_seconds": 4,
+    "threshold": 131072
+  },
+  "verification": "verification.json",
+  "output_digests": "output-digests.json",
+  "memory_snapshots": "memory.json",
+  "scheduler": {
+    "runs": [
+      "slots-1",
+      "slots-2"
+    ],
+    "replace": "--parallel 8",
+    "with": "--slots 8"
+  },
+  "service_pacing": {
+    "order": [
+      "paced-old",
+      "paced-before",
+      "paced-after",
+      "paced-after-2",
+      "paced-before-2"
+    ],
+    "rounds": 3,
+    "pause_seconds": 4,
+    "break_before_agents_seconds": 5,
+    "target_c": 81,
+    "code_and_agents_marker": "34b2ea43",
+    "standard_marker": "a68c1225",
+    "digests": "paced-digests.json",
+    "bench_prefill_sha256": "2628aeeb6d712de89b59afa3d7d62f02c4b30409e1c0d6ee2a60720ace5bfcd4"
+  },
+  "alternate_models": "alternates.json",
+  "temperature_replay": {
+    "executable": "ram_control",
+    "ram_mts": 3200,
+    "order": [
+      "probe-81a",
+      "probe-77a",
+      "probe-77b",
+      "probe-81b"
+    ],
+    "pause_seconds": 1,
+    "control": "PYROCLAST_HOTSPOT_C",
+    "cutoff_c": 90,
+    "sampling_interval_s": 0.1,
+    "diagnostics": "decode-diagnostics.json"
+  },
+  "release_062": {
+    "verified_merge": "0adeef0da19216efa9289b51f665da0b9fb91e75",
+    "upstream": "c23b5291eb982c62d6f5a0210a8f6b7fa85e0496",
+    "previous": "aee057293a1431cf1984e4c2410129b59906c6e2",
+    "profiles": [
+      {
+        "test": "standard",
+        "target_c": 77,
+        "pause_seconds": 1,
+        "order": [
+          "ref-1",
+          "next-1",
+          "next-2",
+          "ref-2"
+        ]
+      },
+      {
+        "test": "service",
+        "target_c": 81,
+        "pause_seconds": 4,
+        "order": [
+          "paced-ref-1",
+          "paced-next-1",
+          "paced-next-2",
+          "paced-ref-2"
+        ]
+      }
+    ],
+    "path": "upstream-062",
+    "server_arguments": "--model nemochonk --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --memory 320 --belt 3 --checkpoints 64 --parallel 8 --swaps 32",
+    "cli": "upstream-062/cli.json",
+    "tests": "upstream-062/verification.json",
+    "excluded": "upstream-062/aborted-slots-81.json",
+    "startup": "upstream-062/startup.json",
+    "outputs": "upstream-062/digests.json",
+    "long_order": [
+      "long-ref",
+      "long-next"
+    ],
+    "slots_order": [
+      "slots-1",
+      "slots-2",
+      "paced-slots-1",
+      "paced-slots-2"
+    ]
+  },
+  "release_index": {
+    "0.6.1": "original top-level fields",
+    "0.6.2": "release_062",
+    "0.6.21": "release_0621",
+    "latest_verified": "0.6.21"
+  },
+  "release_0621": {
+    "verified_merge": "cc98142e8d70dee3677b587a6cd87549c81d85f7",
+    "upstream": "28c1cb01cd1de74dbe84c995081b0a5be469a109",
+    "previous": "aee057293a1431cf1984e4c2410129b59906c6e2",
+    "profiles": [
+      {
+        "test": "service",
+        "target_c": 81,
+        "pause_seconds": 4,
+        "order": [
+          "paced-final-1",
+          "paced-final-2"
+        ],
+        "compare_with": [
+          "../upstream-062/paced-ref-1",
+          "../upstream-062/paced-ref-2"
+        ]
+      }
+    ],
+    "path": "upstream-0621",
+    "server_arguments": "--model nemochonk --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --memory 320 --belt 3 --checkpoints 64 --parallel 8 --swaps 32",
+    "tests": "upstream-0621/verification.json",
+    "alternates": "upstream-0621/alternates.json",
+    "outputs": "upstream-0621/digests.json"
+  }
+}

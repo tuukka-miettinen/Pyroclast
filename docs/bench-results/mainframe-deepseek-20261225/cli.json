@@ -1,0 +1,545 @@
+{
+  "same_text_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "check_text_sha256": "75ea68759a5b9d394a1a3385b16b0e8d9fb16fabcebbf8d2355a7b226dcbf396",
+  "runs": {
+    "c5dref": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast baseline, PYROCLAST_HOTSPOT_C=74 PYROCLAST_DEEPSEEK_PREFAULT=0 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5",
+      "checks": {
+        "same200": {
+          "observations": [
+            "prompt 5000, temperature 0, text 2cff54df: control 200/200 identical, guessed 200/200 identical (121 passes, 79 guesses right, 16 against 16 tok/s)",
+            "prompt 5000, temperature 0.7, text 0d390260: control 200/200 identical, guessed 200/200 identical (101 passes, 99 guesses right, 16 against 15 tok/s)",
+            "prompt 5000, temperature 1, text deba3690: control 200/200 identical, guessed 200/200 identical (114 passes, 86 guesses right, 12 against 13 tok/s)"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 193.7,
+            "error": null,
+            "peak_c": {
+              "edge": 58,
+              "junction": 79,
+              "mem": 74
+            },
+            "samples": 1924,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "same --at 5000 --n 200 --swaps 0 --text SAME_FILE"
+        },
+        "check": {
+          "observations": [
+            "position     60: mean KL 0.004182, worst 0.023476, same best token 11/12",
+            "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes",
+            "position   3000: mean KL 0.000884, worst 0.005285, same best token 12/12",
+            "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 77.026,
+            "error": null,
+            "peak_c": {
+              "edge": 54,
+              "junction": 74,
+              "mem": 68
+            },
+            "samples": 765,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "check --at 60,3000 --swaps 0 --text CHECK_FILE"
+        }
+      }
+    },
+    "c5dall": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=74 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --chunk 4096 --prefill-cpu-cost 5",
+      "checks": {
+        "synthetic": {
+          "observations": [
+            "all good"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 22.641,
+            "error": null,
+            "peak_c": {
+              "edge": 54,
+              "junction": 64,
+              "mem": 72
+            },
+            "samples": 228,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "deepseek-test (no additional arguments)"
+        },
+        "check": {
+          "observations": [
+            "position     60: mean KL 0.004182, worst 0.023476, same best token 11/12",
+            "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes",
+            "position   3000: mean KL 0.000884, worst 0.005285, same best token 12/12",
+            "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes",
+            "drawing: nucleus: same (141 different tokens), 3 tokens 135 us instead of 387; top 40: same (113 different tokens), 3 tokens 92 us instead of 255; greedy: same (6 different tokens), 3 tokens 10 us instead of 30; all: same (145 different tokens), 3 tokens 29 us instead of 67"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 65.388,
+            "error": null,
+            "peak_c": {
+              "edge": 56,
+              "junction": 76,
+              "mem": 70
+            },
+            "samples": 649,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "check --at 60,3000 --swaps 0 (CHECK_FILE embedded in this build)"
+        },
+        "same200": {
+          "observations": [
+            "prompt 5000, temperature 0, text 8d2bc4e7: control 200/200 identical, guessed 200/200 identical (103 passes, 97 guesses right, 17 against 16 tok/s)",
+            "prompt 5000, temperature 0.7, text 1ff09efd: control 200/200 identical, guessed 200/200 identical (99 passes, 101 guesses right, 16 against 15 tok/s)",
+            "prompt 5000, temperature 1, text f6e2bdc8: control 200/200 identical, guessed 200/200 identical (162 passes, 38 guesses right, 11 against 13 tok/s)"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 184.525,
+            "error": null,
+            "peak_c": {
+              "edge": 58,
+              "junction": 78,
+              "mem": 74
+            },
+            "samples": 1832,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "same --at 5000 --n 200 --swaps 0 --text SAME_FILE"
+        }
+      }
+    },
+    "c5dpacked": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=74 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 262144 --parallel 4 --chunk 4096 --prefill-cpu-cost 5",
+      "checks": {
+        "packed": {
+          "observations": [
+            "prompt 160, slot 0, temperature 0: 48/48 identical",
+            "prompt 160, slot 1, temperature 0.7: 42/42 identical",
+            "prompt 160, slot 2, temperature 1: 36/36 identical",
+            "prompt 160, slot 3, temperature 0: 30/30 identical",
+            "packed scheduling: 34 rounds, 104 packed lane passes, 47 packed guesses accepted, resumed true",
+            "prompt 4090, slot 0, temperature 0: 48/48 identical",
+            "prompt 4090, slot 1, temperature 0.7: 42/42 identical",
+            "prompt 4090, slot 2, temperature 1: 36/36 identical",
+            "prompt 4090, slot 3, temperature 0: 30/30 identical",
+            "packed scheduling: 32 rounds, 98 packed lane passes, 48 packed guesses accepted, resumed true"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 122.975,
+            "error": null,
+            "peak_c": {
+              "edge": 57,
+              "junction": 81,
+              "mem": 74
+            },
+            "samples": 1219,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "same --at 160,4090 --n 48 --swaps 0 --text SAME_FILE --frequency 0.12 --repeat 1.03"
+        }
+      }
+    },
+    "c5dtails": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, 1 TB Samsung 980 PRO, Linux, Pyroclast candidate, PYROCLAST_HOTSPOT_C=74 PYROCLAST_DEEPSEEK_PREFAULT=1 PYROCLAST_HUGEPAGES=0 --model deepseek --threads 8 --reserve 2 --ram 82 --park 1 --ctx 131072 --parallel 8 --chunk 4096 --prefill-cpu-cost 5",
+      "checks": {
+        "tails": {
+          "observations": [
+            "prompt suffixes: [3, 14, 2, 5, 6, 1, 8, 4] rows",
+            "prompt 128, slot 0, temperature 0: 44/44 identical",
+            "prompt 128, slot 1, temperature 0.7: 42/42 identical",
+            "prompt 128, slot 2, temperature 1: 39/39 identical",
+            "prompt 128, slot 3, temperature 0: 36/36 identical",
+            "prompt 128, slot 4, temperature 0.7: 33/33 identical",
+            "prompt 128, slot 5, temperature 1: 31/31 identical",
+            "prompt 128, slot 6, temperature 0: 28/28 identical",
+            "prompt 128, slot 7, temperature 0.7: 25/25 identical",
+            "packed scheduling: 41 rounds, 242 packed lane passes, 32 packed guesses accepted, resumed true"
+          ],
+          "guard": {
+            "child_status": 0,
+            "cutoff_c": 90,
+            "elapsed_s": 92.952,
+            "error": null,
+            "peak_c": {
+              "edge": 57,
+              "junction": 76,
+              "mem": 74
+            },
+            "samples": 923,
+            "signal": null,
+            "target_c": 74
+          },
+          "command": "same --at 128 --n 44 --tails on --swaps 0 --text SAME_FILE --frequency 0.12 --repeat 1.03"
+        }
+      }
+    }
+  },
+  "qwen4": {
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, Linux, Pyroclast 0.5.10, PYROCLAST_HOTSPOT_C=77 PYROCLAST_HUGEPAGES=0 PYROCLAST_STAMPS=1 PYROCLAST_PACE=1 bench --model qwen4 --threads 8 --reserve 2 --chunk 4096 --ctx 32768 --pp 4096 --tg 8 --rounds 4",
+    "text_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+    "outputs_matched": 4,
+    "base": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "router_ms": [
+        10.4,
+        10.3,
+        10.6,
+        10.5
+      ],
+      "read_tps": [
+        3627,
+        4816,
+        4832,
+        4615
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 45.572,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 82,
+          "mem": 70
+        },
+        "samples": 453,
+        "signal": null,
+        "target_c": 77
+      }
+    },
+    "topic": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "router_ms": [
+        10.5,
+        10.4,
+        10.5,
+        10.6
+      ],
+      "read_tps": [
+        3565,
+        4897,
+        4903,
+        4682
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 45.265,
+        "error": null,
+        "peak_c": {
+          "edge": 55,
+          "junction": 81,
+          "mem": 70
+        },
+        "samples": 451,
+        "signal": null,
+        "target_c": 77
+      }
+    }
+  },
+  "nemochonk": {
+    "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+    "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4, Linux, Pyroclast 0.5.10, PYROCLAST_HOTSPOT_C=74 PYROCLAST_HUGEPAGES=1 --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --expert-profile agents-20261223.eprof --memory 320 --belt 3",
+    "test_flags": "CLI --swaps 0. Packed and server add --parallel 8 --checkpoints 64. Normal swaps for server.",
+    "checks": {
+      "test": {
+        "pass_lines": 50
+      },
+      "tools": {
+        "pass_lines": 1
+      },
+      "api": {
+        "pass_lines": 2
+      },
+      "modes": {
+        "pass_lines": 4
+      },
+      "concur": {
+        "pass_lines": 9
+      },
+      "mapped": {
+        "observations": [
+          "all good"
+        ]
+      },
+      "nemo-check": {
+        "observations": [
+          "position     60: mean KL 0.000033, worst 0.000164, same best token 12/12",
+          "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes",
+          "position   3000: mean KL 0.000027, worst 0.000148, same best token 12/12",
+          "identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes, 7: yes, 8: yes",
+          "drawing: nucleus: same (193 different tokens), 3 tokens 174 us instead of 508; top 40: same (150 different tokens), 3 tokens 90 us instead of 253; greedy: same (8 different tokens), 3 tokens 10 us instead of 30; all: same (197 different tokens), 3 tokens 29 us instead of 67"
+        ]
+      },
+      "nemo-same": {
+        "observations": [
+          "prompt 5000, temperature 0, text cf75cbe1: control 200/200 identical, guessed 200/200 identical (88 passes, 112 guesses right, 134 against 97 tok/s)",
+          "prompt 5000, temperature 0.7, text 304f647d: control 200/200 identical, guessed 200/200 identical (104 passes, 96 guesses right, 105 against 83 tok/s)",
+          "prompt 5000, temperature 1, text 086c1247: control 200/200 identical, guessed 200/200 identical (115 passes, 85 guesses right, 92 against 77 tok/s)"
+        ]
+      },
+      "nemo-packed": {
+        "observations": [
+          "prompt suffixes: [3, 14, 2, 5, 6, 1, 8, 4] rows",
+          "prompt 160, slot 0, temperature 0: 60/60 identical",
+          "prompt 160, slot 1, temperature 0.7: 57/57 identical",
+          "prompt 160, slot 2, temperature 1: 53/53 identical",
+          "prompt 160, slot 3, temperature 0: 49/49 identical",
+          "prompt 160, slot 4, temperature 0.7: 45/45 identical",
+          "prompt 160, slot 5, temperature 1: 42/42 identical",
+          "prompt 160, slot 6, temperature 0: 38/38 identical",
+          "prompt 160, slot 7, temperature 0.7: 34/34 identical",
+          "packed scheduling: 54 rounds, 348 packed lane passes, 28 packed guesses accepted, resumed true"
+        ]
+      }
+    },
+    "guards": {
+      "mapped": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 22.625,
+        "error": null,
+        "peak_c": {
+          "edge": 48,
+          "junction": 62,
+          "mem": 64
+        },
+        "samples": 227,
+        "signal": null,
+        "target_c": 74
+      },
+      "nemo-check": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 30.794,
+        "error": null,
+        "peak_c": {
+          "edge": 54,
+          "junction": 77,
+          "mem": 68
+        },
+        "samples": 307,
+        "signal": null,
+        "target_c": 74
+      },
+      "nemo-same": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 48.378,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 77,
+          "mem": 74
+        },
+        "samples": 482,
+        "signal": null,
+        "target_c": 74
+      },
+      "nemo-packed": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 37.093,
+        "error": null,
+        "peak_c": {
+          "edge": 56,
+          "junction": 78,
+          "mem": 72
+        },
+        "samples": 369,
+        "signal": null,
+        "target_c": 74
+      },
+      "server": {
+        "child_status": -15,
+        "cutoff_c": 90,
+        "elapsed_s": 156.135,
+        "error": null,
+        "peak_c": {
+          "edge": 58,
+          "junction": 88,
+          "mem": 76
+        },
+        "samples": 1544,
+        "signal": 15,
+        "target_c": 74
+      }
+    },
+    "commands": {
+      "check": "check --at 60,3000 --swaps 0",
+      "same": "same --text SAME_FILE --at 5000 --n 200 --swaps 0",
+      "packed": "same --text SAME_FILE --at 160 --tails on --n 60 --swaps 0 --frequency 0.12 --repeat 1.03",
+      "serve": "serve --bind 127.0.0.1 --port 18083,18082"
+    }
+  },
+  "gpu_prompt": {
+    "settings": "same command and sample as c5dref and c5dall, with --prefill-cpu-cost 65536",
+    "base": {
+      "binary_sha256": "b9ed1dc2e91fb88e05eb7fb2363d401dc923c3ce1801dd21bb4cbce52c023274",
+      "fingerprints": [
+        [
+          "0",
+          "45a0c311"
+        ],
+        [
+          "0.7",
+          "4b5ce023"
+        ],
+        [
+          "1",
+          "56793c74"
+        ]
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 199.189,
+        "error": null,
+        "peak_c": {
+          "edge": 59,
+          "junction": 78,
+          "mem": 76
+        },
+        "samples": 1979,
+        "signal": null,
+        "target_c": 74
+      },
+      "control_matched_tokens": 600,
+      "draft_matched_tokens": 600
+    },
+    "topic": {
+      "binary_sha256": "ae1a9f97b5c02bbf6523313855c077e17119dc406a0c0dc172fb99f3b16d24f9",
+      "fingerprints": [
+        [
+          "0",
+          "38796027"
+        ],
+        [
+          "0.7",
+          "9e8e8663"
+        ],
+        [
+          "1",
+          "10841e77"
+        ]
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 193.619,
+        "error": null,
+        "peak_c": {
+          "edge": 60,
+          "junction": 79,
+          "mem": 76
+        },
+        "samples": 1923,
+        "signal": null,
+        "target_c": 74
+      },
+      "control_matched_tokens": 600,
+      "draft_matched_tokens": 600
+    },
+    "cross_build_fingerprints_match": [
+      false,
+      false,
+      false
+    ]
+  },
+  "fixed_experts": {
+    "settings": "Two diagnostic builds with the same settings as gpu_prompt. Skip retaining experts from the prompt staging ring, pass 0 to rebalance after a prompt. Reuse each build's own gfx1100 code objects.",
+    "base": {
+      "binary_sha256": "3bf0b3fe4e8a46b06151bb2e6d87ce079da2631b134938867ce36e65e0ae2d17",
+      "fingerprints": [
+        [
+          "0",
+          "e09f1cd4"
+        ],
+        [
+          "0.7",
+          "b3adb527"
+        ],
+        [
+          "1",
+          "05280f37"
+        ]
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 242.273,
+        "error": null,
+        "peak_c": {
+          "edge": 59,
+          "junction": 80,
+          "mem": 74
+        },
+        "samples": 2407,
+        "signal": null,
+        "target_c": 74
+      },
+      "control_matched_tokens": 600,
+      "draft_matched_tokens": 600
+    },
+    "topic": {
+      "binary_sha256": "144874d4d05b2a6ff9fec3bea857888b8fef5012c01ff8d18b003a429cd510bc",
+      "fingerprints": [
+        [
+          "0",
+          "e09f1cd4"
+        ],
+        [
+          "0.7",
+          "b3adb527"
+        ],
+        [
+          "1",
+          "05280f37"
+        ]
+      ],
+      "guard": {
+        "child_status": 0,
+        "cutoff_c": 90,
+        "elapsed_s": 239.536,
+        "error": null,
+        "peak_c": {
+          "edge": 59,
+          "junction": 80,
+          "mem": 74
+        },
+        "samples": 2380,
+        "signal": null,
+        "target_c": 74
+      },
+      "control_matched_tokens": 600,
+      "draft_matched_tokens": 600
+    },
+    "cross_build_fingerprints_match": [
+      true,
+      true,
+      true
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+recurrence, 2048 tokens: token by token 1.925 ms, output off by 2.08e-4, state by 4.07e-7 | matrix units 0.296 + 0.359 ms, 2.08e-4, 4.21e-7
+recurrence, 37 tokens: token by token 0.103 ms, output off by 2.06e-4, state by 2.44e-7 | matrix units 0.070 + 0.039 ms, 2.06e-4, 3.73e-7
+position scores, 128 tokens x 32768: one by one 0.662 ms, off by 6.53e-8 | matrix units 0.198 ms, 8.12e-8
+queries x keys, chosen positions: one by one 0.502 ms, off by 7.42e-8 | matrix units 0.162 ms, 9.32e-8
+queries x keys, first positions: one by one 0.295 ms, off by 7.41e-8 | matrix units 0.119 ms, 4.78e-2
+best 2048 of 2049, 128 rows: eight launches 0.078 ms | one 0.031 ms, the same lists
+best 2048 of 4096, 128 rows: eight launches 0.100 ms | one 0.040 ms, the same lists
+best 2048 of 32768, 128 rows: eight launches 0.364 ms | one 0.130 ms, the same lists
+best 2048 of 32768, 1 rows: eight launches 0.096 ms | one 0.071 ms, the same lists
+best 2048 of 131072, 64 rows: eight launches 0.656 ms | one 0.279 ms, the same lists
+best 2048 of 131072, 1 rows: eight launches 0.092 ms | one 0.181 ms, the same lists
+best 2048 of 262144, 32 rows: eight launches 0.626 ms | one 0.401 ms, the same lists
+tiles-test: FAIL (queries x keys)
+Warning: Resource leak detected by SharedSignalPool, 482 Signals leaked.
+peak edge hotspot memory [61.0, 81.0, 81.0]

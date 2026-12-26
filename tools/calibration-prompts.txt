@@ -1,0 +1,18 @@
+Design a command-line utility to check that CSV exports have the required columns. Write Python code and useful tests.
+Selitä suomeksi, miten sähköpyörän huollon voi suunnitella eri vuodenaikoina. Laadi kuukausittainen tarkistuslista.
+Summarize the main causes of changes of the seasons and give a simple hands-on classroom demonstration.
+Write a Rust function for converting a duration in seconds into a human-readable string. Handle edge cases and add tests.
+A team needs to migrate user preferences from local browser storage to a backend. Outline a plan with verification and rollback.
+Generate a list of example product records as JSON objects with name, category, price, description, colors and tags.
+Review a web application with sluggish search results. Explain how to find and measure the causes before changing its implementation.
+Provide a TypeScript example using asynchronous iterators to read and transform lines while keeping memory bounded.
+How do I bake a sourdough loaf using a Dutch oven? Include ingredients, a schedule and common mistakes to avoid.
+Explain why trees shed leaves and give a detailed comparison of three different environments.
+Help me write a short staff handbook section about preparing an agenda and taking useful meeting notes.
+Develop a SQL migration for a bookstore that tracks new editions, authors and inventory at multiple locations. Show queries.
+Write an original short story set on a small island in the Baltic with a lighthouse, a sailboat and a surprise at dawn.
+Calculate the area of a polygon from a list of Cartesian coordinates. Give examples and explain each arithmetic step.
+Laadi suomeksi yksityiskohtainen esimerkki uuden ohjelmistoversion julkaisumuistiosta ja käyttöönottosuunnitelmasta.
+Give an example design and code for an accessible web form with keyboard navigation and inline error messages.
+Write a Go package that parses a duration like "2d 3h 25m". Describe how to test it and how to handle invalid input.
+Propose a system for naming and organizing digital photos, including a directory layout and an example shell script.

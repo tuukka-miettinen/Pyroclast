@@ -1,0 +1,6 @@
+1/6 old layer1 434.6 layer2 99.0 us
+1/6 candidate layer1 267.8 layer2 54.9 us
+1/1 old layer1 437.2 layer2 419.6 us
+1/1 candidate layer1 269.4 layer2 258.6 us
+1/32 old layer1 437.8 layer2 34.4 us
+1/32 candidate layer1 268.9 layer2 14.0 us

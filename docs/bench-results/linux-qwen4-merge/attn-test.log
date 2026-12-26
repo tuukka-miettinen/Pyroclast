@@ -1,0 +1,5 @@
+  exact kernel (f64): off by 2.6e-4 of the range; 0 outputs further than half an f16 step from f64
+  FP32 sums before the f16 output, against f64: matrix units worst 3.5e-5 rms 8.6e-7, FP32 kernels worst 2.4e-5 rms 5.7e-7 (of the range)
+tokens 2600..2663, chosen blocks: matrix units 116 us, FP32 kernels 244 us; off by 2.6e-4 and 2.6e-4 of the range (f16 output ~5e-4); 1042 of 262144 outputs differ
+attn-test: PASS
+Warning: Resource leak detected by SharedSignalPool, 536 Signals leaked.

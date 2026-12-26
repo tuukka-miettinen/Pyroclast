@@ -41,9 +41,25 @@ const SLIDING: usize = LAYERS / 4 * 3;
 const HELD: usize = (WINDOW + 32) * 2 * SLOT * SLIDING; // bytes of a checkpoint; the draft model needs DHELD more
 const LEAST: f32 = 0.02; // chance that a guess and all before it are right
 const FLAT: f32 = 0.7; // the draft model is surer than it is right: its scores are taken this much flatter
+const LONG_PREFIX: usize = 65536;
 const DSLOT: usize = DKEYS * 2;
 const DHELD: usize = (WINDOW + 32) * 2 * DSLOT * TAPS.len();
 const SPLIT: usize = 8; // DSPLIT in kernels/dflash.h
+
+// Each extra branch attends to the whole prefix in 13 layers. On the
+// 7900 XTX it pays to propose fewer branches once that prefix is long.
+// Only the draft uses these scores. The target still verifies each token.
+fn draft_scores(trim: bool, pos: usize) -> (f32, f32) {
+    if trim && pos >= LONG_PREFIX { (0.6, 0.09) } else { (FLAT, LEAST) }
+}
+
+// A changed question can reach past the last full chunk. The ordinary
+// checkpoint spacing can evict the entire preceding 32K on long prompts.
+// Retain the chunk boundary two attention windows before the end, using
+// the same pool of buffers. Do not split a chunk just to take a snapshot.
+fn tail_mark(end: usize, rest: usize, chunk: usize) -> bool {
+    end >= LONG_PREFIX && rest <= 2 * WINDOW && 2 * WINDOW < rest + chunk
+}
 
 // Streamed full-context KV: 4096-position blocks, a power-of-two window in VRAM, older blocks in page-locked RAM.
 const KV_POS: usize = 4096;
@@ -143,9 +159,14 @@ struct Checkpoint { pos: usize, buf: *mut u8, base: bool, seen: usize } // base:
 struct Parked { tokens: Vec<u32>, kv: *mut u8, size: usize, marks: Vec<Checkpoint>, used: u64 }
 
 /// The draft model at work. `seen`: positions whose keys its rings hold; `top`: the end of all it has written.
-struct Flash { d: Draft, kv: Vec<(Ptr, Ptr)>, taps: Ptr, pad: Ptr, seen: (usize, usize), top: usize, ids: *mut u32, best: *mut u32, scores: *mut f32, flag: *mut u32, seq: u32 }
+struct Flash {
+    d: Draft, kv: Vec<(Ptr, Ptr)>, taps: Ptr, pad: Ptr, seen: (usize, usize), top: usize,
+    ids: *mut u32, best: *mut u32, scores: *mut f32, flag: *mut u32, seq: u32, trim_long: bool,
+}
 
 pub struct Engine {
+    #[cfg(target_os = "linux")]
+    hotspot: Option<crate::thermal::Pacer>,
     flash: Option<Flash>,
     m: Model,
     k: Kernels,
@@ -209,7 +230,14 @@ fn wait(o: &Out, seq: u32) { let t = Instant::now(); while o.seq.load(Acquire) !
 impl Engine {
     pub fn new(m: Model, draft: Option<Draft>, opt: Options) -> Result<Engine, String> {
         let form = Form::of(opt.kv)?;
+        let trim_long = draft.is_some() && match std::env::var("PYROCLAST_MUSE_LONG_DRAFT").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("0") => false,
+            Ok("1") => true,
+            _ => return Err("PYROCLAST_MUSE_LONG_DRAFT must be 0 or 1".into()),
+        };
         hip::bind_thread();
+        #[cfg(target_os = "linux")]
+        let hotspot = crate::thermal::Pacer::from_env(&hip::gpu().pci)?;
         if crate::hip::gpu().rdna4() || crate::hip::gpu().rdna2() { crate::probe::matrix_units()?; } // rather no answer than a wrong one
         let module = Module::load(hip::gpu().muse())?;
         let k = Kernels::new(&module);
@@ -232,9 +260,15 @@ impl Engine {
         for (i, x) in kv.iter_mut().enumerate() { if !full(i) { *x = (get(ring * SLOT)?, get(ring * SLOT)?); } }
         let mut flash = None;
         if let Some(d) = draft {
+            if trim_long { eprintln!("  Muse DFlash: prune low-probability branches from {LONG_PREFIX} tokens"); }
             let mut kv = vec![];
             for _ in 0..d.layers.len() { kv.push((get(ring * DSLOT)?, get(ring * DSLOT)?)); }
-            flash = Some(Flash { d, kv, taps: get(chunk * TAPS.len() * H * 2)?, pad: get(1 << 18)?, seen: (0, 0), top: 0, ids: hip::try_host_alloc(4096, true)? as _, best: hip::try_host_alloc(4096, true)? as _, scores: hip::try_host_alloc(BLOCK * RANK * 4, true)? as _, flag: hip::try_host_alloc(4096, true)? as _, seq: 0 });
+            flash = Some(Flash {
+                d, kv, taps: get(chunk * TAPS.len() * H * 2)?, pad: get(1 << 18)?, seen: (0, 0), top: 0,
+                ids: hip::try_host_alloc(4096, true)? as _, best: hip::try_host_alloc(4096, true)? as _,
+                scores: hip::try_host_alloc(BLOCK * RANK * 4, true)? as _, flag: hip::try_host_alloc(4096, true)? as _,
+                seq: 0, trim_long,
+            });
         }
         let gib = |n: usize| n as f64 / (1u64 << 30) as f64;
         let mib = |n: usize| n as f64 / (1u64 << 20) as f64;
@@ -325,6 +359,8 @@ impl Engine {
         main.sync();
         let spare = (0..opt.checkpoints.clamp(2, 8)).map(|_| hip::try_host_alloc(HELD + if flash.is_some() { DHELD } else { 0 }, false)).collect::<Result<_, _>>()?;
         Ok(Engine {
+            #[cfg(target_os = "linux")]
+            hotspot,
             flash,
             k, main, sc, kv, ctx, ring, win, win_mask, first: 0, spill_host, spill_blocks, spill_per_layer, spill_copy, spill_src: Relay::new(), spill_dst: Relay::new(), stage_bufs, stage_ready: [Relay::new(), Relay::new()], stage_free: [Relay::new(), Relay::new()], stage_parity: 0, stage_prefetched: NO_PREFETCH, tree: LINE, kept: (kept_at, kept.len() as u32), kept_less: (less_at, kept_less.len() as u32), form, less: Less::new(&module, opt.kv), _module: module, held: (0, 0), tokens: vec![], marks: vec![], spare, parked: vec![], clock: 0, pictures: vec![], eyes: None, weights_copy: std::ptr::null_mut(), splits: vec![],
             h_ids: hip::try_host_alloc((ctx + WIDEST) * 4, true)? as _, outs: hip::try_host_alloc(WIDEST * 64, true)? as _, h_adjust: std::ptr::null_mut(),
@@ -423,6 +459,14 @@ impl Engine {
         self.stage_prefetched = NO_PREFETCH;
         turn(0, 0, m.blocks[0].norm, m.blocks[0].mats.sums(), 1, 0);
         for (i, b) in m.blocks.iter().enumerate() {
+            // A whole prompt chunk can keep the card busy for hundreds of
+            // milliseconds after the CPU finishes queueing it. Only with
+            // pacing enabled, bound the backlog before checking the sensor.
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot {
+                if prompt && i % 2 == 0 { s.sync(); }
+                if prompt || i == 0 { pacer.tick(*s); }
+            }
             // Queued work reaches the GPU only when it is handed over: the first blocks go at once.
             if !prompt && matches!(i, 1 | 6 | 20) { s.hand_over(self.ev[3]); }
             // a_sum and m_turn already leave the block sums of sc.att and sc.x, so Q4_K matmuls take them from there
@@ -759,6 +803,7 @@ impl Engine {
     /// where the draft model is sure, branches where it is not.
     fn grow(&self, deep: usize, room: usize) -> Vec<(u32, usize)> {
         let f = self.flash.as_ref().unwrap();
+        let (flat, least) = draft_scores(f.trim_long, self.tokens.len());
         let flag = unsafe { AtomicU32::from_ptr(f.flag) };
         while flag.load(Acquire) != f.seq { std::hint::spin_loop(); }
         let (best, scores) = unsafe { (std::slice::from_raw_parts(f.best, BLOCK * 16), std::slice::from_raw_parts(f.scores, BLOCK * RANK)) };
@@ -769,9 +814,9 @@ impl Engine {
             if last.depth < deep.min(BLOCK - 1) {
                 let row = &scores[(last.depth + 1) * RANK + last.j * 16..][..16];
                 let top = row.iter().fold(f32::MIN, |a, &x| a.max(x));
-                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * FLAT).exp());
+                let e: [f32; 16] = std::array::from_fn(|j| ((row[j] - top) * flat).exp());
                 let all = last.p / e.iter().sum::<f32>();
-                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= LEAST));
+                open.extend((0..16).map(|j| Node { p: e[j] * all, depth: last.depth + 1, j, from }).filter(|n| n.p >= least));
             }
             let Some(i) = (0..open.len()).max_by(|&a, &b| open[a].p.total_cmp(&open[b].p)) else { break };
             took.push(open.swap_remove(i));
@@ -1082,7 +1127,7 @@ impl Engine {
     // ------------------------------------------------------------ reading
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize) {
         let want = (ids.len() - 1).min(self.ctx - WIDEST);
-        let same = self.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count().min(want);
+        let same = crate::source::common(&self.tokens, ids).min(want);
         if self.tokens.len() > same { self.back_to(same); }
         let reused = self.tokens.len();
         for (at, p) in self.pictures.clone() { if at < want && at + p.tokens() > reused && p.seen().is_none() && !self.cancel.load(Relaxed) { self.read_picture(&p); } }
@@ -1135,7 +1180,7 @@ impl Engine {
     /// the present one, sets that one aside first. Returns whether one was brought back.
     fn switch_to(&mut self, ids: &[u32]) -> bool {
         if self.opt.park == 0 || ids.is_empty() { return false; }
-        let common = |t: &[u32]| t.iter().zip(ids).take_while(|(a, b)| a == b).count();
+        let common = |t: &[u32]| crate::source::common(t, ids);
         let newest = |marks: &[Checkpoint], same: usize| marks.iter().map(|m| m.pos).filter(|&p| p <= same).max().unwrap_or(0);
         let same = common(&self.tokens).min(ids.len() - 1);
         let here = if same.saturating_sub(WINDOW) >= self.held.0 { same } else { newest(&self.marks, same) };
@@ -1298,7 +1343,7 @@ impl Engine {
             at += t;
             // One more shortly before the end, for another question about the same text, and one now and then in long prompts.
             let rest = ids.len() - at;
-            if split == Some(t) { self.mark(true); }
+            if split == Some(t) || (self.opt.tail_checkpoint && logits.is_none() && tail_mark(end, rest, t)) { self.mark(true); }
             else if logits.is_none() && rest >= 64 && (rest < self.opt.chunk + 64 || (now + t) / 8192 > now / 8192) { self.mark(rest < self.opt.chunk + 64 && ids.len() >= 4096); } // the end of a long document is worth keeping
         }
         self.main.sync();
@@ -1322,7 +1367,7 @@ impl crate::run::Engine for Engine {
     fn set_cancel(&mut self, c: Arc<AtomicBool>) { self.cancel = c; }
     fn set_usual(&mut self, usual: std::ops::Range<u32>) { self.usual = usual; }
     fn set_memory(&mut self, _tokens: f32) {}
-    fn sources(&mut self, all: Vec<Vec<u32>>) { self.look.sources(all) }
+    fn sources(&mut self, all: &[u32]) { self.look.sources(all) }
     fn tokens(&self) -> &[u32] { &self.tokens }
     fn opt(&mut self) -> &mut Options { &mut self.opt }
     fn times(&mut self) -> &mut [f64; 6] { &mut self.times }
@@ -1340,6 +1385,35 @@ impl crate::run::Engine for Engine {
     fn verify_experts(&mut self) -> Result<String, String> { Ok("no experts in this model".into()) }
     fn profile(&mut self) { println!("not available for this model"); }
     fn timeline(&mut self) { Engine::timeline(self) }
+}
+
+#[test]
+fn long_draft_uses_live_prefix_only_when_enabled() {
+    assert_eq!(draft_scores(false, 262144), (FLAT, LEAST));
+    assert_eq!(draft_scores(true, 65535), (FLAT, LEAST));
+    assert_eq!(draft_scores(true, 65536), (0.6, 0.09));
+    assert_eq!(draft_scores(true, 131072), (0.6, 0.09));
+    assert_eq!(draft_scores(true, 1024), (FLAT, LEAST));
+}
+
+#[test]
+fn tail_checkpoint_uses_one_existing_boundary() {
+    let positions = |start: usize, end: usize, chunk: usize| {
+        (start..end).step_by(chunk).filter_map(|now| {
+            let t = chunk.min(end - now);
+            tail_mark(end, end - now - t, t).then_some(now + t)
+        }).collect::<Vec<_>>()
+    };
+    assert!(positions(0, 65535, 1024).is_empty());
+    assert_eq!(positions(0, 65536, 1024), [61440]);
+    assert_eq!(positions(0, 131007, 1024), [126976]);
+    assert_eq!(positions(0, 262079, 1024), [258048]);
+    assert!(positions(130000, 131007, 1024).is_empty());
+    for chunk in [256, 511, 768, 1024] {
+        let marks = positions(1429, 100000, chunk);
+        assert_eq!(marks.len(), 1);
+        assert!((4097 - chunk..=4096).contains(&(100000 - marks[0])));
+    }
 }
 
 /// `pyroclast spill-test`: streamed Muse attention against the normal kernels on made-up data.

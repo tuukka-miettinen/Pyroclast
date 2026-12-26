@@ -1,0 +1,342 @@
+{
+  "revision": "219744f11c812a6c6db5e3afa82ae05d25859f98",
+  "source_text_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "settings": "RX 7900 XTX 24 GiB (gfx1100), Ryzen 7 5700X (AVX2), 96 GB DDR4-2133, 1 TB Samsung 980 PRO, Linux, Pyroclast 0.5.10 adaptive, GPU guard 90 C stop, PYROCLAST_HOTSPOT_C=77 PYROCLAST_MUSE_LONG_DRAFT=1, --model muse --ctx 131072 --reserve 2 --chunk 1024 --park 24 --tail-checkpoint on",
+  "binary_sha256": "265b3d46515e38d69693bb86a139e5e3840e18b50c3e5e0807e706170ddce259",
+  "repeated_source_sha256": "4cd0bb907fe49f9a654a45784ebe281c373f6745b8a118050ffd95b43a0fa74f",
+  "check": {
+    "command": "check --n 24",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 53.794,
+      "error": null,
+      "peak_c": {
+        "edge": 59.0,
+        "junction": 83.0,
+        "mem": 80.0
+      },
+      "samples": 537,
+      "signal": null,
+      "target_c": 77
+    },
+    "exit_warning": "Warning: Resource leak detected by SharedSignalPool, 22348 Signals leaked.",
+    "drawing": "the kernels of the other engines",
+    "positions": [
+      {
+        "position": 1,
+        "mean_kl": 1e-06,
+        "worst_kl": 3e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 60,
+        "mean_kl": 0.0,
+        "worst_kl": 1e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 1500,
+        "mean_kl": 0.0,
+        "worst_kl": 1e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 2040,
+        "mean_kl": 0.0,
+        "worst_kl": 3e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 2200,
+        "mean_kl": 0.0,
+        "worst_kl": 2e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 3000,
+        "mean_kl": 0.0,
+        "worst_kl": 3e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      },
+      {
+        "position": 5000,
+        "mean_kl": 0.0,
+        "worst_kl": 1e-06,
+        "same_best": 24,
+        "tokens": 24,
+        "bitwise_widths": [
+          2,
+          16
+        ],
+        "bitwise_branches": true
+      }
+    ]
+  },
+  "same": {
+    "command": "same --at 5000 --n 200",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 70.471,
+      "error": null,
+      "peak_c": {
+        "edge": 58.0,
+        "junction": 82.0,
+        "mem": 82.0
+      },
+      "samples": 704,
+      "signal": null,
+      "target_c": 77
+    },
+    "exit_warning": "Warning: Resource leak detected by SharedSignalPool, 21207 Signals leaked.",
+    "samples": [
+      {
+        "position": 5000,
+        "temperature": 0.0,
+        "fingerprint": "603cf8a5",
+        "tokens": 200,
+        "same_control": 200,
+        "same_guessed": 200,
+        "passes": 43,
+        "guesses_right": 157
+      },
+      {
+        "position": 5000,
+        "temperature": 0.7,
+        "fingerprint": "91cca97d",
+        "tokens": 200,
+        "same_control": 200,
+        "same_guessed": 200,
+        "passes": 51,
+        "guesses_right": 149
+      },
+      {
+        "position": 5000,
+        "temperature": 1.0,
+        "fingerprint": "9ad94899",
+        "tokens": 200,
+        "same_control": 200,
+        "same_guessed": 200,
+        "passes": 54,
+        "guesses_right": 146
+      }
+    ]
+  },
+  "penalties": {
+    "command": "same --at 180,2042 --n 64 --frequency 0.12 --repeat 1.03",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 45.021,
+      "error": null,
+      "peak_c": {
+        "edge": 58.0,
+        "junction": 82.0,
+        "mem": 84.0
+      },
+      "samples": 450,
+      "signal": null,
+      "target_c": 77
+    },
+    "exit_warning": "Warning: Resource leak detected by SharedSignalPool, 17634 Signals leaked.",
+    "samples": [
+      {
+        "position": 180,
+        "temperature": 0.0,
+        "fingerprint": "f7dc891c",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 17,
+        "guesses_right": 47
+      },
+      {
+        "position": 180,
+        "temperature": 0.7,
+        "fingerprint": "10288437",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 16,
+        "guesses_right": 48
+      },
+      {
+        "position": 180,
+        "temperature": 1.0,
+        "fingerprint": "ac55d2ac",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 24,
+        "guesses_right": 40
+      },
+      {
+        "position": 2042,
+        "temperature": 0.0,
+        "fingerprint": "e16d558e",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 8,
+        "guesses_right": 56
+      },
+      {
+        "position": 2042,
+        "temperature": 0.7,
+        "fingerprint": "e70bc641",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 11,
+        "guesses_right": 53
+      },
+      {
+        "position": 2042,
+        "temperature": 1.0,
+        "fingerprint": "87b03f7f",
+        "tokens": 64,
+        "same_control": 64,
+        "same_guessed": 64,
+        "passes": 9,
+        "guesses_right": 55
+      }
+    ]
+  },
+  "grammar": {
+    "command": "same --at 180 --n 72 --json any",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 30.015,
+      "error": null,
+      "peak_c": {
+        "edge": 58.0,
+        "junction": 81.0,
+        "mem": 84.0
+      },
+      "samples": 300,
+      "signal": null,
+      "target_c": 77
+    },
+    "exit_warning": "Warning: Resource leak detected by SharedSignalPool, 15521 Signals leaked.",
+    "samples": [
+      {
+        "position": 180,
+        "temperature": 0.0,
+        "fingerprint": "b5333b12",
+        "tokens": 72,
+        "same_control": 72,
+        "same_guessed": 72,
+        "passes": 45,
+        "guesses_right": 27
+      },
+      {
+        "position": 180,
+        "temperature": 0.7,
+        "fingerprint": "ebfc8945",
+        "tokens": 72,
+        "same_control": 72,
+        "same_guessed": 72,
+        "passes": 23,
+        "guesses_right": 49
+      },
+      {
+        "position": 180,
+        "temperature": 1.0,
+        "fingerprint": "16369806",
+        "tokens": 72,
+        "same_control": 72,
+        "same_guessed": 72,
+        "passes": 28,
+        "guesses_right": 44
+      }
+    ]
+  },
+  "long": {
+    "command": "same --at 65520 --n 96 --copy 0",
+    "guard": {
+      "child_status": 0,
+      "cutoff_c": 90,
+      "elapsed_s": 129.242,
+      "error": null,
+      "peak_c": {
+        "edge": 60.0,
+        "junction": 83.0,
+        "mem": 82.0
+      },
+      "samples": 1289,
+      "signal": null,
+      "target_c": 77
+    },
+    "exit_warning": "Warning: Resource leak detected by SharedSignalPool, 20745 Signals leaked.",
+    "samples": [
+      {
+        "position": 65520,
+        "temperature": 0.0,
+        "fingerprint": "e0164b4a",
+        "tokens": 96,
+        "same_control": 96,
+        "same_guessed": 96,
+        "passes": 18,
+        "guesses_right": 78
+      },
+      {
+        "position": 65520,
+        "temperature": 0.7,
+        "fingerprint": "8b9db490",
+        "tokens": 96,
+        "same_control": 96,
+        "same_guessed": 96,
+        "passes": 18,
+        "guesses_right": 78
+      },
+      {
+        "position": 65520,
+        "temperature": 1.0,
+        "fingerprint": "6bec682e",
+        "tokens": 96,
+        "same_control": 96,
+        "same_guessed": 96,
+        "passes": 19,
+        "guesses_right": 77
+      }
+    ]
+  }
+}

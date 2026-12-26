@@ -101,10 +101,18 @@ impl Store {
     }
     /// The same for experts of several classes; `class`: that of each expert.
     pub fn sized(sizes: Sizes, class: Vec<u8>, places: usize, group: usize, parts: u8, direct: Vec<Ptr>, on_ssd: bool) -> Result<Store, String> {
+        Self::sized_with(sizes, class, places, group, parts, direct, on_ssd, |_| {})
+    }
+    /// Let the model prepare its empty mapping before HIP registers it.
+    pub fn sized_with(sizes: Sizes, class: Vec<u8>, places: usize, group: usize, parts: u8, direct: Vec<Ptr>, on_ssd: bool, prepare: impl FnOnce(&mut [u8])) -> Result<Store, String> {
         let all = direct.len();
         let full = places >= all;
         let places = if full { all } else { places };
-        let base = big_host(sizes.at(places))?;
+        let bytes = sizes.at(places);
+        let base = big_host(bytes)?;
+        // The fresh, zero-filled mapping belongs exclusively to this thread
+        // until prepare returns. No expert has been read or published yet.
+        prepare(unsafe { std::slice::from_raw_parts_mut(base, bytes) });
         let locked = lock(base, places / group, sizes.at(group), ENGINE_PINS) * group;
         // the page-locked ones first
         let mut free: Vec<Vec<u32>> = vec![vec![]; sizes.classes()];

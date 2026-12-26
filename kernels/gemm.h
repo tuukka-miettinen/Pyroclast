@@ -20,9 +20,18 @@ template <int P, int Q> struct Acc { f32x8 c[P][Q]; };
 DEV f16x2 i8_pair(u32 b, u32 which) { return __builtin_bit_cast(f16x2, __builtin_amdgcn_perm(0x64646464u, b, which)) - (f16)1152; }
 // `len`: columns to multiply, if not all K. `at_row`: which row, counted from row0, is number r of the tile (formats that lie row by row).
 struct SameRow { __attribute__((device, always_inline)) int operator()(int r) const { return r; } };
-template <int FMT, int TW, int NW, int P, int Q, int KS, class XRow, class RowAt = SameRow>
+template <int FMT, int TW, int NW, int P, int Q, int KS, bool MX_TILE = false, class XRow, class RowAt = SameRow>
 DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, int K, int row0, int rows, int cnt, XRow xrow, Acc<P, Q>& acc, int len = 0, RowAt at_row = {}) {
     constexpr int NT = TW * NW * 32, TT = TW * P * 16, NN = NW * Q * 16;
+    // The gfx1100 expert kernels spread adjacent loads across LDS banks.
+    // Both sides use the same permutation. Packed weights stay unchanged.
+    static_assert(!MX_TILE || ((FMT == MX4 || FMT == MX4C) && KS == 64 && NN == 256 && !RDNA4));
+    auto input_row = [](int stripe, int t) { return MX_TILE ? t ^ stripe : t; };
+    auto weight_row = [](int stripe, int r) {
+        if constexpr (!MX_TILE) return r;
+        if constexpr (FMT == MX4) return r ^ (stripe & 4);
+        return r ^ ((r >> 3) & 3);
+    };
     const int l = tid(), wave = l >> 5, n = l & 15;
     const int t0 = (wave % TW) * P * 16, n0 = (wave / TW) * Q * 16;
 #pragma unroll
@@ -39,7 +48,7 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 if constexpr (FMT == BF16P) v = xrow(t, k0 + off);
                 else v = *(const f16x8*)(xrow(t) + k0 + off);
             }
-            m.x[off / 8][t] = v;
+            m.x[off / 8][input_row(off / 8, t)] = v;
         }
         if constexpr (FMT == Q8 || FMT == Q8T) {
 #pragma unroll
@@ -291,7 +300,33 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                     g[o] = p2.x; g[o + 1] = p2.y; g[o + 2] = p3.x; g[o + 3] = p3.y;
                 }
 #pragma unroll
-                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][weight_row(off / 8 + i, r)] = e[i];
+            }
+        } else if constexpr (FMT == MX4C && (KS == 32 || MX_TILE)) {
+            // Eight rows per lane. Sixteen adjacent lanes read the 64 consecutive bytes
+            // of one packed column, each byte holding two rows 64 positions apart.
+            static_assert(NN % 128 == 0);
+#pragma unroll
+            for (int q = l; q < NN / 8 * (KS / 8); q += NT) {
+                const int cg = (q / 16) % (KS / 8), block = q / (16 * (KS / 8));
+                const int piece = row0 / 128 + block;
+                const int at = (q % 16) * 4, c0 = k0 + cg * 8;
+                const u32x2 sv = *(const u32x2*)(s + (i64)piece * (K / 32 * 128) + (c0 >> 5) * 128 + at * 2);
+                f16x8 e[8];
+#pragma unroll
+                for (int c = 0; c < 8; ++c) {
+                    const u32 v = *(const u32*)(w + (i64)piece * (K * 64) + (c0 + c) * 64 + at);
+                    const u32 lo = mx_hi(v, v << 4), hi = mx_hi(v >> 4, v);
+                    const f16x2 p0 = pair_lo(lo), p1 = pair_hi(lo), p2 = pair_lo(hi), p3 = pair_hi(hi);
+                    e[0][c] = p0.x; e[1][c] = p0.y; e[2][c] = p1.x; e[3][c] = p1.y;
+                    e[4][c] = p2.x; e[5][c] = p2.y; e[6][c] = p3.x; e[7][c] = p3.y;
+                }
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const f16 sc = (f16)(0.5f * e8m0((u8)(sv[(i & 3) >> 1] >> ((i & 1) * 8 + (i >> 2) * 16))));
+                    const int r = block * 128 + at + (i & 3) + (i >> 2) * 64;
+                    m.w[cg][weight_row(cg, r)] = e[i] * sc;
+                }
             }
         } else if constexpr (FMT == NV4T) {                // whole tiles, laid out as for Q8T; weights times scales are exact in f16
             const u16* scp = (const u16*)(w + (i64)rows * K / 2);
@@ -363,13 +398,13 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
 #else
 #pragma unroll
             for (int j = 0; j < P; ++j) {
-                fa[j].lo = m.x[st * 2][t0 + j * 16 + n];
-                fa[j].hi = m.x[st * 2 + 1][t0 + j * 16 + n];
+                fa[j].lo = m.x[st * 2][input_row(st * 2, t0 + j * 16 + n)];
+                fa[j].hi = m.x[st * 2 + 1][input_row(st * 2 + 1, t0 + j * 16 + n)];
             }
 #pragma unroll
             for (int i = 0; i < Q; ++i) {
-                fb[i].lo = m.w[st * 2][n0 + i * 16 + n];
-                fb[i].hi = m.w[st * 2 + 1][n0 + i * 16 + n];
+                fb[i].lo = m.w[st * 2][weight_row(st * 2, n0 + i * 16 + n)];
+                fb[i].hi = m.w[st * 2 + 1][weight_row(st * 2 + 1, n0 + i * 16 + n)];
             }
 #endif
 #if RDNA2

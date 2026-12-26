@@ -187,7 +187,7 @@ mod drive {
         /// and one that has rested for three seconds reads its next 65,536 rows at less than half the speed. So a row every 0.5 ms
         /// while an answer is written, and one a second at all other times.
         pub fn awake(&self) {
-            let Ok(f) = open_raw(&self.place.path) else { return };
+            let Ok(f) = open_raw(&self.place.path, true) else { return };
             let mut buf = Aligned::new();
             buf.reserve(8192);
             let (mut x, mut last) = (0x9E3779B97F4A7C15u64, Instant::now());
@@ -203,7 +203,7 @@ mod drive {
             }
         }
         pub fn work(&self) {
-            let f = open_raw(&self.place.path);
+            let f = open_raw(&self.place.path, true);
             self.ready.fetch_add(1, AcqRel);
             let mut buf = Aligned::new();
             buf.reserve(8192);
@@ -226,7 +226,7 @@ use drive::THREADS;
 impl Rows {
     /// Opens the table and measures the drive.
     pub fn open(place: Place) -> Result<Rows, String> {
-        open_raw(&place.path).map_err(|e| format!("{}: {e}", place.path.display()))?;
+        open_raw(&place.path, true).map_err(|e| format!("{}: {e}", place.path.display()))?;
         let per = (CACHE / SHARDS / place.row).max(1);
         let shards = (0..SHARDS).map(|_| Mutex::new(Shard { tags: vec![u32::MAX; per], data: vec![0; per * place.row] })).collect();
         let s = Arc::new(Shared { place, queue: Mutex::new(VecDeque::new()), wake: Condvar::new(), ready: AtomicUsize::new(0), shards, per, token: AtomicUsize::new(0), born: std::time::Instant::now() });

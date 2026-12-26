@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 #[cfg(windows)]
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -13,12 +13,17 @@ use std::path::{Path, PathBuf};
 pub fn pread(f: &File, buf: &mut [u8], off: u64) -> std::io::Result<usize> { f.seek_read(buf, off) }
 #[cfg(not(windows))]
 pub fn pread(f: &File, buf: &mut [u8], off: u64) -> std::io::Result<usize> { f.read_at(buf, off) }
-/// Opens a file for reads that go past the page cache, of whole pages into whole pages.
+/// Windows always bypasses the page cache. Linux streams table rows with direct I/O
+/// and uses buffered reads with DONTNEED for sequential weights unless requested.
 #[cfg(windows)]
-pub fn open_raw(p: &Path) -> std::io::Result<File> { OpenOptions::new().read(true).custom_flags(0x2000_0000).open(p) } // FILE_FLAG_NO_BUFFERING
+pub fn open_raw(p: &Path, _streaming: bool) -> std::io::Result<File> { OpenOptions::new().read(true).custom_flags(0x2000_0000).open(p) } // FILE_FLAG_NO_BUFFERING
 /// 0x4000 = O_DIRECT, Linux's unbuffered flag; the page cache takes over on filesystems that refuse it.
 #[cfg(not(windows))]
-pub fn open_raw(p: &Path) -> std::io::Result<File> { OpenOptions::new().read(true).custom_flags(0x4000).open(p).or_else(|_| File::open(p)) }
+pub fn open_raw(p: &Path, streaming: bool) -> std::io::Result<File> {
+    if streaming || std::env::var("PYROCLAST_DIRECT_IO").as_deref() == Ok("1") {
+        OpenOptions::new().read(true).custom_flags(0x4000).open(p).or_else(|_| File::open(p))
+    } else { File::open(p) }
+}
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // float lists are read past, never used
@@ -68,7 +73,7 @@ impl Tensor {
 
 pub struct Gguf { pub meta: HashMap<String, Value>, pub tensors: HashMap<String, Tensor>, files: Vec<File>, pub paths: Vec<PathBuf>, pub dir: PathBuf }
 
-/// Reads the header, past the page cache like everything else: as long as Windows has anything of a file in its cache, it does unbuffered
+/// Reads the header. As long as Windows has anything of a file in its cache, it does unbuffered
 /// reads of that file one after another. That lasted for up to two seconds, with a fiftieth of the drive's small reads.
 struct Rd<'a> { f: &'a File, buf: Aligned, from: u64, have: usize, at: usize }
 impl Rd<'_> {
@@ -128,7 +133,7 @@ impl Rd<'_> {
 fn open_one(path: &Path) -> Result<(File, HashMap<String, Value>, Vec<Tensor>), String> { open_part(path, None) }
 /// The same for a file of which only the beginning is there. `whole`: the size it has when it is complete.
 fn open_part(path: &Path, whole: Option<u64>) -> Result<(File, HashMap<String, Value>, Vec<Tensor>), String> {
-    let f = open_raw(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let f = open_raw(path, false).map_err(|e| format!("{}: {e}", path.display()))?;
     let size = match whole { Some(n) => n, None => f.metadata().map_err(|e| e.to_string())?.len() };
     let mut r = Rd::new(&f);
     if r.bytes(4)? != b"GGUF" || r.u32()? != 3 { return Err(format!("{}: not a GGUF v3 file", path.display())); }
@@ -163,7 +168,7 @@ fn ple_only(path: &Path) -> bool {
     if path.file_name().is_none_or(|n| n.to_string_lossy().contains("-of-")) { return false; }
     // how many tensors there are is at the very beginning; only a file with one is worth reading
     let one = |f: File| { let mut r = Rd::new(&f); Ok::<bool, String>(r.bytes(4)? == b"GGUF" && r.u32()? == 3 && r.u64()? == 1) };
-    open_raw(path).is_ok_and(|f| one(f).unwrap_or(false)) && open_one(path).is_ok_and(|(_, _, t)| t[0].name == "per_layer_token_embd.weight")
+    open_raw(path, false).is_ok_and(|f| one(f).unwrap_or(false)) && open_one(path).is_ok_and(|(_, _, t)| t[0].name == "per_layer_token_embd.weight")
 }
 
 /// The formats of n-gram tables that some kind of model can use.
@@ -206,16 +211,32 @@ pub fn draft_near(dir: &Path, is: impl Fn(&str) -> bool, fits: impl Fn(&Gguf) ->
 }
 fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
+/// A split GGUF groups files with the same model name and total part count.
+/// Ignore "-of-" in parent folders and in the unnumbered part of a name.
+fn split_name(name: &str) -> Option<(&str, &str)> {
+    let (head, count) = name.rsplit_once("-of-")?;
+    let (prefix, part) = head.rsplit_once('-')?;
+    let number = |n: &str| n.len() == 5 && n.bytes().all(|c| c.is_ascii_digit());
+    (number(part) && number(count.strip_suffix(".gguf")?)).then_some((prefix, count))
+}
+
 /// The parts of a model given a .gguf file or a folder.
 fn shards(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) };
-    if path.is_file() && !path.to_string_lossy().contains("-of-") { return Ok(vec![path.into()]); }
+    // A missing model must never resolve to the model or picture reader
+    // beside it. Only an existing shard can select files in its parent.
+    let meta = path.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = name_of(path);
+    let shard = if meta.is_dir() { None } else {
+        let Some(key) = split_name(&name) else { return Ok(vec![path.into()]); };
+        Some(key)
+    };
+    let dir = if shard.is_none() { path } else {
+        path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    };
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "gguf")).filter(|p| !ple_only(p)).collect();
-    if path.is_file() {
-        let n = path.file_name().unwrap().to_string_lossy().into_owned();
-        let stem = n[..n.find("-of-").unwrap() - 5].to_string();
-        v.retain(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem));
+    if let Some(key) = shard {
+        v.retain(|p| split_name(&name_of(p)) == Some(key));
     } else if v.iter().any(|p| !is_companion(&name_of(p))) {
         v.retain(|p| !is_companion(&name_of(p)));
     }
@@ -270,22 +291,33 @@ impl Gguf {
 
     /// The same files opened once more, for a thread of its own: Windows does the reads through one open file one after another.
     pub fn twin(&self) -> Result<Gguf, String> {
-        let files = self.paths.iter().map(|p| open_raw(p).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
+        let files = self.paths.iter().map(|p| open_raw(p, true).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?;
         Ok(Gguf { meta: HashMap::new(), tensors: self.tensors.clone(), files, paths: self.paths.clone(), dir: self.dir.clone() })
     }
 
     /// Reads elements [first, first + n) of a tensor; the returned slice lives in `buf`.
     pub fn read<'a>(&self, t: &Tensor, first: usize, n: usize, buf: &'a mut Aligned) -> Result<&'a [u8], String> {
         let (off, len) = (t.off + t.bytes_of(first) as u64, t.bytes_of(n));
+        if len == 0 { return Ok(&[]); }
         let a = off & !4095;
         let skip = (off - a) as usize;
         let want = (skip + len).next_multiple_of(4096);
         buf.reserve(want);
         let mut got = 0;
         while got < skip + len {
-            let r = pread(&self.files[t.file], &mut buf.slice()[got..want], a + got as u64).map_err(|e| format!("reading {}: {e}", t.name))?;
+            let read = pread(&self.files[t.file], &mut buf.slice()[got..want], a + got as u64);
+            let r = match read {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => other.map_err(|e| format!("reading {}: {e}", t.name))?,
+            };
             if r == 0 { return Err(format!("reading {}: unexpected end of file", t.name)); }
             got += r;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            extern "C" { fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32; }
+            unsafe { posix_fadvise(self.files[t.file].as_raw_fd(), a as i64, want as i64, 4); } // DONTNEED
         }
         Ok(&buf.slice()[skip..skip + len])
     }
@@ -340,6 +372,49 @@ impl Drop for Aligned { fn drop(&mut self) { unsafe { self.release() } } }
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture { fn drop(&mut self) { std::fs::remove_file(&self.0).ok(); } }
+    fn fixture() -> Fixture {
+        static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("pyroclast-gguf-{}-{id}.gguf", std::process::id()));
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(1u64.to_le_bytes()); // tensor count
+        b.extend(0u64.to_le_bytes()); // metadata count
+        b.extend(1u64.to_le_bytes()); b.push(b'x'); // tensor name
+        b.extend(1u32.to_le_bytes()); b.extend(19u64.to_le_bytes());
+        b.extend(F32.to_le_bytes()); b.extend(0u64.to_le_bytes());
+        b.resize(b.len().next_multiple_of(32), 0);
+        for i in 0..19 { b.extend((i as f32 * 0.25).to_le_bytes()); }
+        std::fs::write(&path, b).unwrap();
+        Fixture(path)
+    }
+    #[test]
+    fn positioned_reads_at_unaligned_eof_are_thread_safe() {
+        let file = fixture();
+        let g = Gguf::open(&file.0).unwrap();
+        std::thread::scope(|scope| {
+            for first in 0..19 {
+                let g = &g;
+                scope.spawn(move || {
+                    let mut buf = Aligned::new();
+                    let data = g.read(g.tensor("x").unwrap(), first, 19 - first, &mut buf).unwrap();
+                    let got: Vec<_> = data.chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap())).collect();
+                    assert_eq!(got, (first..19).map(|i| i as f32 * 0.25).collect::<Vec<_>>());
+                    assert!(g.read(g.tensor("x").unwrap(), 0, 0, &mut buf).unwrap().is_empty());
+                });
+            }
+        });
+    }
+    #[test]
+    fn incomplete_model_is_rejected() {
+        let file = fixture();
+        let f = OpenOptions::new().write(true).open(&file.0).unwrap();
+        f.set_len(f.metadata().unwrap().len() - 1).unwrap();
+        assert!(matches!(Gguf::open(&file.0), Err(e) if e.contains("cut off")));
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone, Copy)]
@@ -461,6 +536,17 @@ mod tests {
     }
 
     #[test]
+    fn missing_model_cannot_open_an_unrelated_gguf() {
+        let d = temp_dir("pair-of-models");
+        let p = d.join("mmproj-BF16.gguf");
+        write_gguf(&p, &[], &[T { name: "eyes.weight", ty: F8, dims: &[4], data: &[1, 2, 3, 4] }]);
+        assert_eq!(shards(&p).unwrap(), [p]);
+        assert!(shards(&d.join("UD-Q3_K_XL")).is_err());
+        assert!(shards(&d.join("missing.gguf")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn numbered_shards_unchanged() {
         let d = temp_dir("numbered");
         let a = d.join("qwen-00001-of-00002.gguf");
@@ -475,6 +561,8 @@ mod tests {
         for x in [&m, &n] { std::fs::remove_file(x).unwrap(); }
         let ple = d.join("qwen-PLE.gguf");
         write_gguf(&ple, &[], &[T { name: "per_layer_token_embd.weight", ty: F8, dims: &[4], data: &[9, 10, 11, 12] }]);
+        let other = d.join("qwen-large-00001-of-00002.gguf");
+        write_gguf(&other, &[], &[T { name: "other", ty: F8, dims: &[4], data: &[9, 8, 7, 6] }]);
         assert_eq!(shards(&a).unwrap(), vec![a.clone(), b.clone()]);
         let g = Gguf::open(&a).unwrap();
         assert!(g.tensor("a.weight").is_ok() && g.tensor("b.weight").is_ok());

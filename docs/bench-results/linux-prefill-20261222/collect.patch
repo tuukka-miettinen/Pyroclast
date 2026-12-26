@@ -1,0 +1,17 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index e649866..4893c8d 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -1361,6 +1361,12 @@ if ahead > 0 { self.pace[0].1 += 0.03 * (now.min(40.0) - self.pace[0].1); }
+         for &e in route { start[e as usize + 1] += 1; }
+         for e in 0..EXPERTS { start[e + 1] += start[e]; }
+         let count = |e: usize| (start[e + 1] - start[e]) as usize;
++        if let Some(path) = std::env::var_os("R7_COUNTS") {
++            use std::io::Write;
++            let mut out = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
++            let counts: Vec<u32> = start.windows(2).map(|p| p[1] - p[0]).collect();
++            writeln!(out, "{mi} {t} {:?}", counts).unwrap();
++        }
+         let mut fillp = start;
+         let mut tasks = vec![0u32; t * KX];
+         for (i, &e) in route.iter().enumerate() { tasks[fillp[e as usize] as usize] = i as u32; fillp[e as usize] += 1; }

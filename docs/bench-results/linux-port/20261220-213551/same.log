@@ -1,0 +1,9 @@
+Command: ['tools/run-linux.sh', 'same', '--ctx', '131072', '--threads', '8', '--at', '5000', '--park', '0']
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB) | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 4.00
+  page-locked 47.0 GiB of RAM in 12.6 s
+  weights loaded after 31.3 s (4.44 GiB in VRAM)
+  ready after 32.3 s: 4845 of 14336 experts in VRAM, context up to 131072, prompts in chunks of 16384, 128 us per expert over PCIe
+prompt 5000, temperature 0: control 200/200 identical, guessed 200/200 identical (123 passes, 77 guesses right, 114 against 97 tok/s)
+prompt 5000, temperature 0.7: control 200/200 identical, guessed 200/200 identical (102 passes, 98 guesses right, 130 against 100 tok/s)
+prompt 5000, temperature 1: control 200/200 identical, guessed 200/200 identical (96 passes, 104 guesses right, 127 against 100 tok/s)
+Warning: Resource leak detected by SharedSignalPool, 16559 Signals leaked.

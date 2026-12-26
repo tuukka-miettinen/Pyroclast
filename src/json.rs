@@ -41,20 +41,43 @@ impl J {
     }
 }
 
+// Both reading and writing strings copy ordinary UTF-8 bytes unchanged.
+// The only possible boundaries are ASCII, so slicing there is safe.
+fn plain(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    // Look for a control byte or a zero after removing the quote or
+    // backslash with XOR. A borrow can flag a later byte too. Take only
+    // the first hit in little-endian order, before any such borrow.
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    while bytes.len() - at >= 8 {
+        let x = u64::from_le_bytes(bytes[at..at+8].try_into().unwrap());
+        let marks = (x.wrapping_sub(32 * ONES)
+            | (x ^ (b'"' as u64 * ONES)).wrapping_sub(ONES)
+            | (x ^ (b'\\' as u64 * ONES)).wrapping_sub(ONES)) & !x & (128 * ONES);
+        if marks != 0 { return at + marks.trailing_zeros() as usize / 8; }
+        at += 8;
+    }
+    at + bytes[at..].iter().position(|b| matches!(b, b'"' | b'\\' | 0..=31)).unwrap_or(bytes.len() - at)
+}
+
 fn quote(s: &str, o: &mut String) {
     o.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            '\r' => o.push_str("\\r"),
-            '\t' => o.push_str("\\t"),
-            '\u{8}' => o.push_str("\\b"),
-            '\u{c}' => o.push_str("\\f"),
-            c if (c as u32) < 32 => o.push_str(&format!("\\u{:04x}", c as u32)),
-            c => o.push(c),
+    let mut rest = s;
+    while !rest.is_empty() {
+        let n = plain(rest.as_bytes());
+        o.push_str(&rest[..n]);
+        if n == rest.len() { break; }
+        match rest.as_bytes()[n] {
+            b'"' => o.push_str("\\\""),
+            b'\\' => o.push_str("\\\\"),
+            b'\n' => o.push_str("\\n"),
+            b'\r' => o.push_str("\\r"),
+            b'\t' => o.push_str("\\t"),
+            8 => o.push_str("\\b"),
+            12 => o.push_str("\\f"),
+            c => o.push_str(&format!("\\u{c:04x}")),
         }
+        rest = &rest[n+1..];
     }
     o.push('"');
 }
@@ -126,7 +149,7 @@ impl Parser<'_> {
         let mut o = String::new();
         loop {
             let a = self.i;
-            while !matches!(self.s.get(self.i), None | Some(b'"' | b'\\' | 0..=31)) { self.i += 1; }
+            self.i += plain(&self.s[self.i..]);
             o.push_str(&self.text[a..self.i]); // stops only at ASCII, so always between characters
             match self.s.get(self.i) {
                 Some(b'"') => { self.i += 1; return Ok(o); }
@@ -153,6 +176,45 @@ impl Parser<'_> {
                 Some(_) => { o.push(self.s[self.i] as char); self.i += 1; } // a raw control character: be lenient
                 None => return self.err("unfinished string"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_boundaries() {
+        let stop = |b: &u8| matches!(b, b'"' | b'\\' | 0..=31);
+        for at in 0..=40 {
+            let mut s = [b'd'; 49];
+            for b in 0..=255 {
+                s[at] = b;
+                s[at+1] = 0x20;
+                s[at+2] = b'"';
+                let expected = s.iter().position(stop).unwrap();
+                assert_eq!(plain(&s), expected, "byte {b} at {at}");
+                for n in at..=at+2 { assert_eq!(plain(&s[..n]), expected.min(n)); }
+            }
+        }
+        let bytes = (0..=255u8).map(char::from).collect::<String>();
+        for text in ["", "a long enough run of ordinary text", "\\\"🙂\té漢字\u{8}\u{c}\r\n", &bytes] {
+            assert_eq!(J::parse(&q(text)), Ok(J::Str(text.to_owned())));
+        }
+    }
+
+    #[test]
+    fn quoted_tool_results() {
+        let text = "read\\me.py\n☕\u{0}\t\r\"abc\"\n";
+        let expected = r#""read\\me.py\n☕\u0000\t\r\"abc\"\n""#;
+        assert_eq!(q(text), expected);
+        assert_eq!(J::parse(expected).unwrap().str(), Some(text));
+        assert_eq!(J::parse(r#""abc\uD83D\uDE00def""#).unwrap().str(), Some("abc😀def"));
+        // Preserve the reader's existing treatment of a raw newline.
+        assert_eq!(J::parse("\"abc\ndef\"").unwrap().str(), Some("abc\ndef"));
+        for invalid in [r#""a\z""#, "\"unfinished", "\"ending\\", r#""\uD800\uXYZZ""#] {
+            assert!(J::parse(invalid).is_err());
         }
     }
 }

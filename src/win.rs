@@ -62,7 +62,7 @@ mod imp {
         let s = std::fs::read_to_string("/proc/meminfo").ok()?;
         s.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches(" kB").parse::<usize>().ok().map(|k| k * 1024)
     }
-    /// GiB of VRAM in use on every DRM card, named after its sysfs node ("card0", ...).
+    /// GiB of VRAM in use on every AMD DRM card, identified by PCI address when available.
     pub fn vram_in_use() -> Vec<(String, f64)> {
         let mut all = vec![];
         let Ok(dir) = std::fs::read_dir("/sys/class/drm") else { return all };
@@ -70,9 +70,11 @@ mod imp {
             let name = e.file_name();
             let name = name.to_string_lossy();
             if !name.starts_with("card") || name.contains('-') { continue; }
+            let device = e.path().join("device");
+            if std::fs::read_to_string(device.join("vendor")).ok().is_none_or(|s| s.trim() != "0x1002") { continue; }
             // the card's PCI address, so that of_card finds the one in use among several
-            let name = std::fs::canonicalize(e.path().join("device")).ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| name.into_owned());
-            let p = e.path().join("device").join("mem_info_vram_used");
+            let name = std::fs::canonicalize(&device).ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| name.into_owned());
+            let p = device.join("mem_info_vram_used");
             if let Ok(v) = std::fs::read_to_string(&p).and_then(|s| s.trim().parse::<u64>().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) {
                 all.push((name, v as f64 / (1u64 << 30) as f64));
             }

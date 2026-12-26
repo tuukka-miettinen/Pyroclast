@@ -1,0 +1,119 @@
+{
+  "machine": "Linux test host",
+  "cpu": "Ryzen 7 5700X / AVX2",
+  "gpu": "RX 7900 XTX",
+  "ram_gib": 92,
+  "context": 131072,
+  "threads": 8,
+  "results": [
+    {
+      "name": "unit",
+      "command": [
+        "cargo",
+        "test",
+        "--release"
+      ],
+      "exit_code": 0,
+      "seconds": 0.2142339960046229
+    },
+    {
+      "name": "build",
+      "command": [
+        "cargo",
+        "build",
+        "--release"
+      ],
+      "exit_code": 0,
+      "seconds": 0.015669898006308358
+    },
+    {
+      "name": "chat",
+      "command": [
+        "/home/tuukka/opt/pyroclast-qwen4-merge/tools/run-linux.sh",
+        "chat",
+        "What is 17 times 23? Reply with the number only.",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--effort",
+        "none",
+        "--temp",
+        "0",
+        "--n",
+        "64",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 35.99669263800024
+    },
+    {
+      "name": "check",
+      "command": [
+        "/home/tuukka/opt/pyroclast-qwen4-merge/tools/run-linux.sh",
+        "check",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--at",
+        "60,3000",
+        "--n",
+        "12",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 45.859585087993764
+    },
+    {
+      "name": "same",
+      "command": [
+        "/home/tuukka/opt/pyroclast-qwen4-merge/tools/run-linux.sh",
+        "same",
+        "--ctx",
+        "131072",
+        "--threads",
+        "8",
+        "--at",
+        "5000",
+        "--park",
+        "0"
+      ],
+      "exit_code": 0,
+      "seconds": 63.99902822399599
+    },
+    {
+      "name": "server-test",
+      "command": [
+        "python3",
+        "tools/server_test.py"
+      ],
+      "exit_code": 0,
+      "seconds": 119.1307157600022
+    },
+    {
+      "name": "benchmark-1",
+      "command": [
+        "python3",
+        "tools/bench.py",
+        "--rounds",
+        "1",
+        "--gpu",
+        "RX 7900 XTX",
+        "--cpu",
+        "AMD Ryzen 7 5700X (AVX2)",
+        "--ram-gib",
+        "92"
+      ],
+      "exit_code": 0,
+      "seconds": 64.73194367100223
+    },
+    {
+      "name": "complete",
+      "passed": true
+    }
+  ],
+  "complete": true
+}

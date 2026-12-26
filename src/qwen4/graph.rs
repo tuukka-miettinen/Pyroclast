@@ -77,6 +77,14 @@ const FORESEEN: usize = if NEXT { MOE * EXPERTS * 4 + 2 * VT * EXPERTS * 4 } els
 const HINT: usize = if NEXT { 12288 } else { 0 }; // where in a mail the guess at the next layer's experts is; 0: there is none
 const SSD_CHUNK: usize = 8192; // the longest chunk of a prompt if some experts stay on the SSD
 const MAX_PARTS: usize = if NEXT { 20 } else { PARTS }; // of the staging ring while a prompt is read: few experts are missing per layer of the 35B, more parts only take slots away
+fn packed_tail_limit(_: usize) -> usize { 0 }
+
+impl Engine {
+    fn swap_draft_kv(&mut self, peer: &mut Peer) { std::mem::swap(&mut self.small.dkv, &mut peer.dkv); }
+
+    // Qwen4 saves its recurrent state only at ordinary chunk boundaries.
+    fn join_tool_read(&self, _ids: &[u32], _base: usize) -> bool { false }
+}
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const FA_SPLIT: u32 = 8; // parts of the keys of a prompt token, each its own workgroups; kernels know this number too
 const N_FLASH: u32 = 2 * NA.div_ceil(16) * FA_SPLIT; // a workgroup takes up to eight query heads of one key head
@@ -113,6 +121,7 @@ const RING: usize = VT + 1; // recurrent states: one before and one after every 
 const FEW_STATES: usize = 5; // on cards under ROOMY: four tokens per pass, for 130 MB more of experts and context
 const ROOMY: usize = 22 << 30;
 const ONE_STATE: bool = false;
+const DRAFT_TAPS: usize = 0;
 const SHOWN: usize = WIDE * 4; // bytes per token of what the draft head sees of the model
 const GDNS: usize = BLOCKS - ATTN;
 const PREP: usize = 4096 + 2 * HV; // floats per token from p_gdn_prep; kernels know this number too
@@ -568,7 +577,9 @@ pub fn chats_test() -> Result<(), String> {
             let to: [Ptr; VT] = std::array::from_fn(|t| b[0] + (t * state) as Ptr);
             let g = GdnA { x: df, conv: df, a: db, dt: df, norm: df, out: b[1], st: [0; RING], c: 0, s: CONV as u64, ring: 0, t: n as i32, eps: 1e-6 };
             let a = AttnA { x: df, kv: 0, q: b[4], iq: b[5], nq: df, nk: df, niq: df, nik: df, rot: drot, y: b[2], score: b[6], blocks: b[7], list: 0, dots: b[8], part: b[9], layer: 3, pos: 0, t: n as i32, chunk: 32, stride: (END / 4) as i32, eps: 1e-6, placed: 0, shift: 0, place: 0 };
-            let turned = |c: usize| (c * 5 % 3) as i32; // as after pictures
+            // The indexer rotates a completed block from its first position.
+            // A chat in the first block cannot have skipped any picture tokens.
+            let turned = |c: usize| if chats[c].1 < 4 { 0 } else { (c * 5 % 3) as i32 };
             if together == 1 {
                 let c = ChatsA { first: std::array::from_fn(|i| first.get(i).copied().unwrap_or(n) as i32), chats: chats.len() as i32, from: std::array::from_fn(|i| from.get(i).copied().unwrap_or(0)), to };
                 s.launch(k("c_gdn"), (NV * chats.len() as u32, 1), 256, &GdnChats { g, c });
@@ -2424,6 +2435,7 @@ impl Engine {
     // ------------------------------------------------------------ draft head
     /// Shows the draft head `n` new pairs: the tokens at `ids` and the model's streams (at `hs`) for the tokens before them.
     /// Leaves its own streams in sc.st. In all of these functions sc is the draft head's scratch, see `drafting`.
+    fn draft_group(&mut self, _: &[Lane], _: &mut [Proposal], _: &[usize; MAX_SLOTS]) -> bool { false }
     fn draft_in(&self, d: &Draft, ids: Ptr, hs: Ptr, n: usize, at: usize) {
         let (k, s, sc, tn) = (self.k, self.main, &self.sc, n as u32);
         s.launch(k.m_join, (tn, 1), GH, &Join { table: self.m.embed_dev, ids, h: hs, ne: d.ne, nh: d.nh, y: sc.join, eps: self.m.eps });
@@ -2554,7 +2566,7 @@ impl Engine {
     }
     /// Puts what the picture reader saw where the embeddings of the pictures' tokens would be, in a chunk from `pos` on.
     fn place_pictures(&self, pos: usize, t: usize) {
-        let rows = t.next_multiple_of(SUB).min(self.opt.chunk) / 2; // fit into sc.um
+        let rows = self.scratch_rows(t) / 2; // fit into sc.um
         for (at, p) in &self.pictures {
             let (mut i, end) = (pos.max(*at), (pos + t).min(at + p.tokens()));
             while i < end {
@@ -2592,7 +2604,7 @@ impl Engine {
         self.main.sync();
     }
 
-    fn chunk(&mut self, ids: &[u32]) {
+    fn chunk(&mut self, ids: &[u32], _shared: usize, _turns: Option<&mut Turns>) {
         let m = self.m.clone();
         let (t, pos, k, s, eps) = (ids.len(), self.tokens.len(), self.k, self.main, m.eps);
         let (_, p_ple_rows) = self.ple_rows();
@@ -2662,7 +2674,7 @@ impl Engine {
                 self.stamp("mix");
             }
             if matches!(blk.mixer, Mixer::Gdn(_)) { gi += 1; }
-            
+
             let q = &blk.moe;
             s.launch(k.p_router, (groups(EXPERTS, 128), groups(t, 128)), 128, &PFirst { w: q.router.w, x: sc.lat, y: sc.logits, t: t as i32, scale: q.router.scale });
             s.launch(k.p_route, (t as u32, 1), 32, &PRoute { logits: sc.logits, ids: p(self.h_route), wts: p(self.h_wts) });
@@ -2681,6 +2693,8 @@ impl Engine {
             self.enter(k.p_enter_moe, 0, t, None, EnterA { u: sc.us, part: sc.part, cpu: if cpu { p(self.h_cpu) } else { 0 }, wts: p(self.h_wts), on_gpu: p(self.h_on), x: sc.lat, gate: q.gate, ..EnterA::default() });
             self.stamp("enter after experts");
             if b % 8 == 7 { self.flush(); }
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot { pacer.tick(s); }
         }
         self.ring = (ring0 + subs.len()) % self.states;
         (self.placed.0, self.placed.1) = (0, 0); // what follows is text
@@ -2856,7 +2870,7 @@ impl Engine {
         t("shared expert 1", 80, mac(&q.s1), &|| s.launch(k.p_shared1, (groups(2 * XM, 128), groups(n, 128)), 128, &PFirst { w: q.s1.w, x: sc.lat, y: sc.inter, t: n as i32, scale: 1.0 }));
         t("shared expert 2", 80, mac(&q.s2), &|| self.gemm(&q.s2, sc.inter, sc.us, n, H));
         // 128 experts with 128 tokens each = 16384 pairs = one chunk of 2048
-        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, per: XT.0, mark: m.mark(), batches: vec![] };
+        let mut w = Lists { hg: self.h_groups, ht: self.h_tasks, ng: 0, nt: 0, g0: 0, t0: 0, cap: TASKS, limit: self.opt.chunk * KX, per: XT.0, mark: m.mark(), batches: vec![] };
         for e in 0..128u32 { let v: Vec<u32> = (0..128).map(|i| e * 128 + i).collect(); w.add(&v, self.slot(30 + e as usize * 7), e as usize, None); }
         w.close(None);
         s.copy_h2d(sc.groups, self.h_groups as *const u8, w.ng * 16);

@@ -1,0 +1,9 @@
+AMD Ryzen 7 5700X, RX 7900 XTX, 92 GiB RAM, Linux, ctx 262144, reserve 2, threads 8, chunk 16384, async stages, flush 32, --prefill-cpu-cost 64 --prefill-stage-parts 24
+Pyroclast on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB) | CPU AVX2 | other programs hold 0.0 GiB of VRAM, reserving 2.00
+  page-locked 47.0 GiB of RAM in 13.0 s
+  weights loaded after 31.8 s (4.44 GiB in VRAM)
+  ready after 32.9 s: 5485 of 14336 experts in VRAM, context up to 262144, prompts in chunks of 16384, 128 us per expert over PCIe
+round 1: read 16384 tokens in 4.561 s = 3592 tok/s  (waiting 3.51, planning 0.07, CPU 0.59, end 0.27 s)
+round 2: read 16384 tokens in 4.555 s = 3597 tok/s  (waiting 3.63, planning 0.05, CPU 0.47, end 0.28 s)
+round 3: read 16384 tokens in 4.553 s = 3599 tok/s  (waiting 3.61, planning 0.05, CPU 0.49, end 0.28 s)
+Warning: Resource leak detected by SharedSignalPool, 43138 Signals leaked.

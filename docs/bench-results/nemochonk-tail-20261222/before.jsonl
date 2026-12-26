@@ -1,0 +1,10 @@
+{"doc": "A", "turn": 0, "cached": 0, "read": 5743, "ms": 1655.4, "ttft": 1683.11, "answer": "OAK BLUE", "ok": true}
+{"doc": "A", "turn": 1, "cached": 0, "read": 5742, "ms": 1464.1, "ttft": 1492.54, "answer": "OAK RED", "ok": true}
+{"doc": "A", "turn": 2, "cached": 0, "read": 5743, "ms": 1472.8, "ttft": 1500.82, "answer": "OAK GREEN", "ok": true}
+{"doc": "A", "turn": 3, "cached": 0, "read": 5742, "ms": 1477.0, "ttft": 1504.59, "answer": "OAK WHITE", "ok": true}
+{"doc": "A", "turn": 4, "cached": 0, "read": 5742, "ms": 1470.3, "ttft": 1497.97, "answer": "PINE BLACK", "ok": true}
+{"doc": "B", "turn": 0, "cached": 0, "read": 13467, "ms": 3050.5, "ttft": 3082.03, "answer": "OAK BLUE", "ok": true}
+{"doc": "B", "turn": 1, "cached": 0, "read": 13466, "ms": 3083.5, "ttft": 3114.5, "answer": "OAK RED", "ok": true}
+{"doc": "B", "turn": 2, "cached": 0, "read": 13467, "ms": 3084.3, "ttft": 3115.56, "answer": "OAK GREEN", "ok": true}
+{"doc": "B", "turn": 3, "cached": 0, "read": 13466, "ms": 3084.7, "ttft": 3114.74, "answer": "OAK WHITE", "ok": true}
+{"doc": "B", "turn": 4, "cached": 0, "read": 13466, "ms": 3088.9, "ttft": 3118.9, "answer": "PINE BLACK", "ok": true}
