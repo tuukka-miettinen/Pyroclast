@@ -844,11 +844,46 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
     r.map(|k| k.unwrap_or(false))
 }
 
-/// The next event, or None if the client went away or the engine died.
-fn next(s: &TcpStream, ev: &Receiver<Event>, seen: &mut Instant) -> Option<Event> {
-    loop {
-        if seen.elapsed() > Duration::from_millis(250) { *seen = Instant::now(); if gone(s) { return None; } }
-        match ev.recv_timeout(Duration::from_millis(250)) { Ok(e) => return Some(e), Err(RecvTimeoutError::Timeout) => {} Err(_) => return None }
+// A queued request, a long prompt or a buffered tool call can leave a stream
+// silent for minutes. SSE comments keep the connection alive without a delta.
+const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+struct EventWait {
+    checked: Instant,
+    last_write: Option<Instant>, // None for a single JSON reply
+}
+impl EventWait {
+    fn new(stream: bool) -> Self {
+        let now = Instant::now();
+        Self { checked: now, last_write: stream.then_some(now) }
+    }
+    fn write(&mut self, s: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
+        let Some(last) = &mut self.last_write else { return Ok(()) };
+        if !bytes.is_empty() {
+            s.write_all(bytes)?;
+            *last = Instant::now();
+        }
+        Ok(())
+    }
+    fn keepalive(&mut self, s: &mut impl Write) -> std::io::Result<()> {
+        if self.last_write.is_some_and(|t| t.elapsed() >= SSE_KEEPALIVE) {
+            self.write(s, b": keepalive\n\n")?;
+        }
+        Ok(())
+    }
+    /// The next event, or None if the client went away or the engine died.
+    fn next(&mut self, s: &mut TcpStream, ev: &Receiver<Event>) -> std::io::Result<Option<Event>> {
+        let poll = Duration::from_millis(250);
+        loop {
+            if self.checked.elapsed() >= poll {
+                self.checked = Instant::now();
+                if gone(s) { return Ok(None); }
+            }
+            match ev.recv_timeout(poll) {
+                Ok(e) => return Ok(Some(e)),
+                Err(RecvTimeoutError::Timeout) => self.keepalive(s)?,
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
     }
 }
 fn call_json(index: Option<usize>, id: &str, n: usize, name: &str, args: &str) -> String {
@@ -861,9 +896,9 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
     let head = format!("{{\"id\":\"{id}\",\"object\":\"chat.completion.chunk\",\"created\":{made},\"model\":{}", q(model));
     let chunk = |delta: &str, finish: &str, more: &str| format!("data: {head},\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]{more}}}\n\n");
     s.write_all(chunk("{\"role\":\"assistant\",\"content\":\"\"}", "null", "").as_bytes())?;
-    let (mut seen, mut n) = (Instant::now(), 0);
+    let (mut wait, mut n) = (EventWait::new(true), 0);
     loop {
-        let Some(mut e) = next(s, ev, &mut seen) else { return Ok(None) };
+        let Some(mut e) = wait.next(s, ev)? else { return Ok(None) };
         // everything that is already there goes out in one write
         let mut o = String::new();
         loop {
@@ -882,16 +917,16 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
             }
             match ev.try_recv() { Ok(x) => e = x, Err(_) => break }
         }
-        s.write_all(o.as_bytes())?;
+        wait.write(s, o.as_bytes())?;
     }
 }
 
 /// The answer to a Responses API request, streamed or whole.
 fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::responses::Writer) -> std::io::Result<Option<bool>> {
     if w.stream { s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n{}", cors(Some(rq)), w.start()).as_bytes())?; }
-    let mut seen = Instant::now();
+    let mut wait = EventWait::new(w.stream);
     loop {
-        let Some(mut e) = next(s, ev, &mut seen) else { return Ok(None) };
+        let Some(mut e) = wait.next(s, ev)? else { return Ok(None) };
         let mut o = String::new();
         loop {
             match e {
@@ -907,15 +942,15 @@ fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::
             }
             match ev.try_recv() { Ok(x) => e = x, Err(_) => break }
         }
-        if !o.is_empty() { s.write_all(o.as_bytes())?; }
+        wait.write(s, o.as_bytes())?;
     }
 }
 
 fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: u64, model: &str) -> std::io::Result<Option<bool>> {
     let (mut think, mut text, mut calls) = (String::new(), String::new(), vec![]);
-    let mut seen = Instant::now();
+    let mut wait = EventWait::new(false);
     loop {
-        match next(s, ev, &mut seen) {
+        match wait.next(s, ev)? {
             None => return Ok(None),
             Some(Event::Piece(Piece::Think(t))) => think += &t,
             Some(Event::Piece(Piece::Text(t))) => text += &t,
@@ -934,7 +969,45 @@ fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: 
 
 #[cfg(test)]
 mod tests {
-    use super::{welcome, Report};
+    use super::{welcome, EventWait, Report, SSE_KEEPALIVE};
+    use std::time::Instant;
+
+    #[test]
+    fn keepalives_repeat_only_during_stream_silence() {
+        let mut out = vec![];
+        let mut wait = EventWait::new(true);
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.is_empty());
+        for _ in 0..2 {
+            wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+            wait.write(&mut out, b"").unwrap();
+            wait.keepalive(&mut out).unwrap();
+            wait.keepalive(&mut out).unwrap();
+        }
+        assert_eq!(out, b": keepalive\n\n: keepalive\n\n");
+        wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+        wait.write(&mut out, b"data: {}\n\n").unwrap();
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.ends_with(b"data: {}\n\n"));
+    }
+
+    #[test]
+    fn no_keepalive_before_a_nonstreaming_reply() {
+        let mut wait = EventWait::new(false);
+        let mut out = vec![];
+        wait.checked = Instant::now() - SSE_KEEPALIVE;
+        wait.write(&mut out, b"").unwrap();
+        wait.keepalive(&mut out).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn failed_keepalive_propagates_the_write_error() {
+        let mut wait = EventWait::new(true);
+        wait.last_write = Some(Instant::now() - SSE_KEEPALIVE);
+        let mut full: &mut [u8] = &mut [];
+        assert_eq!(wait.keepalive(&mut full).unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+    }
 
     #[test]
     fn timings_carries_draft_tokens() {

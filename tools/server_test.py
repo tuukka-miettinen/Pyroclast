@@ -17,7 +17,7 @@ def stream(body):
     out = {"text": "", "think": "", "calls": [], "finish": None, "usage": None, "timings": None, "done": False}
     for l in urllib.request.urlopen(r, timeout=300):
         l = l.decode("utf8").strip()
-        if not l: continue
+        if not l or l.startswith(":"): continue  # SSE comments carry no event
         assert l.startswith("data: "), l
         if l == "data: [DONE]": out["done"] = True; continue
         c = json.loads(l[6:])

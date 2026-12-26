@@ -390,6 +390,19 @@ a forced file read, a text-only answer and a JSON schema. The test checks
 each private file name and verifies the shared decode and token counters.
 No proposed tool call is executed.
 
+### Streaming
+
+With `"stream": true`, `/v1/chat/completions` and `/v1/responses` send
+a `: keepalive` comment after 15 seconds without output and repeat it
+every 15 seconds until output resumes. This can happen while a request
+waits in the queue, the engine reads a long prompt or the model writes
+the arguments of a tool call.
+
+If you parse server-sent events (SSE) yourself, ignore lines that begin
+with `:`. Comments leave the response text, tool arguments, token counts
+and event sequence numbers unchanged. A client's overall time limit
+still applies. Non-streaming requests receive a single JSON response.
+
 ### Scheduling
 
 - A new chat can enter as soon as a slot and memory are available. The
