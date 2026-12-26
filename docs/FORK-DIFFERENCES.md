@@ -86,8 +86,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory 28c1cb01cd1de74dbe84c995081b0a5be469a109 -->
-Compared with [AlienTekOrigin at `28c1cb0`](https://github.com/AlienTekOrigin/Pyroclast/commit/28c1cb01cd1de74dbe84c995081b0a5be469a109). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/28c1cb01cd1de74dbe84c995081b0a5be469a109...linux-avx2).
+<!-- fork-inventory 5dd1ec4b06cdcaaf6753229e978dbf67d9a431c2 -->
+Compared with [AlienTekOrigin at `5dd1ec4`](https://github.com/AlienTekOrigin/Pyroclast/commit/5dd1ec4b06cdcaaf6753229e978dbf67d9a431c2). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/5dd1ec4b06cdcaaf6753229e978dbf67d9a431c2...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |
