@@ -1,0 +1,351 @@
+{
+  "sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+  "env": "Linux, gfx1100",
+  "bench_sha256": "8c755703f7ffff207a8b7b06ee857f63b8ee25b9223dcaa4b0996393a77418cd",
+  "agent_bench_sha256": "6a277f137b2faf1d6f2b74a54c167dbf1b6ad87698e24bf11d01846b20cb5233",
+  "cli_peaks_c": {
+    "tiles": {
+      "edge": 50.0,
+      "junction": 68.0,
+      "mem": 62.0
+    },
+    "chats": {
+      "edge": 47.0,
+      "junction": 53.0,
+      "mem": 62.0
+    },
+    "flashchats": {
+      "edge": 46.0,
+      "junction": 53.0,
+      "mem": 62.0
+    },
+    "any": {
+      "edge": 54.0,
+      "junction": 75.0,
+      "mem": 66.0
+    },
+    "beside": {
+      "edge": 52.0,
+      "junction": 63.0,
+      "mem": 64.0
+    },
+    "spill": {
+      "edge": 47.0,
+      "junction": 52.0,
+      "mem": 60.0
+    },
+    "kv": {
+      "edge": 47.0,
+      "junction": 53.0,
+      "mem": 60.0
+    },
+    "iq": {
+      "edge": 47.0,
+      "junction": 52.0,
+      "mem": 60.0
+    },
+    "slots": {
+      "edge": 58.0,
+      "junction": 78.0,
+      "mem": 72.0
+    },
+    "check": {
+      "edge": 56.0,
+      "junction": 75.0,
+      "mem": 68.0
+    },
+    "same": {
+      "edge": 58.0,
+      "junction": 79.0,
+      "mem": 76.0
+    },
+    "packed": {
+      "edge": 59.0,
+      "junction": 84.0,
+      "mem": 78.0
+    },
+    "compressed": {
+      "edge": 58.0,
+      "junction": 80.0,
+      "mem": 74.0
+    },
+    "anypacked": {
+      "edge": 60.0,
+      "junction": 84.0,
+      "mem": 78.0
+    }
+  },
+  "servers": {
+    "parallel": {
+      "flags": "server_arguments",
+      "effective_context": 524288,
+      "slots": 8,
+      "peak_c": {
+        "edge": 60.0,
+        "junction": 86.0,
+        "mem": 82.0
+      },
+      "passed": 59,
+      "clients": {
+        "concurrency": {
+          "passed": true,
+          "pass_lines": 9
+        },
+        "tools": {
+          "passed": true,
+          "pass_lines": 1
+        },
+        "responses": {
+          "passed": true,
+          "pass_lines": 2
+        },
+        "hermes": {
+          "passed": true,
+          "pass_lines": 1
+        }
+      }
+    },
+    "slots-pressure": {
+      "flags": "--card 12 --reserve 4.875 --threads 8 --slots 4 --checkpoints 64 --swaps 32",
+      "effective_context": 151552,
+      "slots": 4,
+      "peak_c": {
+        "edge": 62.0,
+        "junction": 82.0,
+        "mem": 80.0
+      },
+      "passed": 10,
+      "outgrow_case": true
+    }
+  },
+  "release": {
+    "rust_passed": 307,
+    "ignored": 15,
+    "python_passed": 52,
+    "local_model_tests": {
+      "nemo": [
+        "prompt::tests::tool_replay",
+        "grammar::tests::limited_thoughts",
+        "grammar::tests::real_words"
+      ],
+      "muse": [
+        "grammar::tests::real_words"
+      ],
+      "deep": [
+        "grammar::tests::limited_thoughts",
+        "grammar::tests::real_words"
+      ],
+      "qwen": [
+        "grammar::tests::limited_thoughts",
+        "grammar::tests::real_words"
+      ]
+    },
+    "cargo_check_all_targets": "passed"
+  },
+  "kernel_metadata": {
+    "nemochonki-gfx1100.co": {
+      "sha256": "e84aa0a2dca473da081c677e5a5e48c0bab68db4c23afb3ee55539a535388952",
+      "kernels": 293,
+      "register_spills": {
+        "d_ffn2_t1": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t2": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t3": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t4": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t5": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t6": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t7": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "d_ffn2_t8": {
+          "vgpr": 0,
+          "sgpr": 21
+        },
+        "p_gemm": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_gemm_act": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_expert1": {
+          "vgpr": 9,
+          "sgpr": 0
+        },
+        "p_expert1_wide": {
+          "vgpr": 35,
+          "sgpr": 0
+        },
+        "p_sift_few": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift": {
+          "vgpr": 35,
+          "sgpr": 0
+        },
+        "c_val": {
+          "vgpr": 0,
+          "sgpr": 44
+        },
+        "p_sift_few_l": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift_l": {
+          "vgpr": 27,
+          "sgpr": 0
+        },
+        "v_dot": {
+          "vgpr": 16,
+          "sgpr": 0
+        }
+      }
+    },
+    "muse-gfx1100.co": {
+      "sha256": "efd7fbe7875688bef49b0a7307f641960774e4ed4d6f688f646e5479dfaee7e5",
+      "kernels": 106,
+      "register_spills": {
+        "p_attn_s": {
+          "vgpr": 74,
+          "sgpr": 0
+        },
+        "p_attn_s_i8": {
+          "vgpr": 74,
+          "sgpr": 0
+        },
+        "p_attn_s_k6": {
+          "vgpr": 74,
+          "sgpr": 0
+        },
+        "p_attn_s_q4": {
+          "vgpr": 74,
+          "sgpr": 0
+        }
+      }
+    },
+    "nemochonka-gfx1100.co": {
+      "sha256": "dd9419ef979f7688a15be3679fa0d52db257ec11db0e7bf4c6d5ac102b736bea",
+      "kernels": 293,
+      "register_spills": {
+        "d_ffn2_t1": {
+          "vgpr": 0,
+          "sgpr": 72
+        },
+        "d_ffn2_t2": {
+          "vgpr": 0,
+          "sgpr": 72
+        },
+        "d_ffn2_t3": {
+          "vgpr": 0,
+          "sgpr": 72
+        },
+        "d_ffn2_t4": {
+          "vgpr": 0,
+          "sgpr": 72
+        },
+        "d_ffn2_t5": {
+          "vgpr": 0,
+          "sgpr": 72
+        },
+        "d_ffn2_t6": {
+          "vgpr": 0,
+          "sgpr": 71
+        },
+        "d_ffn2_t7": {
+          "vgpr": 0,
+          "sgpr": 71
+        },
+        "d_ffn2_t8": {
+          "vgpr": 0,
+          "sgpr": 71
+        },
+        "p_expert2": {
+          "vgpr": 17,
+          "sgpr": 0
+        },
+        "p_expert1_wide": {
+          "vgpr": 12,
+          "sgpr": 0
+        },
+        "p_expert2_wide": {
+          "vgpr": 28,
+          "sgpr": 0
+        },
+        "p_sift_few": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift": {
+          "vgpr": 35,
+          "sgpr": 0
+        },
+        "c_val": {
+          "vgpr": 0,
+          "sgpr": 44
+        },
+        "p_sift_few_l": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift_l": {
+          "vgpr": 27,
+          "sgpr": 0
+        },
+        "v_dot": {
+          "vgpr": 16,
+          "sgpr": 0
+        }
+      }
+    },
+    "nemochonk-gfx1100.co": {
+      "sha256": "abffb5f1f1103bb7bf8a1c17e46bd3ef9118f8070ea828d66e3d61c4dadba58d",
+      "kernels": 295,
+      "register_spills": {
+        "p_sift_few": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift": {
+          "vgpr": 35,
+          "sgpr": 0
+        },
+        "c_val": {
+          "vgpr": 0,
+          "sgpr": 44
+        },
+        "p_sift_few_l": {
+          "vgpr": 6,
+          "sgpr": 0
+        },
+        "p_sift_l": {
+          "vgpr": 27,
+          "sgpr": 0
+        },
+        "v_dot": {
+          "vgpr": 16,
+          "sgpr": 0
+        }
+      }
+    }
+  }
+}

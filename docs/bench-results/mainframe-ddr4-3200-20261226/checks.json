@@ -57,6 +57,14 @@
     "historical_service": {
       "commit": "28b074bc6114411f11d4ee32fe8d7e95b515f6aa",
       "sha256": "9ba8b94fa2bc8bf76eb4f6677eb9b5b732ce9ef872c34cf7d9dd85b297787b76"
+    },
+    "0.6.2": {
+      "commit": "0adeef0da19216efa9289b51f665da0b9fb91e75",
+      "sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb"
+    },
+    "0.6.21": {
+      "commit": "cc98142e8d70dee3677b587a6cd87549c81d85f7",
+      "sha256": "3d6eef726dbb9f4b68a4921b3f60eab7e51b9bd34812561fdebc24db6da9a707"
     }
   },
   "release": {
@@ -171,5 +179,97 @@
     "digests": "paced-digests.json",
     "bench_prefill_sha256": "2628aeeb6d712de89b59afa3d7d62f02c4b30409e1c0d6ee2a60720ace5bfcd4"
   },
-  "alternate_models": "alternates.json"
+  "alternate_models": "alternates.json",
+  "temperature_replay": {
+    "executable": "ram_control",
+    "ram_mts": 3200,
+    "order": [
+      "probe-81a",
+      "probe-77a",
+      "probe-77b",
+      "probe-81b"
+    ],
+    "pause_seconds": 1,
+    "control": "PYROCLAST_HOTSPOT_C",
+    "cutoff_c": 90,
+    "sampling_interval_s": 0.1,
+    "diagnostics": "decode-diagnostics.json"
+  },
+  "release_062": {
+    "verified_merge": "0adeef0da19216efa9289b51f665da0b9fb91e75",
+    "upstream": "c23b5291eb982c62d6f5a0210a8f6b7fa85e0496",
+    "previous": "aee057293a1431cf1984e4c2410129b59906c6e2",
+    "profiles": [
+      {
+        "test": "standard",
+        "target_c": 77,
+        "pause_seconds": 1,
+        "order": [
+          "ref-1",
+          "next-1",
+          "next-2",
+          "ref-2"
+        ]
+      },
+      {
+        "test": "service",
+        "target_c": 81,
+        "pause_seconds": 4,
+        "order": [
+          "paced-ref-1",
+          "paced-next-1",
+          "paced-next-2",
+          "paced-ref-2"
+        ]
+      }
+    ],
+    "path": "upstream-062",
+    "server_arguments": "--model nemochonk --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --memory 320 --belt 3 --checkpoints 64 --parallel 8 --swaps 32",
+    "cli": "upstream-062/cli.json",
+    "tests": "upstream-062/verification.json",
+    "excluded": "upstream-062/aborted-slots-81.json",
+    "startup": "upstream-062/startup.json",
+    "outputs": "upstream-062/digests.json",
+    "long_order": [
+      "long-ref",
+      "long-next"
+    ],
+    "slots_order": [
+      "slots-1",
+      "slots-2",
+      "paced-slots-1",
+      "paced-slots-2"
+    ]
+  },
+  "release_index": {
+    "0.6.1": "original top-level fields",
+    "0.6.2": "release_062",
+    "0.6.21": "release_0621",
+    "latest_verified": "0.6.21"
+  },
+  "release_0621": {
+    "verified_merge": "cc98142e8d70dee3677b587a6cd87549c81d85f7",
+    "upstream": "28c1cb01cd1de74dbe84c995081b0a5be469a109",
+    "previous": "aee057293a1431cf1984e4c2410129b59906c6e2",
+    "profiles": [
+      {
+        "test": "service",
+        "target_c": 81,
+        "pause_seconds": 4,
+        "order": [
+          "paced-final-1",
+          "paced-final-2"
+        ],
+        "compare_with": [
+          "../upstream-062/paced-ref-1",
+          "../upstream-062/paced-ref-2"
+        ]
+      }
+    ],
+    "path": "upstream-0621",
+    "server_arguments": "--model nemochonk --ctx 524288 --threads 8 --reserve 2 --chunk 16384 --prefill-cpu-cost 64 --prefill-cpu-cost-1k 2 --prefill-flush-events 32 --prefill-stage-parts 32 --prefill-ahead on --tail-checkpoint on --memory 320 --belt 3 --checkpoints 64 --parallel 8 --swaps 32",
+    "tests": "upstream-0621/verification.json",
+    "alternates": "upstream-0621/alternates.json",
+    "outputs": "upstream-0621/digests.json"
+  }
 }

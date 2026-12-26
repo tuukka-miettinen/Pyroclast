@@ -44,14 +44,49 @@ speed of each stream on the December 23 Mainframe build.
 
 The [Mainframe RAM and CPU guide](docs/bench-results/mainframe-ddr4-20261225/README.md) shows how to test the mixed 96 GiB DDR4 setup, repeat the NemoChonk benchmark and decide whether a Ryzen 9 5950X would help.
 
-## Mainframe on 0.6.1
+## Mainframe on 0.6.21
+
+[Upstream through `28c1cb0`](https://github.com/AlienTekOrigin/Pyroclast/commit/28c1cb01cd1de74dbe84c995081b0a5be469a109)
+adds [OpenCode setup](docs/USAGE.md#opencode) to the browser interface.
+The inference code is unchanged from 0.6.2. In [two launches of the final build](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#final-build-0621)
+at DDR4-3200 and an 81 °C target, median generation after 16K went from
+**142.4 to 155.5 tok/s** compared with 0.5.11 (+9.2%).
+Eight clients together went from **294.1 to 282.7 tok/s** (-3.9%).
+Both builds ran the same uncensored model with `--parallel 8`.
+
+### Inference changes in 0.6.2
+
+[Upstream through `c23b529`](https://github.com/AlienTekOrigin/Pyroclast/commit/c23b5291eb982c62d6f5a0210a8f6b7fa85e0496)
+changes how NemoChonk guesses tokens and handles short follow-ups in
+very long chats. It adds [GSQ-RCO weights](docs/MODELS.md#nemochonk-in-2-and-3-bits-gsq-rco)
+and [compressed KV](docs/MODELS.md#a-chat-in-fewer-bits). Mainframe keeps
+the uncensored MXFP4 model with FP16 KV for `--parallel 8`.
+
+In the [Mainframe comparison with 0.5.11](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#upstream-062-at-ddr4-3200)
+at DDR4-3200 and an 81 °C target, generation after 16K rose from
+**142.4 to 152.5 tok/s**. Eight clients together fell from **294.1 to
+282.1 tok/s**. Prefill changed by less than 1%. Both 16K test orders
+favored the new build at 81 °C. At 77 °C, 16K generation changed by
+only 0.7%. Responses differed between versions, so the measured rates
+apply to these prompts.
+
+For [eight simultaneous clients](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#eight-clients-on-062)
+on the same 0.6.2 binary at 81 °C, the fork's `--parallel 8` scheduler
+delivered **43.3% more throughput** than upstream's `--slots 8` (282.1
+versus 196.9 tok/s). The median longest gap between streamed chunks
+fell from 396 to 47 ms. With one short request, `--slots 8` started
+the reply 47 ms sooner. At 77 °C the eight-client advantage was 31.9%.
+
+### RAM and the 0.6.1 update
 
 In the [December 26 comparison](docs/bench-results/mainframe-ddr4-3200-20261226/README.md),
 moving from DDR4-2133 to DDR4-3200 cut the median wait for NemoChonk's
 first token on a short prompt from **308 to 255 ms**. Prefill rose 5.3%
 at 4K and 2.9% at 16K. Generation rose 2.2% on short prompts and fell
-9.4% after 16K. Most responses differed across the two boots, which
-limits what the generation comparison can establish.
+9.4% after 16K on the first comparison. A [replay](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#why-did-generation-slow-down-after-16k)
+at 3200 reached 116.2 tok/s after 16K, close to the 2133 baseline
+of 115.4. At 3200 the service's 81 °C target raised the median to
+131.5 tok/s in the same one-second-pause test.
 
 With RAM held at 3200, the 0.6.1 merge lifted median prefill by 2.2% at
 4K and 1.0% at 16K in the same test. Eight clients together generated

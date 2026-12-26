@@ -2,6 +2,14 @@
 
 This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in my home server. The default branch is `linux-avx2`. The [file inventory](#file-inventory) pins the upstream revision used for this comparison.
 
+## What matters on Mainframe
+
+**Eight agents can make progress on the same pass.** Upstream’s [`--slots` scheduler](USAGE.md#several-agents-at-once) accepts up to 16 chats. It groups up to six NemoChonk chats per pass and rotates the rest. The fork also offers [`--parallel 8`](../LINUX.md#scheduling), which can advance eight NemoChonk answers per pass. For DeepSeek, upstream takes turns between answers and the fork can batch them.
+
+**Interactive work can go first.** A main agent can send `"priority": 50` while background jobs stay at zero. When there is room in RAM, an eligible background stream can yield its slot and continue later. Cached prompt pages and checkpoints help when the next tool call sends back most of the same context.
+
+**The choice depends on the workload.** In the [same-binary comparison](bench-results/mainframe-ddr4-3200-20261226/README.md#eight-clients-on-062) at 81 °C, the fork served eight clients at 282.1 tok/s combined versus 196.9 with upstream’s scheduler. A lone short reply began 47 ms sooner with upstream’s scheduler. The measurements use the same Mainframe model and Linux build for both modes.
+
 ## What changes for an agent
 
 | Area | How the fork differs from upstream | Implementation |
@@ -40,7 +48,11 @@ Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible
 
 After 0.5.11, [PR #68](https://github.com/AlienTekOrigin/Pyroclast/pull/68) and its follow-up added a built-in expert ranking, changes to attention and expert reduction, and a wider MXFP4 draft search on cards with more than 18 GiB. See [the upstream measurements](bench-results/2026-12-25-nemochonk-first-words/README.md) and [the Mainframe comparison](bench-results/mainframe-nemochonk-68-20261225/README.md).
 
-Version 0.6.1 adds the [browser interface](USAGE.md#page-in-the-browser), broader GGUF support and [upstream scheduling](USAGE.md#several-agents-at-once). On Mainframe the `--slots` path uses the 7900 XTX index kernel’s tile size for each chat. NemoChonk’s new long-context search runs when its buffers fit. A short continuation with limited scratch space uses the full search instead. Both paths select the same 2,048 positions.
+Version 0.6.1 adds the [browser interface](USAGE.md#page-in-the-browser), broader GGUF support and [upstream scheduling](USAGE.md#several-agents-at-once). On Mainframe the `--slots` path uses the 7900 XTX index kernel’s tile size for each chat. The 0.6.1 merge used full search for continuations too small to hold 64 search rows.
+
+Version 0.6.2 [splits search rows across buffers](https://github.com/AlienTekOrigin/Pyroclast/issues/86) for short continuations in long chats. Mainframe keeps a full-search fallback when no row fits. The new rare-word proposals run on the single-chat draft path. Grouped drafts keep the fork's batched projection. Both paths use eight keys per attention dot-product group. The fork sizes packed expert launches for the selected weight format, including [NemoChonk GSQ-RCO](MODELS.md#nemochonk-in-2-and-3-bits-gsq-rco). Compressed NemoChonk KV needs `--parallel 1` because the fork’s shared pages hold FP16 values.
+
+Version 0.6.21 adds the [OpenCode connection](USAGE.md#opencode) to the browser interface. It keeps the same inference code as 0.6.2. The fork’s Hermes functionality and model launchers remain separate from this optional setup.
 
 ## Mainframe settings
 
@@ -52,7 +64,7 @@ The [Glimmer launcher](../tools/mainframe-glimmer.sh) uses a separate foreground
 
 Both launchers use the same release binary and reserve the GPU with the same lock. The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
 
-The [DDR4-3200 and 0.6.1 results](bench-results/mainframe-ddr4-3200-20261226/README.md) separate the effects of memory speed and software on this machine. The [RAM test guide](bench-results/mainframe-ddr4-20261225/README.md) records the DDR4-2133 baseline and explains how to distinguish CPU wait time from memory throughput when considering an upgrade.
+The [DDR4-3200 and upstream results through 0.6.21](bench-results/mainframe-ddr4-3200-20261226/README.md) separate the effects of memory speed and software on this machine. The [RAM test guide](bench-results/mainframe-ddr4-20261225/README.md) records the DDR4-2133 baseline and explains how to distinguish CPU wait time from memory throughput when considering an upgrade.
 
 ## Keeping this page current
 
@@ -74,8 +86,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory ffb1d4a937e7e0537803e3d708c643973bdd7668 -->
-Compared with [AlienTekOrigin at `ffb1d4a`](https://github.com/AlienTekOrigin/Pyroclast/commit/ffb1d4a937e7e0537803e3d708c643973bdd7668). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/ffb1d4a937e7e0537803e3d708c643973bdd7668...linux-avx2).
+<!-- fork-inventory 28c1cb01cd1de74dbe84c995081b0a5be469a109 -->
+Compared with [AlienTekOrigin at `28c1cb0`](https://github.com/AlienTekOrigin/Pyroclast/commit/28c1cb01cd1de74dbe84c995081b0a5be469a109). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/28c1cb01cd1de74dbe84c995081b0a5be469a109...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -83,7 +95,7 @@ Compared with [AlienTekOrigin at `ffb1d4a`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 525 benchmark and report files |
+| `docs/bench-results` | new | 604 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
 | `kernels` | changed | `deepseek.cpp`, `eyes.h`, `gdp.h`, `gemm.h`, `mix.h`, `muse.cpp`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |

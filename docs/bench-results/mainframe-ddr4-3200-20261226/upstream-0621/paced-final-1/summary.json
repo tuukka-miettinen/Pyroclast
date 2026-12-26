@@ -1,0 +1,16 @@
+{
+  "settings": "AMD Ryzen 7 5700X 8-Core Processor, 96 GiB DDR4 at 3200 MT/s, RX 7900 XTX, NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE v0.6.21, 8 slots, ctx 524288",
+  "speed_mts": 3200,
+  "peak_c": {
+    "edge": 62.0,
+    "junction": 88.0,
+    "mem": 80.0
+  },
+  "medians": {
+    "1K first token (ms)": 527.2021579985449,
+    "Short decode (tok/s)": 159.91738123552605,
+    "4K prefill (tok/s)": 4376.535954696014,
+    "16K prefill (tok/s)": 4954.873099521473,
+    "Eight clients (total tok/s)": 276.86834764629094
+  }
+}

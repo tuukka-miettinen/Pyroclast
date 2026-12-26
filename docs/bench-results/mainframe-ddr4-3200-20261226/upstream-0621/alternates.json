@@ -1,0 +1,34 @@
+{
+  "muse": {
+    "version": "0.6.21",
+    "model": "Muse-Glimmer-1.5-30B-Unbound-Q4_K_M",
+    "context": 131072,
+    "slots": 1,
+    "ports": [
+      18083,
+      18082
+    ],
+    "responses_ok": 2,
+    "peak_c": {
+      "edge": 57.0,
+      "junction": 75.0,
+      "mem": 70.0
+    }
+  },
+  "deepseek": {
+    "version": "0.6.21",
+    "model": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS",
+    "context": 131072,
+    "slots": 8,
+    "ports": [
+      18083,
+      18082
+    ],
+    "responses_ok": 2,
+    "peak_c": {
+      "edge": 54.0,
+      "junction": 65.0,
+      "mem": 66.0
+    }
+  }
+}

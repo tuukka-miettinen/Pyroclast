@@ -1,0 +1,278 @@
+{
+  "sha256": "3d6eef726dbb9f4b68a4921b3f60eab7e51b9bd34812561fdebc24db6da9a707",
+  "env": "Linux, gfx1100",
+  "bench_sha256": "8c755703f7ffff207a8b7b06ee857f63b8ee25b9223dcaa4b0996393a77418cd",
+  "agent_bench_sha256": "6a277f137b2faf1d6f2b74a54c167dbf1b6ad87698e24bf11d01846b20cb5233",
+  "gpu_objects": {
+    "deepseek-gfx1100.co": {
+      "old": "f43c16abc00544f9144ccdbd5944ca06d9406556d37d300bf6122ec37f7c3c94",
+      "new": "4f9fa617dd2bc906a9527b953d4d8223ea9737f8fa1d48b7cb9413ac49bfdc12",
+      "exported_kernels": 139,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "dc474a880402c2c304f6365c28a836529438dd10a4f25ee37e936361e4525aba"
+    },
+    "muse-gfx1100.co": {
+      "old": "efd7fbe7875688bef49b0a7307f641960774e4ed4d6f688f646e5479dfaee7e5",
+      "new": "827d110bedbaa391c223829cc550957de664ee765067823673390519abcf6a4f",
+      "exported_kernels": 106,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "28a23d420427c87528a8a7be82abb5ed21beff01d5fcb6cbd1245b4e92d1247d"
+    },
+    "nemochonk-gfx1100.co": {
+      "old": "abffb5f1f1103bb7bf8a1c17e46bd3ef9118f8070ea828d66e3d61c4dadba58d",
+      "new": "98cf971d5ae35efa6700cc6cdc3d5d26551615f2ee1fc0814758a566415b23d9",
+      "exported_kernels": 295,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "bf371d43e619dd3f6332f1d8749eceae2b5686d80c2585bec846ee9b44328b84"
+    },
+    "nemochonka-gfx1100.co": {
+      "old": "dd9419ef979f7688a15be3679fa0d52db257ec11db0e7bf4c6d5ac102b736bea",
+      "new": "4ad5c5f8a28d62cb23f53e218d71f7262dfc181f5b935b9e96bc4b2945cb7982",
+      "exported_kernels": 293,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "ce4d50207fb9824174169d508925ce4f712982ce2dfd1c4d91a2f752779500e3"
+    },
+    "nemochonki-gfx1100.co": {
+      "old": "e84aa0a2dca473da081c677e5a5e48c0bab68db4c23afb3ee55539a535388952",
+      "new": "acba865568e45b20bb9c760c415f4f2ca82e436dad717d05ee50e1d7747a6431",
+      "exported_kernels": 293,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "faa0be6b2b0a02f9ea54ae97cef5e380dd8a6daa8814fd35e43a1d2f3eacdb2e"
+    },
+    "probe-gfx1100.co": {
+      "old": "2eb799711c50c1a387f2cf8b0206fba3e90dc38f352fd614ed72dc7a4ce4f6fb",
+      "new": "77162796f209eaeb0eb71b0ffdce3be805ab1185109f9aef9dbd1d37a28cd568",
+      "exported_kernels": 6,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "da168675cead0191ae94c960915a4d26a5d3da0a3a1ce7dd8e0ab374f4857aa1"
+    },
+    "qwen4-gfx1100.co": {
+      "old": "8cf7392c2b078fd7e6291be9f6949514fb282e86669b1c0229c73def4b41e28e",
+      "new": "0b4fefab95da0abbbae0b6b501bff952217a5ffcb9e6c5e86410f58b38e647d9",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".dynamic",
+        ".symtab",
+        ".strtab"
+      ],
+      "text_sha256": "fb19bb5b729d6256c933c0905022697c265e0c05fcd84188a71f8b0adbef39c9"
+    },
+    "qwen4a-gfx1100.co": {
+      "old": "d920eb249e9ee0ba8cf3bf6cbfa359d721a5e62db4056f537d54fdfa4d5f03ea",
+      "new": "043d8488ced36e4179635fe16d36acbe1e05cc278d0011d407ef8cc1344c76e7",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "2ff181efe0ba965397632138397dfc56adf2945a3b6408870126e70e76eac9ae"
+    },
+    "qwen4f-gfx1100.co": {
+      "old": "1fd20dfeb7d636d2531e74820e8cfb9cd0b529a3808fdd870a835410e1750163",
+      "new": "9a3346b5cc9d6b5b6e728c73c20dda3260086ee658eef450135156ac69e14c11",
+      "exported_kernels": 296,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "97671fffb1948aa7638187e340e8a6741bfef0b57545c6893aabcfc61b38925a"
+    },
+    "qwen4i-gfx1100.co": {
+      "old": "6f992e28d821ca038fd292d5cc52f85ebb30f697bfda3b3258099c7a1d2aede4",
+      "new": "6f0969d73141d324e509be257de3bb10fda1aa01929847bb93ede44efcfeb9b9",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".dynamic",
+        ".symtab",
+        ".strtab"
+      ],
+      "text_sha256": "04c3d7c60d654cdc2ab164b708bf4c65119bde910363cbad8a3af9b3fb05862e"
+    },
+    "qwen4k-gfx1100.co": {
+      "old": "f09ce3cce303621294dfa494d6cc2eebef0944b79e77e4ac0ea5f84813a44339",
+      "new": "854096f13882d188dbac617bfa05b87a8575847ca6bd4d3d4e3e7432f83f4ccf",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "784f2cbd334c33b866f9aaeaaced994ff8d0126074bfaaf1318ad1fb5fbfc8d8"
+    },
+    "qwen4k3-gfx1100.co": {
+      "old": "dd594b0b1435a3ae306ba32b557153d91910ef659f1389e96cb3186a00dcb7b7",
+      "new": "eca6eabf752242cbaa08e6245a2d5edc783d1db8a75eb7145471e2225f8cbbcb",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "1aac4c9346ea26512c9d7fb9b2000a39f52c099cfbe4a6eaf5a972332a9c7473"
+    },
+    "qwen4km-gfx1100.co": {
+      "old": "dd1cb63827a4da5cf7f227751b5765784f79cffbf015c4a2201ab6c6ed6566e1",
+      "new": "668de78d2dc3b346ce4b8f679f5bb94cede751750e12be0c337c3066a6ae3d23",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "eaa2d6fa00495e9ef46bb127ab10bb88a4471703ecac32f1c2173bae80d3110e"
+    },
+    "qwen4n-gfx1100.co": {
+      "old": "65516f78af5532172fa33da927f82bf14a25a283a9ce4ebcb84c4ae3eb090a19",
+      "new": "1df5bf35006e348ed43dab8e1ec788333196153fce53a9aa63606414f976e1e5",
+      "exported_kernels": 290,
+      "different_functions": [],
+      "sections_changed": [
+        ".dynsym",
+        ".gnu.hash",
+        ".hash",
+        ".dynstr",
+        ".strtab"
+      ],
+      "text_sha256": "4f3a359399ed5e20aa9869f9ef1a6e51730358c3bc4de4ed8a748c6e1858d5bd"
+    }
+  },
+  "cli_peaks_c": {
+    "check": {
+      "edge": 59.0,
+      "junction": 78.0,
+      "mem": 72.0
+    },
+    "same": {
+      "edge": 60.0,
+      "junction": 82.0,
+      "mem": 78.0
+    }
+  },
+  "servers": {
+    "parallel": {
+      "flags": "server_arguments",
+      "effective_context": 524288,
+      "slots": 8,
+      "peak_c": {
+        "edge": 60.0,
+        "junction": 87.0,
+        "mem": 82.0
+      },
+      "passed": 59,
+      "clients": {
+        "concurrency": {
+          "passed": true,
+          "pass_lines": 9
+        },
+        "tools": {
+          "passed": true,
+          "pass_lines": 1
+        },
+        "responses": {
+          "passed": true,
+          "pass_lines": 2
+        },
+        "hermes": {
+          "passed": true,
+          "pass_lines": 1
+        }
+      }
+    }
+  },
+  "same": {
+    "at": 5000,
+    "matched": 600,
+    "total": 600
+  },
+  "check": {
+    "at": [
+      60,
+      3000
+    ],
+    "top_tokens_matched": 24,
+    "total": 24
+  },
+  "release": {
+    "rust_passed": 313,
+    "ignored": 15,
+    "python_passed": 52,
+    "cargo_check_all_targets": "passed",
+    "ui_connect": [
+      "ui::connect::tests::a_file_with_a_mistake_is_left_alone",
+      "ui::connect::tests::finds_models_that_are_listed_already",
+      "ui::connect::tests::only_our_section_changes",
+      "ui::connect::tests::short_names",
+      "ui::connect::tests::what_is_written_by_hand_stays",
+      "ui::connect::tests::every_place_stays_where_it_was"
+    ]
+  }
+}

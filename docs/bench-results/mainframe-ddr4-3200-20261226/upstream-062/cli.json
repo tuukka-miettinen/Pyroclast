@@ -1,0 +1,74 @@
+{
+  "sha256": "92afa5d56d54991604d1ff7a302494628a03ed0dbed7077a70b54366b719e2eb",
+  "expert_profile_sha256": "7c94a4bd7f8da054c6e3a4b3b2288bcbd2f645feba3fa0e34b7af9d91f417c40",
+  "source_sha256": "58c71a8194348ca939195690f80c44d573974e5151cf8f9ed578fc9966f78820",
+  "expert_swaps": 0,
+  "top_tokens": [
+    {
+      "at": 60,
+      "mean_kl": 4.9e-05,
+      "worst_kl": 0.000521,
+      "matched": 12,
+      "total": 12
+    },
+    {
+      "at": 3000,
+      "mean_kl": 0.00013,
+      "worst_kl": 0.000727,
+      "matched": 12,
+      "total": 12
+    }
+  ],
+  "generation": {
+    "same": {
+      "arguments": "--at 5000 --n 200",
+      "requests": 3,
+      "matched": 600,
+      "total": 600
+    },
+    "compressed": {
+      "arguments": "--parallel 1 --kv k6v4 --at 5000 --n 64",
+      "requests": 3,
+      "matched": 192,
+      "total": 192
+    },
+    "packed": {
+      "arguments": "--parallel 8 --at 160,5000 --n 104",
+      "requests": 16,
+      "matched": 1304,
+      "total": 1304,
+      "resumed": true
+    },
+    "anypacked": {
+      "arguments": "--parallel 8 --at 160,5000 --n 104",
+      "requests": 16,
+      "matched": 1304,
+      "total": 1304,
+      "resumed": true,
+      "PYROCLAST_ANY": "1"
+    },
+    "slots": {
+      "arguments": "--slots 4 --n 128",
+      "requests": 4,
+      "matched": 512,
+      "total": 512
+    }
+  },
+  "warnings": [
+    "any",
+    "anypacked",
+    "beside",
+    "chats",
+    "check",
+    "compressed",
+    "flashchats",
+    "iq",
+    "kv",
+    "packed",
+    "same",
+    "slots",
+    "spill",
+    "tiles"
+  ],
+  "warning_type": "ROCm SharedSignalPool on exit"
+}

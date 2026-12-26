@@ -1,10 +1,10 @@
 # Linux / AVX2 port
 
-This fork includes [AlienTekOrigin/Pyroclast 0.6.1 through `ffb1d4a`](https://github.com/AlienTekOrigin/Pyroclast/commit/ffb1d4a937e7e0537803e3d708c643973bdd7668).
+This fork includes [AlienTekOrigin/Pyroclast 0.6.21 through `28c1cb0`](https://github.com/AlienTekOrigin/Pyroclast/commit/28c1cb01cd1de74dbe84c995081b0a5be469a109).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 96 GiB RAM installed (about 92 GiB visible to Linux).
 
-For the 96 GiB installed on Mainframe, see [testing DDR4 speed and evaluating a CPU upgrade](docs/bench-results/mainframe-ddr4-20261225/README.md). The guide includes an idle check and a repeatable comparison on the existing server. The [December 26 results](docs/bench-results/mainframe-ddr4-3200-20261226/README.md) show how memory speed and the 0.6.1 merge affected NemoChonk separately.
+For the 96 GiB installed on Mainframe, see [testing DDR4 speed and evaluating a CPU upgrade](docs/bench-results/mainframe-ddr4-20261225/README.md). The guide includes an idle check and a repeatable comparison on the existing server. The [December 26–27 results](docs/bench-results/mainframe-ddr4-3200-20261226/README.md) separate memory speed, GPU temperature pacing and Pyroclast updates through 0.6.21.
 
 ## Build and run on Linux
 
@@ -295,9 +295,11 @@ reservations.
 
 Mainframe runs the fork's `--parallel 8` scheduler, which supports
 priority, shared KV pages, prompt batching and preemption for NemoChonk
-and DeepSeek. In the [0.6.1 scheduler comparison](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#which-scheduler-suits-mainframe),
-eight clients generated 211 tok/s combined with `--parallel 8` and 153
-with `--slots 8`. A single short prompt started sooner with `--slots 8`.
+and DeepSeek. In the [0.6.2 scheduler comparison](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#eight-clients-on-062)
+at the service’s 81 °C target, eight NemoChonk clients generated
+**282.1 tok/s** combined with `--parallel 8` and **196.9 tok/s** with
+`--slots 8`. All eight started within a median 464 ms and 1,085 ms
+respectively. A single short reply started 47 ms sooner with `--slots 8`.
 
 The [upstream scheduler](docs/USAGE.md#several-agents-at-once)
 uses `--slots` for up to 16 chats and has its own memory management.
@@ -456,13 +458,18 @@ still applies. Non-streaming requests receive a single JSON response.
 
 ### Memory and diagnostics
 
-`--kv-spill GIB` uses upstream's single sliding window for NemoChonk
-or Qwen4 with `--parallel 1`. Its default is zero. `--kv-window N` sizes
-the window in 4096-token blocks. Old keys and values move to locked
-host RAM. The GPU keeps the index and stages older layers as needed.
-For multiple slots, use the shared GPU page pool and `--kv-budget`.
-The engine rejects a positive spill size with multiple slots because
-one sliding window cannot track independent positions.
+Mainframe uses `--kv f16` for NemoChonk. The fork's `--parallel` scheduler
+requires that format for multiple chats. To try [compressed KV](docs/MODELS.md#a-chat-in-fewer-bits)
+on one chat, choose `--parallel 1` and `--kv int8`, `k6v4` or `q4_0`.
+Compression can change answers. It is separate from quantizing model weights.
+
+`--kv-spill GIB` uses one sliding window for NemoChonk, Muse Glimmer
+or Qwen4 with `--parallel 1`. It defaults to zero. `--kv-window N` sizes
+the window in 4,096-token blocks. Old keys and values move to locked
+host RAM. [Block sizes](docs/MODELS.md#streamed-kv-for-contexts-larger-than-vram)
+depend on the model and KV format. For multiple concurrent chats, use
+the shared GPU page pool and `--kv-budget`. One sliding window cannot
+track independent positions.
 
 For example, to exercise streaming with a small window, start the
 single-slot server with `--parallel 1 --chunk 4096 --kv-window 2 --kv-spill 1`.
