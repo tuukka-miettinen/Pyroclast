@@ -20,7 +20,7 @@ On this page you get models, start and stop them, change their settings, chat, a
 | **Models** | the GGUF files in the folder `models` and in one more that you can name. Each says whether Pyroclast can run it, and if not, why |
 | **Get models** | the tested models, whether they fit your PC, and a search for finetunes on Hugging Face |
 | **Settings** | how a model starts: longest chat, graphics memory left for other programs, agents at once and 16 more (fewer for Muse Glimmer), each one explained. [More](#settings) |
-| **Setup** | three steps for a first start (your PC, a model, start it), and a check of the graphics card, driver, HIP library, processor, RAM and room for models. It opens by itself as long as there is no model |
+| **Setup** | three steps for a first start (your PC, a model, start it), and a check of the graphics card, driver, HIP library, processor, RAM and room for models. It opens by itself as long as there is no model. [opencode](#opencode) is connected here too |
 
 ### Chat
 
@@ -75,8 +75,17 @@ On Linux a script starts a model in the background and opens the page:
 
 ## opencode
 
-Add this to `opencode.json` (tested with opencode 2.5.1), then pick the model that is running under
-**Pyroclast (local)** in the model list:
+**The easy way:** on the page, open **Setup** and click **Connect opencode**. Your models then stand in opencode's list under **Pyroclast (local)**. New downloads are added and deleted models removed for as
+long as it is on, whenever the page program runs. Tested with opencode 2.5.1.
+
+- **Start the model on the page first,** then pick it in opencode. Picking one there does not start it.
+- **Chat length:** how long a chat can get depends on your card and settings, so the right number is entered when a model runs for the first time. Until then it says 65,536 tokens, or what you chose for `--ctx`.
+- **Your settings stay yours.** Pyroclast changes only the section `pyroclast` of `opencode.json` (or `opencode.jsonc`), comments and everything else stay. When you connect, it saves a copy beside it,
+  `opencode.json.before-pyroclast`. If the file has a mistake in it, nothing is changed, and the page shows what to add by hand.
+- **Models you have added yourself** for the same address are recognized and left as they are.
+- **Disconnect** takes out what Pyroclast has added, and nothing else.
+
+**By hand:** add this to `opencode.json`, then pick the model that is running under **Pyroclast (local)** in the model list:
 
 ```json
 {

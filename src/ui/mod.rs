@@ -4,6 +4,7 @@
 // The page can start programs and read file names, so nobody else may use it: it listens on 127.0.0.1 only, `allowed` refuses other
 // web pages, and models are named by an id from our own scan, never by a path.
 mod chats;
+mod connect;
 mod fetch;
 mod hub;
 mod insight;
@@ -54,6 +55,8 @@ pub struct Ui {
     connections: AtomicUsize,
     hub: hub::Hub,
     jobs: jobs::Jobs,
+    /// Taken before `scan`, if both are needed.
+    link: Mutex<connect::Link>,
 }
 
 pub fn run(a: &crate::Args) -> Result<(), String> {
@@ -77,9 +80,9 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.ancestors().find(|d| d.join("pyroclast.ps1").is_file() || d.join("pyroclast.sh").is_file()).or(exe.parent()).unwrap_or(&exe).to_path_buf();
-    let kept = Kept::load(&root);
+    let (kept, link) = (Kept::load(&root), connect::Link::load(&root));
     let (tx, rx) = channel();
-    let ui = Arc::new(Ui { port, engine, root, extra, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default() });
+    let ui = Arc::new(Ui { port, engine, root, extra, card: pc::card(), keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::default(), kept: Mutex::new(kept), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::new(link) });
     ui.jobs.load(&ui.root);
     let go = |name: &str, f: Box<dyn FnOnce() + Send>| std::thread::Builder::new().name(name.into()).spawn(f).map(|_| ()).map_err(|e| e.to_string());
     let u = ui.clone(); go("keeper", Box::new(move || keeper::run(&u, rx)))?;
@@ -180,7 +183,7 @@ fn rescan(ui: &Arc<Ui>) {
         let again = u.folders() != folders; // another folder was named meanwhile
         let mut s = u.scan.lock().unwrap();
         (s.list, s.folders) = (list, folders);
-        if !again { s.busy = false; return; }
+        if !again { s.busy = false; drop(s); connect::sync(&u); return; }
     };
     if std::thread::Builder::new().name("scan".into()).spawn(work).is_err() { ui.scan.lock().unwrap().busy = false; }
 }
@@ -269,6 +272,8 @@ fn answer(ui: &Arc<Ui>, method: &str, path: &str, body: &[u8]) -> Option<Result<
         ("POST", "/api/get/change") => done(sent().and_then(|b| ui.jobs.change(&ui.root, &b))),
         ("GET", "/api/options") => Ok(settings::options(&ui.limits())),
         ("GET", "/api/checks") => Ok(format!("[{}]", pc::checks(&ui.folders(), &ui.store()).iter().map(|c| c.json()).collect::<Vec<_>>().join(","))),
+        ("GET", "/api/opencode") => Ok(connect::state(ui)),
+        ("POST", "/api/opencode") => done(sent().and_then(|b| connect::switch(ui, b.get("on").is_some_and(J::is_true)))),
         ("GET", "/api/log") => { let l = |n: &str| keeper::tail(&ui.root, n, 200).iter().map(|x| q(x)).collect::<Vec<_>>().join(","); Ok(format!("{{\"engine\":[{}],\"server\":[{}]}}", l("engine.log"), l("server.log"))) }
         ("GET", "/api/chats") => Ok(chats::list(&ui.root)),
         ("POST", "/api/chats/open") => sent().and_then(|b| chats::open(&ui.root, &b)),
@@ -333,7 +338,7 @@ mod tests {
         let verdict = models::Verdict { kind: models::Kind::Muse, ok: false, why: "no".into(), detail: String::new() };
         let one = models::Found { id: "00ff".into(), file: "m.gguf".into(), name: "m".into(), title: "m".into(), quant: String::new(), bits: None, bytes: 1, known: None, pictures: false, verdict };
         let root = std::env::temp_dir().join(format!("pyroclast-ui-{}-none", std::process::id()));
-        let ui = Arc::new(Ui { port: 1, engine: vec![1], root, extra: None, card: None, keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::new(Scan { list: vec![one], ..Scan::default() }), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default() });
+        let ui = Arc::new(Ui { port: 1, engine: vec![1], root, extra: None, card: None, keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::new(Scan { list: vec![one], ..Scan::default() }), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() });
         let start = |b: &str| answer(&ui, "POST", "/api/start", b.as_bytes()).unwrap().unwrap_err();
         for b in [r#"{"id":"C:\\Windows\\notepad.exe"}"#, r#"{"id":"m.gguf"}"#, r#"{"id":"../m"}"#, r#"{"id":""}"#, r#"{"path":"m.gguf"}"#, "{}"] { assert!(start(b).contains("no longer there"), "{b}"); }
         assert_eq!(start(r#"{"id":"00ff"}"#), "no"); // found, but it cannot run

@@ -8,5 +8,6 @@ __pycache__/
 last-validation-path.txt
 settings.json
 ui.json
+connect.json
 downloads.json
 /chats/

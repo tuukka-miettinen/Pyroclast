@@ -47,7 +47,7 @@ function turn() {
   if (page === "models") loadModels();
   if (page === "get") loadModels().then(loadShop).then(watchJobs);
   if (page === "settings") loadModels().then(drawSettings);
-  if (page === "setup") { check(); loadModels().then(loadShop).then(watchJobs); }
+  if (page === "setup") { check(); drawLink(); loadModels().then(loadShop).then(watchJobs); }
   draw();
 }
 addEventListener("hashchange", turn);
@@ -380,9 +380,50 @@ async function check() {
     const all = await get("/api/checks");
     checked = all; drawSteps();
     $("checks").replaceChildren(...all.map(c => el("li", c.state, el("span", "mark", MARK[c.state]), el("strong", "", c.name), el("div", "", el("p", "", c.found), c.todo ? el("p", "dim", c.todo) : null))));
+    return all;
   } catch (e) { complain(GONE); }
 }
-$("recheck").onclick = () => act($("recheck"), check);
+/// The check takes only a moment, and mostly the same comes out again. So it is shown long enough to be seen, and says when it was.
+$("recheck").onclick = () => act($("recheck"), async () => {
+  put($("recheck"), "Checking ..."); put($("check-text"), ""); $("checks").classList.add("busy");
+  const [all] = await Promise.all([check(), drawLink(), new Promise(r => setTimeout(r, 700))]);
+  put($("recheck"), "Check again"); $("checks").classList.remove("busy");
+  if (!all) return;
+  const n = s => all.filter(c => c.state === s).length, some = [[n("problem"), "problem"], [n("look"), "note"]].filter(x => x[0]).map(x => `${x[0]} ${x[1]}${x[0] === 1 ? "" : "s"}`).join(" and ");
+  put($("check-text"), `Checked at ${new Date().toLocaleTimeString()}: ${some || "everything is OK"}`);
+});
+
+// ---------------------------------------------------------------- opencode
+let linkWait = 0;
+async function drawLink() {
+  clearTimeout(linkWait);
+  let l;
+  try { l = await get("/api/opencode"); } catch (e) { return; }
+  const list = l.models || [], ours = list.filter(m => !m.by).length, theirs = list.length - ours;
+  const many = n => `${n} model${n === 1 ? "" : "s"}`;
+  put($("link-state"), !l.found ? "Not found on this PC" : l.busy ? "Looking for models ..." : l.on ? `Connected: ${many(ours)} in opencode's list` : "Not connected");
+  $("link-top").classList.toggle("on", !!l.on);
+  put($("link-text"), !l.found ? "If you install opencode, Pyroclast can put your models into its list."
+    : l.on ? `They are under "Pyroclast (local)", new downloads too. Start a model here before you pick it there.`
+    : "Puts your models into opencode's list, with the right chat length, and keeps it up to date. Only Pyroclast's own section of opencode's settings changes, and a copy is saved first.");
+  put($("link-trouble"), l.trouble || ""); show($("link-trouble"), !!l.trouble);
+  // one box for each family, one line for each model
+  const boxes = [...new Set(list.map(m => m.family))].map(f => el("div", "family", el("h3", "", f), el("ul", "", ...list.filter(m => m.family === f).map(m =>
+    el("li", m.by ? "theirs" : "", el("span", "", m.short), el("span", "dim", m.by ? "added by you" : m.ctx ? `${num(m.ctx)} tokens` : "not started yet"))))));
+  $("link-models").replaceChildren(...(!l.found ? [] : boxes.length || l.busy ? boxes : [el("p", "dim", "There is no model yet that can run.")]));
+  const s = $("link-switch");
+  show(s, l.found && (l.on || !l.trouble)); put(s, l.on ? "Disconnect" : "Connect opencode"); s.className = l.on ? "" : "main";
+  s.onclick = () => act(s, async () => { await post("/api/opencode", { on: !l.on }); await drawLink(); });
+  const notes = !l.found ? [] : [list.some(m => !m.by && !m.ctx) ? "How long a chat can get is entered when a model runs for the first time." : "", theirs ? `${many(theirs)} you added to opencode yourself: left as they are.` : "", l.on && l.copy ? `Copy of the old settings: ${l.copy}` : ""].filter(x => x);
+  put($("link-note"), notes.join(" ")); show($("link-note"), notes.length > 0);
+  show($("link-more"), !!l.text && !l.on || !!l.trouble && !!l.text);
+  put($("link-json"), l.text || ""); put($("link-file"), l.file ? `Belongs in ${l.file}` : "");
+  if (l.busy && page === "setup") linkWait = setTimeout(drawLink, 1000);
+}
+$("link-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("link-json").textContent); put($("link-copy"), "Copied"); } catch (e) { getSelection().selectAllChildren($("link-json")); put($("link-copy"), "Press Ctrl+C"); }
+  setTimeout(() => put($("link-copy"), "Copy"), 2000);
+};
 
 // ---------------------------------------------------------------- the banner: a field of experts
 // The harder the graphics card works, the more of them glow. While a prompt is read a wave runs through them, while Pyroclast writes

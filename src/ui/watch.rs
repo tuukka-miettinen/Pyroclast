@@ -235,7 +235,9 @@ pub fn run(ui: &Ui) {
             seen.remember();
             let (name, last) = (seen.name.clone(), seen.last.clone());
             let foreign = seen.up && own.phase == Phase::None;
+            let room = if seen.up && seen.ready { seen.ctx } else { 0 };
             drop((own, seen));
+            super::connect::learned(ui, &name, room);
             if fresh && !name.is_empty() { keep(ui, &name, &last); }
             if foreign { ui.remember(|k| if k.last.1 != name { k.last = (String::new(), name.clone()); }); }
         } else { drop((own, seen)); }
