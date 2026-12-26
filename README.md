@@ -266,6 +266,10 @@ The original project and license are credited below. The following original READ
 </p>
 
 <p align="center">
+  <a href="https://buymeacoffee.com/alientekorigin"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="40" alt="Buy me a coffee"></a>
+</p>
+
+<p align="center">
   <b><a href="#getting-started">Getting started</a></b> ·
   <a href="#models">Models</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
