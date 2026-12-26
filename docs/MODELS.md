@@ -93,11 +93,43 @@ matrices of an expert may differ too:
 
 Name the file, `--model path/to/model.gguf`. A file that does not fit says which tensor is the reason. A file without a draft head uses the one in `models\NemoChonk-MTP`.
 
-- **Should work:** 39 of 75 files on Hugging Face by their headers. Most of the others have experts in IQ1, IQ2 or IQ3_XXS.
+- **Should work:** 39 of 75 files on Hugging Face by their headers. Most of the others have experts in IQ1, IQ2 or IQ3_XXS. Those need them in every layer, see [below](#nemochonk-in-2-and-3-bits-gsq-rco).
 - **No real finetune was run yet.** Tested was the listed file with its experts turned into five other mixes, layer by layer, without changing a number: it writes the same text.
 - **Files with MXFP4 experts and 8- or 16-bit matrices** use the same GPU code as before.
 
 [Numbers and checks](bench-results/2026-12-26-nemochonk-any-format/README.md)
+
+### NemoChonk in 2 and 3 bits (GSQ-RCO)
+
+[ISTA-DASLab](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF) made files in which every matrix has the format that hurts it least, from 1.75 to 4.5 bits.
+
+```powershell
+$to = "models\NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF"
+hf download ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf --local-dir $to
+hf download ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --local-dir $to
+hf download ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf --local-dir $to
+pyroclast serve --model $to\NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf
+```
+
+The draft head and the picture reader are found in the model's folder.
+
+| File | Works |
+| --- | --- |
+| IQ3_S (37.2 GiB) | yes, tested on one PC |
+| IQ2_XXS (26.2 GiB) | yes, tested on one PC |
+| IQ3_XXS, IQ2_S, IQ2_XS | should, all their formats are supported, but nobody has tried them |
+
+IQ3_S beside Unsloth's 4-bit file on a PC with an RX 7900 XTX, a Ryzen 7 5800X3D and 64 GB of RAM:
+
+- **8 GiB less RAM for the experts,** and with 24 GB of graphics memory about 6,100 experts on the card instead of 4,200.
+- **As fast at writing** (about 130 tokens per second), 4 to 6% slower at reading.
+- **As exact:** the distance from a full-precision calculation of the file (mean KL divergence) is 0.001 for code and 0.0025 for prose.
+- At temperature 0 it can get stuck in a loop while thinking. The file does that in full precision too; with 0.7 it did not.
+
+IQ2_XXS beside the 4-bit file on a PC with an RX 7900 XTX, a Ryzen 9 9950X3D and 96 GB of RAM: 27 instead of 46 GiB of RAM for the experts, 8,474 instead of about 4,000 experts on the card at the start,
+183 instead of 168 tokens per second in ordinary chats, 8% slower at reading. How much worse its answers are than those of the bigger files was not measured.
+
+[Numbers and checks](bench-results/2026-12-26-nemochonk-iquants/README.md)
 
 ## Qwen4 35B-A3B
 
@@ -270,18 +302,37 @@ A picture reader (`mmproj-*.gguf`) beside the file is found by itself. Without o
 
 [Numbers and checks](bench-results/2026-12-22-iquants-on-main/README.md)
 
+## A chat in fewer bits
+
+`--kv int8`, `--kv k6v4` and `--kv q4_0` round the keys and values that NemoChonk and Muse Glimmer keep of a chat ([Qwen4 has its own](#qwen4-files-with-nvfp4-experts)). **This is not exact**, so it is off unless you set it. If your chats fit without it, leave it off. If they do not, `int8` is the one to try first: it stays closest to `f16`.
+
+| `--kv` | Keys, values | NemoChonk: 128K tokens take | Mean KL against `f16` | Same most likely token | Muse: 128K tokens take | Mean KL against `f16` | Same most likely token |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `f16` (default) | 16, 16 bits | 1.25 GiB | 0 | 100% | 1.63 GiB | 0 | 100% |
+| `int8` | 8, 8 bits | 0.78 GiB | 0.0010 | 98.8% | 0.86 GiB | 0.00018 | 99.2% |
+| `k6v4` | 6, 4 bits | 0.59 GiB | 0.0019 | 98.4% | 0.56 GiB | 0.0015 | 99.6% |
+| `q4_0` | 4, 4 bits | 0.53 GiB | 0.0046 | 98.0% | 0.46 GiB | 0.0031 | 98.8% |
+
+- **NemoChonk** puts more experts into the memory that gets free. After 262,144 tokens it wrote 4% (`int8`) and 5% (`k6v4`) faster on an RX 7900 XTX, and read as fast. The keys that choose where to look stay `f16`.
+- **Muse Glimmer** lies in VRAM as a whole, so it saves memory but no time. Only the 13 blocks that see the whole chat are rounded; the other 39 keep a window of 2,048 tokens. On a 24 GB card `f16` already holds a full 262K chat.
+
+Before they are rounded, the numbers of a key or value are turned by a Hadamard matrix, which spreads large ones over all. Measurements: [NemoChonk](bench-results/2026-12-26-nemochonk-kv-bits/README.md), [Muse](bench-results/2026-12-26-muse-kv-bits/README.md)
+
 ## Streamed KV for contexts larger than VRAM
 
-`--kv-spill GIB` moves old KV blocks out of VRAM into page-locked RAM and `--kv-window N` sets how many 4,096-position blocks stay resident. Both default off and are rejected by Muse Glimmer, which keeps its whole context on the card. NemoChonk streams `f16` blocks only; Qwen4 streams every `--kv` format.
+`--kv-spill GIB` moves old KV blocks out of VRAM into page-locked RAM and `--kv-window N` sets how many 4,096-position blocks stay resident. Both default off. All three stream every `--kv` format they have. For Muse Glimmer only the 13 blocks that look at the whole chat are streamed; the other 39 keep their 2,048-token sliding window in VRAM.
 
 | Model and KV | Full block | Finished indexer stack, stays in VRAM | K/V block, window or spill |
 | --- | ---: | ---: | ---: |
 | NemoChonk f16 | 40 MiB | 8 MiB | 32 MiB |
+| NemoChonk int8, k6v4, q4_0 | 25, 19, 17 MiB | 8 MiB | 17, 11, 9 MiB |
+| Muse Glimmer f16 | 52 MiB | 0 | 52 MiB |
+| Muse Glimmer int8, k6v4, q4_0 | 27.6, 17.9, 14.6 MiB | 0 | the same |
 | Qwen4 f16 | 92.5 MiB | 2.5 MiB | 90 MiB |
 | Qwen4 int8 | 53.75 MiB | 2.5 MiB | 51.25 MiB |
 | Qwen4 nvfp4 or q4_0 | 35 MiB | 2.5 MiB | 32.5 MiB |
 
-Spilled K/V bytes stay bit-for-bit the same as resident KV bytes; only `--kv` changes precision, as documented above. During prompt reading, the spilled K/V rows of each attention layer are copied into two VRAM staging buffers ahead of time, double-buffered layer by layer, so attention over spilled history reads at close to resident speed; writing still reads spilled blocks directly over PCIe. The streamed layout has its own kernels; existing kernels still serve non-streamed runs unchanged.
+Spilled K/V bytes stay bit-for-bit the same as resident KV bytes; only `--kv` changes precision, as documented above. During prompt reading, the spilled K/V rows of each attention layer are copied into two VRAM staging buffers ahead of time, double-buffered layer by layer, so attention over spilled history reads at close to resident speed; Muse Glimmer also stages each spilled layer during writing. NemoChonk and Qwen4 writing reads spilled blocks directly over PCIe. On Muse Glimmer INT4 at 262K tokens, writing is 128.2 tok/s with an 8-block window and 199.9 tok/s with the automatic 64-block window, against 197.5 without spill, while reading stays close to resident speed ([measurements](bench-results/2026-12-23-muse-kv-spill/README.md)). The streamed layout has its own kernels; existing kernels still serve non-streamed runs unchanged.
 
 ## Muse Glimmer 1.5 30B
 

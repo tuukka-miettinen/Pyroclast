@@ -1,0 +1,70 @@
+// Rows of a table that stays on the SSD, for PCs whose RAM cannot hold it. Qwen4's n-gram table takes 10.7 to 20.3 GiB, and a token
+// needs 16 rows of about 100 bytes from it. Many pages are read at the same time, which is what an SSD is good at; rows that were
+// read lately stay in a small cache. The bytes are those of the file, so nothing changes but the time.
+//
+// Nothing here makes the GPU wait: the engine launches what needs the rows only once they are there. A kernel that waits for a drive
+// which takes seconds to answer would be killed by Windows, and the driver with it.
+use crate::gguf::{open_raw, Aligned};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Condvar, Mutex};
+
+const SHARDS: usize = 64;
+pub const CACHE: usize = 128 << 20; // bytes of rows
+const SLOWEST: f64 = 2000.0; // reads per second: SSDs manage 50,000 and more, hard disks a few hundred
+/// Measuring only: tables opened from now on leave the drive alone between requests.
+#[cfg(not(windows))]
+static AWAKE_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Where the table is: the file, where in it, bytes per row, rows.
+#[derive(Clone)]
+pub struct Place { pub path: PathBuf, pub off: u64, pub row: usize, pub rows: usize }
+
+struct Shard { tags: Vec<u32>, data: Vec<u8> }
+struct Shared { place: Place, queue: Mutex<VecDeque<Arc<Batch>>>, wake: Condvar, ready: AtomicUsize, shards: Vec<Mutex<Shard>>, per: usize,
+    /// when the rows of a token were last asked for, in ms since `born` and one more; 0: never
+    token: AtomicUsize, born: std::time::Instant }
+pub struct Rows { s: Arc<Shared>, /// random reads per second, measured at the start
+    pub speed: f64 }
+
+struct Job { row: u32, from: u32, n: u32 }
+/// Rows on their way. Whoever drops it early loses nothing but the rows.
+pub struct Batch { jobs: Vec<Job>, to: Vec<usize>, own: Vec<u8>, next: AtomicUsize, left: AtomicUsize, bad: AtomicBool }
+impl Batch {
+    /// Waits until all rows are there.
+    pub fn wait(&self) {
+        let mut n = 0u32;
+        while self.left.load(Acquire) > 0 { n += 1; if n > 20_000 { std::thread::sleep(std::time::Duration::from_micros(50)); } else { std::hint::spin_loop(); } }
+        if self.bad.load(Acquire) { panic!("reading the model file failed: is the drive still there?"); }
+    }
+    /// The rows, if they were not to go anywhere else.
+    pub fn own(&self) -> &[u8] { self.wait(); &self.own }
+}
+
+impl Shared {
+    /// Copies the row if the cache has it.
+    fn cached(&self, row: u32, to: *mut u8) -> bool {
+        let (s, i) = (row as usize % SHARDS, row as usize / SHARDS % self.per);
+        let g = self.shards[s].lock().unwrap();
+        if g.tags[i] != row { return false; }
+        unsafe { std::ptr::copy_nonoverlapping(g.data.as_ptr().add(i * self.place.row), to, self.place.row) };
+        true
+    }
+    fn keep(&self, row: u32, x: &[u8]) {
+        let (s, i) = (row as usize % SHARDS, row as usize / SHARDS % self.per);
+        let mut g = self.shards[s].lock().unwrap();
+        g.tags[i] = row;
+        let n = self.place.row;
+        g.data[i * n..][..n].copy_from_slice(x);
+    }
+    /// The whole pages a row lies in, and where in them it begins.
+    fn pages(&self, row: u32) -> (u64, usize, usize) {
+        let off = self.place.off + row as u64 * self.place.row as u64;
+        let skip = (off & 4095) as usize;
+        (off & !4095, skip, (skip + self.place.row).next_multiple_of(4096))
+    }
+    /// The next row to read, from the oldest batch that has one left. Without `wait`, None if there is nothing to do.
+    fn job(&self, wait: bool) -> Option<(Arc<Batch>, usize)> {
+        let mut q = self.queue.lock().unwrap();
+        loop {

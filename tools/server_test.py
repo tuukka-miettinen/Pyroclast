@@ -166,7 +166,10 @@ again = 25 if arch == "muse" else 5 if h["model"].startswith("Qwen3.8") else 0  
 unread = lambda s: s["usage"]["prompt_tokens"] - s["usage"]["prompt_tokens_details"]["cached_tokens"]
 check("earlier part of the chat reused", unread(s) < 40 + again, f"read {unread(s)} of {s['usage']['prompt_tokens']} tokens")
 # opencode sends tool arguments back without the spaces the model wrote
-w = stream({"messages": [u("Write a file poem.txt with a poem of 20 lines about rain.")], "tools": T, "temperature": 0})
+# at temperature 0 a file with few bits can think about one verse for ever (NemoChonk IQ3_S does, in full precision too): then once more with some chance
+for t in (0, 0.7):
+    w = stream({"messages": [u("Write a file poem.txt with a poem of 20 lines about rain.")], "tools": T, "temperature": t, "seed": 1, "max_tokens": 3000})
+    if w["calls"]: break
 back = [{**c, "function": {**c["function"], "arguments": json.dumps(json.loads(c["function"]["arguments"]), separators=(",", ":"), ensure_ascii=False)}} for c in w["calls"]]
 changed = [c["function"]["arguments"] for c in back] != [c["function"]["arguments"] for c in w["calls"]]
 s = stream({"messages": [u("Write a file poem.txt with a poem of 20 lines about rain."), {"role": "assistant", "content": w["text"], "reasoning_content": w["think"], "tool_calls": back}, {"role": "tool", "tool_call_id": w["calls"][0]["id"], "content": "Created."}], "tools": T, "temperature": 0})

@@ -5,14 +5,16 @@
 // that very token, so guessing changes the speed and never the text. The draft model's guesses branch where it is not sure.
 // Three of four blocks see the last WINDOW tokens only and keep them in a ring; going back further takes a checkpoint in RAM.
 use super::draft::{Draft, BLOCK, DKEYS, QKV, RANK, TAPS};
+use super::kvq::Form;
 use super::model::*;
 use crate::grammar::Rules;
-use crate::hip::{self, Event, Kernel, Module, Ptr, Stream};
+use crate::hip::{self, Event, Kernel, Module, Ptr, Relay, Stream};
+use crate::mem;
 use crate::muse::eyes::{Eyes, MOST};
 use crate::picture::{Picture, Reader};
 use crate::tok::muse::IMG;
 use crate::qwen4::engine::{pick, Lookup, Repeats};
-use crate::run::{Options, Sampling, Stats};
+use crate::run::{Kv, Options, Sampling, Stats};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use std::sync::Arc;
 use std::time::Instant;
@@ -59,6 +61,13 @@ fn tail_mark(end: usize, rest: usize, chunk: usize) -> bool {
     end >= LONG_PREFIX && rest <= 2 * WINDOW && 2 * WINDOW < rest + chunk
 }
 
+// Streamed full-context KV: 4096-position blocks, a power-of-two window in VRAM, older blocks in page-locked RAM.
+const KV_POS: usize = 4096;
+const FULL_LAYERS: usize = LAYERS - SLIDING;
+const NO_PREFETCH: usize = usize::MAX;
+fn pow2_le(n: usize) -> usize { if n == 0 { 0 } else { 1 << (usize::BITS - 1 - n.leading_zeros()) } }
+fn full_index(layer: usize) -> usize { layer / 4 }
+
 // ---------------------------------------------------------------- kernel arguments (same layout as in kernels/)
 #[repr(C)] #[derive(Clone, Copy)] struct Mul { w: Ptr, s: Ptr, x: Ptr, sx: Ptr, y: Ptr, sy: Ptr, t: i32, k: i32, n: i32, stride: i32, scale: f32, parts: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct FormatMat { w: Ptr, rows: i32, fmt: i32 }
@@ -72,6 +81,7 @@ fn tail_mark(end: usize, rest: usize, chunk: usize) -> bool {
 #[repr(C)] #[derive(Clone, Copy)] struct Kept { k: Ptr, v: Ptr, ring: i32, width: i32, from: i32, pad: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Move { kept: Ptr, way: u64, pos: i32, n: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Attn { y: Ptr, wq: Ptr, wk: Ptr, turns: Ptr, k: Ptr, v: Ptr, q: Ptr, part: Ptr, dots: Ptr, x: Ptr, sx: Ptr, pos: i32, window: i32, ring: i32, t: i32, tree: Tree }
+#[repr(C)] #[derive(Clone, Copy)] struct AttnS { a: Attn, old: Ptr, first_pos: u32, pad: u32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Conv { x: Ptr, dyns: Ptr, base: Ptr, o: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct Mix { y: Ptr, dyns: Ptr, base: Ptr, h: Ptr, wx: Ptr, x: Ptr, parts: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Look { y: Ptr, wq: Ptr, wk: Ptr, turns: Ptr, k: Ptr, v: Ptr, q: Ptr, part: Ptr, dots: Ptr, x: Ptr, pos: i32, from: i32, ring: i32, stride: i32, heads: i32, tree: i32, depth: [u8; WIDEST] }
@@ -83,7 +93,17 @@ fn tail_mark(end: usize, rest: usize, chunk: usize) -> bool {
 #[repr(C, align(64))] struct Out { seq: AtomicU32, token: u32, overflow: u32, max_logit: f32 }
 
 macro_rules! kernels { ($($n:ident)*) => { struct Kernels { $($n: Kernel,)* } impl Kernels { fn new(m: &Module) -> Kernels { Kernels { $($n: m.get(stringify!($n)),)* } } } } }
-kernels! { d_mul_q8 d_mul_k4 d_mul_k6 d_head d_head_k4 d_ffn1 p_mul_q8 p_mul_k4 p_mul_k6 p_ffn1 p_mul_q8_tall p_mul_k4_tall p_mul_k6_tall p_ffn1_tall d_mix d_mix_ffn d_mix8 d_mix8_ffn p_mix p_mix_ffn m_embed_bf16 m_embed_mix p_turn p_attn p_sum m_embed m_embed_k4 m_sums m_turn a_prep a_flash a_sum a_long a_long_sum m_move t_hist t_pick t_count t_emit s_adjust s_max s_gum s_sum s_pick f_mul f_mul_wide f_ffn f_mul_k4 f_mul_wide_k4 f_ffn_k4 f_head f_head_k4 f_mul_bf16 f_conv f_turn f_prep f_attn f_join f_top f_pick f_score f_score_bf16 d_flag v_put }
+kernels! { d_mul_q8 d_mul_k4 d_mul_k6 d_head d_head_k4 d_ffn1 p_mul_q8 p_mul_k4 p_mul_k6 p_ffn1 p_mul_q8_tall p_mul_k4_tall p_mul_k6_tall p_ffn1_tall d_mix d_mix_ffn d_mix8 d_mix8_ffn p_mix p_mix_ffn m_embed_bf16 m_embed_mix p_turn p_attn p_attn_s p_sum m_embed m_embed_k4 m_sums m_turn a_prep a_flash a_flash_s a_sum a_long a_long_sum m_move t_hist t_pick t_count t_emit s_adjust s_max s_gum s_sum s_pick f_mul f_mul_wide f_ffn f_mul_k4 f_mul_wide_k4 f_ffn_k4 f_head f_head_k4 f_mul_bf16 f_conv f_turn f_prep f_attn f_join f_top f_pick f_score f_score_bf16 d_flag v_put }
+
+/// The kernels for keys and values with fewer bits, in the blocks that see everything.
+struct Less { prep: Kernel, long: Kernel, long_sum: Kernel, prompt: Kernel, prompt_sum: Kernel, flash_s: Kernel, sum: Kernel, prompt_s: Kernel, moves: Kernel }
+impl Less {
+    fn new(m: &Module, kv: Kv) -> Option<Less> {
+        let of = match kv { Kv::F16 => return None, Kv::Int8 => "i8", Kv::K6v4 => "k6", _ => "q4" };
+        let g = |n: &str| m.get(&format!("{n}_{of}"));
+        Some(Less { prep: g("a_prep"), long: g("a_long"), long_sum: m.get("a_long_sum_back"), prompt: g("p_attn"), prompt_sum: m.get("p_sum_back"), flash_s: g("a_flash_s"), sum: m.get("a_sum_back"), prompt_s: g("p_attn_s"), moves: g("m_move") })
+    }
+}
 
 /// No branches: every token follows the one before it.
 const LINE: Tree = Tree { way: [0; WIDEST], depth: [0; WIDEST], on: 0, pad: 0 };
@@ -156,7 +176,23 @@ pub struct Engine {
     kv: Vec<(Ptr, Ptr)>, // keys and values of every block
     ctx: usize,
     ring: usize,         // positions the blocks with a window keep
+    win: usize,          // streamed: blocks of full-context KV kept in VRAM; 0 = off
+    win_mask: u32,
+    first: usize,        // streamed: oldest full-context block in the window (0..first are in the spill)
+    spill_host: *mut u8,
+    spill_blocks: usize,
+    spill_per_layer: usize,
+    spill_copy: Stream,
+    spill_src: Relay,
+    spill_dst: Relay,
+    stage_bufs: [Ptr; 2],
+    stage_ready: [Relay; 2],
+    stage_free: [Relay; 2],
+    stage_parity: usize,       // buffer of full layer 0 in the next graph
+    stage_prefetched: usize,   // spilled blocks already copied for the next graph's layer 0, or NO_PREFETCH
     tree: Tree,          // how the tokens of the pass follow each other
+    kept_less: (Ptr, u32), // the same for blocks whose keys and values have fewer bits
+    form: Form, less: Option<Less>,
     kept: (Ptr, u32),    // for m_move: what belongs to the keys of every block, and the draft model's
     held: (usize, usize), // from .. to: the positions their rings hold now
     tokens: Vec<u32>,    // everything the caches have seen
@@ -164,7 +200,7 @@ pub struct Engine {
     spare: Vec<*mut u8>,
     pictures: Vec<(usize, Arc<Picture>)>, // of the next prompt, with the positions they start at
     eyes: Option<(Eyes, Stream, hip::Ferry)>,
-    first: *mut u8,      // a copy in RAM of the weights on the model's `desk`, once there has been a picture
+    weights_copy: *mut u8, // a copy in RAM of the weights on the model's `desk`, once there has been a picture
     parked: Vec<Parked>,
     clock: u64,
     splits: Vec<usize>,  // positions of the next prompt to keep a checkpoint at
@@ -193,8 +229,7 @@ fn wait(o: &Out, seq: u32) { let t = Instant::now(); while o.seq.load(Acquire) !
 
 impl Engine {
     pub fn new(m: Model, draft: Option<Draft>, opt: Options) -> Result<Engine, String> {
-        if opt.kv != crate::run::Kv::F16 { return Err(format!("--kv {}: Muse keeps its keys and values as f16 only", opt.kv.name())); }
-        if opt.kv_spill != 0 || opt.kv_window != 0 { return Err("--kv-spill and --kv-window: Muse keeps its whole context in VRAM and has no host spill".into()); }
+        let form = Form::of(opt.kv)?;
         let trim_long = draft.is_some() && match std::env::var("PYROCLAST_MUSE_LONG_DRAFT").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("0") => false,
             Ok("1") => true,
@@ -210,7 +245,7 @@ impl Engine {
         let budget = opt.card.saturating_sub((opt.reserve * (1u64 << 30) as f64) as usize);
         let each = MIDDLE * 2 + H * 6 + QKGV * 4 + 2 * SLIDING * SLOT + draft.as_ref().map_or(0, |d| TAPS.len() * H * 2 + 2 * d.layers.len() * DSLOT); // what a token of a chunk takes
         let left = budget.saturating_sub(own.get()).min(hip::mem_info().0.saturating_sub(256 << 20)).saturating_sub((64 << 20) + (WINDOW + LONG_CHUNK) * each);
-        let roomy = left / ((LAYERS - SLIDING) * 2 * SLOT) >= ROOMY.min(opt.ctx).min(m.ctx);
+        let roomy = left / (FULL_LAYERS * form.both()) >= ROOMY.min(opt.ctx).min(m.ctx);
         let chunk = opt.chunk.clamp(256, if roomy { LONG_CHUNK } else { CHUNK });
         let get = |n: usize| -> Result<Ptr, String> { let n = n.next_multiple_of(256); own.set(own.get() + n); hip::try_malloc(n).map_err(|e| format!("not enough VRAM: {e}")) };
         // queries and the attention's result are done with when the middle of the feed-forward is written: they share its memory
@@ -236,24 +271,86 @@ impl Engine {
             });
         }
         let gib = |n: usize| n as f64 / (1u64 << 30) as f64;
+        let mib = |n: usize| n as f64 / (1u64 << 20) as f64;
         let room = budget.saturating_sub(own.get()).min(hip::mem_info().0.saturating_sub(256 << 20));
-        let ctx = (room / ((LAYERS - SLIDING) * 2 * SLOT)).min(opt.ctx).min(m.ctx) / 1024 * 1024;
-        if ctx < 8192 { return Err(format!("not enough VRAM: the model takes {:.1} GiB, and with {:.1} GiB left for other programs there is room for {ctx} tokens only (8192 are needed). Close other programs or use a smaller --reserve", gib(own.get()), opt.reserve)); }
-        let desk = (LAYERS - SLIDING) * 2 * ctx * SLOT;
-        if ctx < opt.ctx.min(m.ctx) {
-            eprintln!("  graphics memory: {:.1} GiB, less {:.1} for other programs (--reserve) and {:.1} for the model and its working memory: {:.1} are left for the chat, {ctx} of {} tokens. Every GiB more holds {} more",
-                gib(opt.card), opt.reserve, gib(own.get()), gib(desk), opt.ctx.min(m.ctx), (1 << 30) / ((LAYERS - SLIDING) * 2 * SLOT) / 1000 * 1000);
+        let mut win = 0usize;
+        let mut win_mask = 0u32;
+        let mut spill_blocks = 0usize;
+        let mut spill_per_layer = 0usize;
+        let mut spill_host: *mut u8 = std::ptr::null_mut();
+        let mut stage_bufs = [0 as Ptr; 2];
+        let ctx: usize;
+        if opt.kv_spill == 0 {
+            ctx = (room / (FULL_LAYERS * form.both())).min(opt.ctx).min(m.ctx) / 1024 * 1024;
+            if ctx < 8192 { return Err(format!("not enough VRAM: the model takes {:.1} GiB, and with {:.1} GiB left for other programs there is room for {ctx} tokens only (8192 are needed). Close other programs or use a smaller --reserve", gib(own.get()), opt.reserve)); }
+            let bytes = FULL_LAYERS * ctx * form.both();
+            if ctx < opt.ctx.min(m.ctx) {
+                eprintln!("  graphics memory: {:.1} GiB, less {:.1} for other programs (--reserve) and {:.1} for the model and its working memory: {:.1} are left for the chat, {ctx} of {} tokens. Every GiB more holds {} more",
+                    gib(opt.card), opt.reserve, gib(own.get()), gib(bytes), opt.ctx.min(m.ctx), (1 << 30) / (FULL_LAYERS * form.both()) / 1000 * 1000);
+            }
+            // Each block its own piece: if Windows finds no room for all of them on the card, it moves whole pieces to system RAM.
+            for (_, x) in kv.iter_mut().enumerate().filter(|x| full(x.0)) { *x = (get(ctx * form.k)?, get(ctx * form.v)?); }
+        } else {
+            let (layer_block, block) = (KV_POS * form.both(), FULL_LAYERS * KV_POS * form.both()); // K then V of one full layer in a block of positions; all of them
+            spill_blocks = opt.kv_spill / block;
+            if spill_blocks == 0 { return Err(format!("--kv-spill is smaller than one spill block ({:.2} MiB for --kv {})", mib(block), opt.kv.name())); }
+            let spill_bytes = spill_blocks.checked_mul(block).ok_or("--kv-spill is too large")?;
+            let want = if opt.kv_window > 0 { pow2_le(opt.kv_window).max(1) } else { 0 };
+            let min_win = 1 + chunk.div_ceil(KV_POS);
+            let ctx_blocks = opt.ctx.min(m.ctx).div_ceil(KV_POS).max(1);
+            let afford = room / block;
+            if want > 0 {
+                win = want;
+                if win > afford { return Err(format!("--kv-window {}: at most {afford} blocks of {:.2} MiB fit in VRAM for the window with --kv {}", opt.kv_window, mib(block), opt.kv.name())); }
+                if win < min_win { return Err(format!("--kv-window {}: {win} blocks (a power of two) is fewer than --chunk {chunk} needs in the window ({min_win} blocks)", opt.kv_window)); }
+            } else {
+                // Keep the most context, then the largest window that fits its two staging buffers.
+                let mut best = (0usize, 0usize);
+                let mut w = pow2_le(ctx_blocks.max(min_win.next_power_of_two()));
+                while w >= min_win {
+                    if let Some(bytes) = w.checked_mul(block).filter(|&bytes| bytes <= room) {
+                        let stage_each = (room - bytes) / (2 * layer_block);
+                        let max_vram = (w + stage_each).saturating_mul(KV_POS);
+                        let max_spill = (w + spill_blocks).saturating_mul(KV_POS);
+                        let c = opt.ctx.min(m.ctx).min(max_vram).min(max_spill) / 1024 * 1024;
+                        if c >= 8192 && (c, w) > best { best = (c, w); }
+                    }
+                    w >>= 1;
+                }
+                if best.1 == 0 { return Err(format!("not enough VRAM for a streamed KV window: {afford} blocks of {:.2} MiB fit, at least {min_win} are needed with --chunk {chunk} (--kv {})", mib(block), opt.kv.name())); }
+                win = best.1;
+            }
+            win_mask = (win - 1) as u32;
+            let window_bytes = win.checked_mul(block).ok_or("--kv-window is too large")?;
+            let stage_each = room.saturating_sub(window_bytes) / (2 * layer_block);
+            let max_vram = (win + stage_each).saturating_mul(KV_POS);
+            let max_spill = (win + spill_blocks).saturating_mul(KV_POS);
+            ctx = opt.ctx.min(m.ctx).min(max_vram).min(max_spill) / 1024 * 1024;
+            if ctx < 8192 { return Err(format!("not enough VRAM: the model takes {:.1} GiB, and with {:.1} GiB left for other programs there is room for {ctx} tokens only (8192 are needed). Close other programs or use a smaller --reserve", gib(own.get()), opt.reserve)); }
+            let (sh, _) = mem::gpu_host(spill_bytes).map_err(|e| format!("--kv-spill {:.2} GiB (--kv {}): {e}", gib(spill_bytes), opt.kv.name()))?;
+            spill_host = sh; spill_per_layer = spill_blocks * layer_block;
+            let spilled = ctx.div_ceil(KV_POS).saturating_sub(win);
+            let stage_bytes = spilled * layer_block;
+            let window_base = get(window_bytes)?;
+            let (part_k, both) = (win * KV_POS * form.k, win * KV_POS * form.both());
+            for (fi, layer) in (0..LAYERS).filter(|&i| full(i)).enumerate() {
+                kv[layer] = (window_base + (fi * both) as Ptr, window_base + (fi * both + part_k) as Ptr);
+            }
+            stage_bufs = if stage_bytes > 0 { [get(stage_bytes)?, get(stage_bytes)?] } else { [0, 0] };
+            eprintln!("  KV streaming (--kv {}): window of {} blocks ({:.2} MiB of VRAM, {:.2} MiB blocks), spill of {} blocks ({:.2} GiB of page-locked RAM)", opt.kv.name(), win, mib(window_bytes), mib(block), spill_blocks, gib(spill_bytes));
         }
-        // Each block its own piece: if Windows finds no room for all of them on the card, it moves whole pieces to system RAM.
-        for (_, x) in kv.iter_mut().enumerate().filter(|x| full(x.0)) { *x = (get(ctx * SLOT)?, get(ctx * SLOT)?); }
         let main = Stream::new();
-        let mut kept = vec![];
-        let own_keys = kv.iter().enumerate().map(|(i, &x)| (x, if full(i) { ctx } else { ring }, KEYS));
+        let spill_copy = if win > 0 { Stream::new() } else { Stream::nowhere() }; // one more stream would share a queue with the others
+        let (mut kept, mut kept_less) = (vec![], vec![]);
+        let own_keys = kv.iter().enumerate().filter(|x| opt.kv == Kv::F16 || !full(x.0)).map(|(i, &x)| (x, if full(i) { if win > 0 { win * KV_POS } else { ctx } } else { ring }, KEYS));
+        if opt.kv != Kv::F16 { for (_, x) in kv.iter().enumerate().filter(|x| full(x.0)) { kept_less.push(Kept { k: x.0, v: x.1, ring: if win > 0 { win * KV_POS } else { ctx } as i32, width: 0, from: 0, pad: 0 }); } }
         for (x, ring, width) in own_keys.chain(flash.iter().flat_map(|f: &Flash| f.kv.iter().map(|&x| (x, ring, DKEYS)))) {
             for from in (0..width).step_by(256) { kept.push(Kept { k: x.0, v: x.1, ring: ring as i32, width: width as i32, from: from as i32, pad: 0 }); }
         }
         let kept_at = get(std::mem::size_of_val(&kept[..]))?;
         main.copy_h2d(kept_at, kept.as_ptr() as _, std::mem::size_of_val(&kept[..]));
+        let less_at = if kept_less.is_empty() { 0 } else { get(std::mem::size_of_val(&kept_less[..]))? };
+        if less_at != 0 { main.copy_h2d(less_at, kept_less.as_ptr() as _, std::mem::size_of_val(&kept_less[..])); }
         let turns: Vec<f64> = (0..HD / 2).map(|i| 500000f64.powf(-2.0 * i as f64 / HD as f64) / std::f64::consts::TAU).collect();
         main.copy_h2d(sc.turns, turns.as_ptr() as _, HD / 2 * 8);
         let none = vec![f32::NEG_INFINITY; WIDEST * LOGITS];
@@ -265,7 +362,7 @@ impl Engine {
             #[cfg(target_os = "linux")]
             hotspot,
             flash,
-            k, _module: module, main, sc, kv, ctx, ring, tree: LINE, kept: (kept_at, kept.len() as u32), held: (0, 0), tokens: vec![], marks: vec![], spare, parked: vec![], clock: 0, pictures: vec![], eyes: None, first: std::ptr::null_mut(), splits: vec![],
+            k, main, sc, kv, ctx, ring, win, win_mask, first: 0, spill_host, spill_blocks, spill_per_layer, spill_copy, spill_src: Relay::new(), spill_dst: Relay::new(), stage_bufs, stage_ready: [Relay::new(), Relay::new()], stage_free: [Relay::new(), Relay::new()], stage_parity: 0, stage_prefetched: NO_PREFETCH, tree: LINE, kept: (kept_at, kept.len() as u32), kept_less: (less_at, kept_less.len() as u32), form, less: Less::new(&module, opt.kv), _module: module, held: (0, 0), tokens: vec![], marks: vec![], spare, parked: vec![], clock: 0, pictures: vec![], eyes: None, weights_copy: std::ptr::null_mut(), splits: vec![],
             h_ids: hip::try_host_alloc((ctx + WIDEST) * 4, true)? as _, outs: hip::try_host_alloc(WIDEST * 64, true)? as _, h_adjust: std::ptr::null_mut(),
             step: 0, ev: std::array::from_fn(|_| Event::new()), look: Lookup::default(), pace: Pace::default(), usual: 0..VOCAB as u32, cancel: Arc::default(),
             opt: Options { chunk, park: opt.park.min(opt.ram.map_or(usize::MAX, |r| r / 2)), ..opt }, own: own.get(), m, stats: Stats::default(), times: [0.0; 6],
@@ -352,11 +449,14 @@ impl Engine {
     /// head, unless `blind`: then only the caches are of interest.
     fn graph(&mut self, ids: Ptr, pos: usize, n: usize, prompt: bool, blind: bool) {
         use crate::gguf::Q4_K;
+        let parity = self.stage_parity & 1;
         let (m, s, k, sc) = (&self.m, &self.main, &self.k, &self.sc);
         let t = n as u32;
         let turn = |y: Ptr, wy: Ptr, wx: Ptr, sums: bool, parts: usize, tap: Ptr| s.launch(if prompt { k.p_turn } else { k.m_turn }, (t, 1), if prompt { 224 } else { 256 }, &Turn { y, wy, h: sc.h, wx, x: sc.x, sx: if sums && !prompt { sc.sx } else { 0 }, tap, parts: if prompt { 1 } else { parts as i32 } });
         self.embed(ids, sc.h, 0, n);
         self.place_pictures(pos, n);
+        if self.win > 0 && self.first > 0 && self.stage_bufs[0] != 0 && self.stage_prefetched != self.first { self.prefetch_layer(3, parity); }
+        self.stage_prefetched = NO_PREFETCH;
         turn(0, 0, m.blocks[0].norm, m.blocks[0].mats.sums(), 1, 0);
         for (i, b) in m.blocks.iter().enumerate() {
             // A whole prompt chunk can keep the card busy for hundreds of
@@ -371,11 +471,27 @@ impl Engine {
             if !prompt && matches!(i, 1 | 6 | 20) { s.hand_over(self.ev[3]); }
             // a_sum and m_turn already leave the block sums of sc.att and sc.x, so Q4_K matmuls take them from there
             self.mul_qkgv(b, !prompt, n, prompt);
-            let (window, ring) = if full(i) { (1 << 30, self.ctx) } else { (WINDOW, self.ring) };
+            let mut old = 0;
+            if full(i) && self.win > 0 {
+                let fi = full_index(i);
+                let cur = (fi + parity) & 1;
+                if self.first > 0 && self.stage_bufs[0] != 0 {
+                    self.main.wait_event(self.stage_ready[cur].last());
+                    old = self.stage_bufs[cur];
+                }
+                let next = (fi + 1) * 4 + 3;
+                if next < LAYERS { self.prefetch_layer(next, (fi + 1 + parity) & 1); }
+                else if self.first > 0 && self.stage_bufs[0] != 0 {
+                    self.prefetch_layer(3, parity ^ 1);
+                    self.stage_prefetched = self.first;
+                }
+            }
+            let window = if full(i) { 1 << 30 } else { WINDOW };
+            let ring = if full(i) { if self.win > 0 { self.win * KV_POS } else { self.ctx } } else { self.ring };
             let a = Attn { y: sc.y, wq: b.q_norm, wk: b.k_norm, turns: if full(i) { 0 } else { sc.turns }, k: self.kv[i].0, v: self.kv[i].1, q: sc.q, part: sc.part, dots: sc.dots, x: sc.att, sx: if prompt || b.mats.mixed() { 0 } else { sc.sx }, pos: pos as i32, window: window as i32, ring: ring as i32, t: n as i32, tree: self.tree };
-            s.launch(k.a_prep, ((HEADS + KEYH) as u32, t), 128, &a);
+            s.launch(self.prep(i), ((HEADS + KEYH) as u32, t), 128, &a);
             if blind && i + 1 == LAYERS { return; }
-            self.look(&a, n, prompt);
+            self.look(&a, i, n, prompt, old);
             self.mul_out(b, !prompt, n, prompt);
             turn(sc.y, b.post, b.ffn_norm, !b.mats.mixed(), 1, 0);
             self.mul_pair(b, n, prompt);
@@ -398,23 +514,31 @@ impl Engine {
             self.main.launch(self.k.v_put, ((end - from) as u32, 1), 256, &Put { x: self.sc.y, h: self.sc.h + ((from - pos) * H * 4) as Ptr });
         }
     }
+    fn prep(&self, layer: usize) -> Kernel { match &self.less { Some(l) if full(layer) => l.prep, _ => self.k.a_prep } }
     /// Attention of `n` tokens whose queries, keys and values are ready.
-    fn look(&self, a: &Attn, n: usize, prompt: bool) {
+    fn look(&self, a: &Attn, layer: usize, n: usize, prompt: bool, old: Ptr) {
         let (batch, parts) = if prompt { (PROMPT_BATCH, PROMPT_PARTS) } else { (BATCH, PARTS) };
+        let k = &self.k;
+        let [long, long_sum, whole_prompt, prompt_sum, flash_s, sum, prompt_s] = match &self.less {
+            Some(l) if full(layer) => [l.long, l.long_sum, l.prompt, l.prompt_sum, l.flash_s, l.sum, l.prompt_s],
+            _ => [k.a_long, k.a_long_sum, k.p_attn, k.p_sum, k.a_flash_s, k.a_sum, k.p_attn_s],
+        };
         for from in (0..n).step_by(batch) {
             let t = (n - from).min(batch);
             let a = Attn { y: a.y + (from * QKGV * 4) as Ptr, q: a.q + (from * ATT * 4) as Ptr, x: a.x + (from * ATT * 2) as Ptr, pos: a.pos + from as i32, t: t as i32, ..*a };
-            if !prompt && a.window > WINDOW as i32 {
+            if self.win > 0 && full(layer) && self.first > 0 {
+                let sa = AttnS { a, old, first_pos: (self.first * KV_POS) as u32, pad: 0 };
+                if prompt { self.main.launch(prompt_s, ((HEADS / 8 * parts) as u32, groups(t, 4)), 128, &sa); } else { self.main.launch(flash_s, ((HEADS / 8 * parts) as u32, t as u32), 64, &sa); }
+            } else if !prompt && a.window > WINDOW as i32 {
                 debug_assert!(t <= WIDEST);
                 let (pos, unit) = (a.pos as usize, unit(a.pos as usize));
                 let a = Attn { window: unit as i32, ..a };
                 let (whole, all) = (pos / unit, (pos + t - 1) / unit + 1);
-                self.main.launch(self.k.a_long, ((HEADS / 8) as u32 * (whole as u32 * groups(t, 4) + ((all - whole) * t) as u32), 1), 128, &a);
-                self.main.launch(self.k.a_long_sum, (HEADS as u32, t as u32), 128, &a);
+                self.main.launch(long, ((HEADS / 8) as u32 * (whole as u32 * groups(t, 4) + ((all - whole) * t) as u32), 1), 128, &a);
+                self.main.launch(long_sum, (HEADS as u32, t as u32), 128, &a);
                 continue;
-            }
-            if prompt { self.main.launch(self.k.p_attn, ((HEADS / 8 * parts) as u32, groups(t, 4)), 128, &a); } else { self.main.launch(self.k.a_flash, ((HEADS / 8 * parts) as u32, t as u32), 64, &a); }
-            self.main.launch(if prompt { self.k.p_sum } else { self.k.a_sum }, (HEADS as u32, t as u32), 128, &a);
+            } else if prompt { self.main.launch(whole_prompt, ((HEADS / 8 * parts) as u32, groups(t, 4)), 128, &a); } else { self.main.launch(self.k.a_flash, ((HEADS / 8 * parts) as u32, t as u32), 64, &a); }
+            self.main.launch(if prompt { prompt_sum } else { sum }, (HEADS as u32, t as u32), 128, &a);
         }
     }
     /// The scores of up to WIDEST tokens from their inputs at `x`.
@@ -434,6 +558,147 @@ impl Engine {
         self.head_ready(x, n);
     }
     fn wrote(&mut self, pos: usize, n: usize) { self.held = (self.held.0.max((pos + n).saturating_sub(self.ring)), pos + n); }
+
+    // ------------------------------------------------------------ streamed full-context KV
+    /// Copies the blocks that leave the window to the host spill before anything overwrites their slots.
+    fn advance_kv(&mut self, end: usize) {
+        let (k_bytes, v_bytes) = (KV_POS * self.form.k, KV_POS * self.form.v);
+        if self.win == 0 { return; }
+        let blocks = end.div_ceil(KV_POS).max(1);
+        let target = blocks.saturating_sub(self.win);
+        if target <= self.first { return; }
+        if target > self.spill_blocks { panic!("KV streaming: a context of {end} positions needs {target} spill blocks, the spill holds {}", self.spill_blocks); }
+        let check = std::env::var_os("PYROCLAST_SPILL_SUMS").is_some();
+        self.spill_src.record(&self.main);
+        self.spill_copy.wait_event(self.spill_src.last());
+        for b in self.first..target {
+            let slot = b & self.win_mask as usize;
+            for layer in (0..LAYERS).filter(|&i| full(i)) {
+                let fi = full_index(layer);
+                let (kptr, vptr) = self.kv[layer];
+                let src_k = kptr + (slot * k_bytes) as Ptr;
+                let src_v = vptr + (slot * v_bytes) as Ptr;
+                let dst = unsafe { self.spill_host.add(fi * self.spill_per_layer + b * (k_bytes + v_bytes)) };
+                self.spill_copy.copy_d2h(dst, src_k, k_bytes);
+                self.spill_copy.copy_d2h(unsafe { dst.add(k_bytes) }, src_v, v_bytes);
+                if check {
+                    self.spill_copy.sync();
+                    let mut back = vec![0u8; k_bytes];
+                    self.spill_copy.copy_d2h(back.as_mut_ptr(), src_k, k_bytes);
+                    self.spill_copy.sync();
+                    if back.as_slice() != unsafe { std::slice::from_raw_parts(dst, k_bytes) } { panic!("spilled block {b} layer {layer} K differs from its window slot"); }
+                    back.resize(v_bytes, 0);
+                    self.spill_copy.copy_d2h(back.as_mut_ptr(), src_v, v_bytes);
+                    self.spill_copy.sync();
+                    if back.as_slice() != unsafe { std::slice::from_raw_parts(dst.add(k_bytes), v_bytes) } { panic!("spilled block {b} layer {layer} V differs from its window slot"); }
+                }
+            }
+        }
+        self.first = target;
+        self.spill_dst.record(&self.spill_copy);
+        self.main.wait_event(self.spill_dst.last());
+    }
+    /// Starts fetching the spilled blocks of one full layer into staging buffer `buf`; attention waits for it first.
+    fn prefetch_layer(&self, layer: usize, buf: usize) {
+        let (k_bytes, v_bytes) = (KV_POS * self.form.k, KV_POS * self.form.v);
+        if self.win == 0 || self.stage_bufs[0] == 0 || self.first == 0 { return; }
+        let n = self.first * (k_bytes + v_bytes);
+        let stage = self.stage_bufs[buf];
+        let src = unsafe { self.spill_host.add(full_index(layer) * self.spill_per_layer) };
+        self.stage_free[buf].record(&self.main);
+        self.spill_copy.wait_event(self.stage_free[buf].last());
+        self.spill_copy.copy_h2d(stage, src, n);
+        self.stage_ready[buf].record(&self.spill_copy);
+    }
+    /// Saves the full-layer history of the current conversation into a parked conversation's buffer.
+    fn save_stream_full(&self, n: usize, room: usize, buf: *mut u8) {
+        let (k_bytes, v_bytes) = (KV_POS * self.form.k, KV_POS * self.form.v);
+        let (positions, stride) = (n.min(room), room * self.form.both());
+        let blocks_total = positions.div_ceil(KV_POS);
+        let mut fi = 0;
+        for layer in (0..LAYERS).filter(|&i| full(i)) {
+            let (kptr, vptr) = self.kv[layer];
+            let part_k = unsafe { buf.add(fi * stride) };
+            let part_v = unsafe { buf.add(fi * stride + room * self.form.k) };
+            let layer_host = unsafe { self.spill_host.add(fi * self.spill_per_layer) };
+            for b in 0..self.first.min(blocks_total) {
+                let src = unsafe { layer_host.add(b * (k_bytes + v_bytes)) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src, part_k.add(b * k_bytes), k_bytes);
+                    std::ptr::copy_nonoverlapping(src.add(k_bytes), part_v.add(b * v_bytes), v_bytes);
+                }
+            }
+            for b in self.first..blocks_total {
+                let start = b * KV_POS;
+                let count = (positions - start).min(KV_POS);
+                if count == 0 { continue; }
+                let slot = b & self.win_mask as usize;
+                self.main.copy_d2h(unsafe { part_k.add(start * self.form.k) }, kptr + (slot * k_bytes) as Ptr, count * self.form.k);
+                self.main.copy_d2h(unsafe { part_v.add(start * self.form.v) }, vptr + (slot * v_bytes) as Ptr, count * self.form.v);
+            }
+            fi += 1;
+        }
+        self.main.sync();
+    }
+    /// Restores a parked conversation's full-layer history into the active spill and window.
+    fn restore_stream_full(&mut self, p: &Parked, keep: usize) {
+        let (k_bytes, v_bytes) = (KV_POS * self.form.k, KV_POS * self.form.v);
+        let room = p.tokens.len().next_multiple_of(16);
+        let stride = room * self.form.both();
+        let blocks_keep = keep.div_ceil(KV_POS);
+        let first = blocks_keep.saturating_sub(self.win);
+        let keep_round = keep.next_multiple_of(16);
+        let load_blocks = keep_round.div_ceil(KV_POS);
+        let mut fi = 0;
+        for layer in (0..LAYERS).filter(|&i| full(i)) {
+            let (kptr, vptr) = self.kv[layer];
+            let part_k = unsafe { p.kv.add(fi * stride) };
+            let part_v = unsafe { p.kv.add(fi * stride + room * self.form.k) };
+            let layer_host = unsafe { self.spill_host.add(fi * self.spill_per_layer) };
+            for b in 0..first {
+                let dst = unsafe { layer_host.add(b * (k_bytes + v_bytes)) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(part_k.add(b * k_bytes), dst, k_bytes);
+                    std::ptr::copy_nonoverlapping(part_v.add(b * v_bytes), dst.add(k_bytes), v_bytes);
+                }
+            }
+            for b in first..load_blocks {
+                let start = b * KV_POS;
+                let end = keep_round.min(start + KV_POS);
+                if end <= start { continue; }
+                let count = end - start;
+                let slot = b & self.win_mask as usize;
+                self.main.copy_h2d(kptr + (slot * k_bytes) as Ptr, unsafe { part_k.add(start * self.form.k) as *const u8 }, count * self.form.k);
+                self.main.copy_h2d(vptr + (slot * v_bytes) as Ptr, unsafe { part_v.add(start * self.form.v) as *const u8 }, count * self.form.v);
+            }
+            fi += 1;
+        }
+        self.first = first;
+        self.stage_prefetched = NO_PREFETCH;
+        self.main.sync();
+    }
+    /// Truncates the streamed full-layer state to `pos` tokens, restoring any blocks that become resident again.
+    fn truncate_stream_full(&mut self, pos: usize) {
+        let (k_bytes, v_bytes) = (KV_POS * self.form.k, KV_POS * self.form.v);
+        if self.win == 0 { return; }
+        let blocks = pos.div_ceil(KV_POS);
+        let target = blocks.saturating_sub(self.win);
+        if target < self.first {
+            let end = self.first.min(blocks);
+            for b in target..end {
+                let slot = b & self.win_mask as usize;
+                for layer in (0..LAYERS).filter(|&i| full(i)) {
+                    let fi = full_index(layer);
+                    let (kptr, vptr) = self.kv[layer];
+                    let src = unsafe { self.spill_host.add(fi * self.spill_per_layer + b * (k_bytes + v_bytes)) };
+                    self.main.copy_h2d(kptr + (slot * k_bytes) as Ptr, src, k_bytes);
+                    self.main.copy_h2d(vptr + (slot * v_bytes) as Ptr, unsafe { src.add(k_bytes) }, v_bytes);
+                }
+            }
+            self.main.sync();
+        }
+        self.first = target;
+    }
 
     // ------------------------------------------------------------ the draft model
     /// y = W x, both of up to 16 tokens; returns in how many parts y is.
@@ -572,6 +837,7 @@ impl Engine {
         if rows.iter().enumerate().all(|(i, &r)| i == r) { return; }
         let way = rows.iter().enumerate().fold(0, |w, (i, &r)| w | (r as u64) << (4 * i));
         self.main.launch(self.k.m_move, (self.kept.1, 1), 256, &Move { kept: self.kept.0, way, pos: pos as i32, n: rows.len() as i32 });
+        if let Some(l) = &self.less { self.main.launch(l.moves, (self.kept_less.1, 1), 256, &Move { kept: self.kept_less.0, way, pos: pos as i32, n: rows.len() as i32 }); }
     }
     /// Does a token among branches get the same bits as in a row, and does the next one after its keys were moved?
     fn verify_tree(&mut self) -> Result<String, String> {
@@ -618,6 +884,7 @@ impl Engine {
     }
     /// Time of every kernel of a writing pass: each kind over all blocks, a few times in a row.
     fn timeline(&mut self) {
+        if self.win > 0 { println!("timeline: not available with --kv-spill"); return; }
         use crate::gguf::{Q4_K, Q8_0};
         let bytes = |m: &Mat| if m.mix { super::mixed::size(m.ty, m.n * m.k) } else { m.n * m.k / 32 * if m.ty == Q8_0 { 34 } else if m.ty == Q4_K { 18 } else { 26 } + if m.ty == Q8_0 { 0 } else { m.n * m.k / 64 } };
         // sizes of a block's four products
@@ -649,8 +916,8 @@ impl Engine {
                 let b = &m.blocks[i];
                 let (window, ring) = if full(i) { (1 << 30, self.ctx) } else { (WINDOW, self.ring) };
                 let a = Attn { y: sc.y, wq: b.q_norm, wk: b.k_norm, turns: if full(i) { 0 } else { sc.turns }, k: self.kv[i].0, v: self.kv[i].1, q: sc.q, part: sc.part, dots: sc.dots, x: sc.att, sx: 0, pos: pos as i32, window: window as i32, ring: ring as i32, t: n as i32, tree: self.tree };
-                s.launch(k.a_prep, ((HEADS + KEYH) as u32, n as u32), 128, &a);
-                self.look(&a, n, false);
+                s.launch(self.prep(i), ((HEADS + KEYH) as u32, n as u32), 128, &a);
+                self.look(&a, i, n, false, 0);
             });
             time("between", 0, &|| for b in &m.blocks { for _ in 0..2 { s.launch(k.m_turn, (n as u32, 1), 256, &Turn { y: sc.y, wy: b.post, h: sc.h, wx: b.norm, x: sc.x, sx: sc.sx, tap: 0, parts: 1 }); } });
             if let Some((draft, kept)) = guessing { all += draft + kept; told.push(format!("draft {draft:.2} ms, what it remembers {kept:.2} ms")); }
@@ -713,9 +980,9 @@ impl Engine {
             let (window, ring) = if full(i) { (1 << 30, self.ctx) } else { (WINDOW, self.ring) };
             Attn { y: sc.y, wq: b.q_norm, wk: b.k_norm, turns: if full(i) { 0 } else { sc.turns }, k: self.kv[i].0, v: self.kv[i].1, q: sc.q, part: sc.part, dots: sc.dots, x: sc.att, sx: 0, pos: pos as i32, window: window as i32, ring: ring as i32, t: n as i32, tree: self.tree }
         };
-        time("keys and queries", 0, &|| for i in 0..LAYERS { s.launch(k.a_prep, ((HEADS + KEYH) as u32, n as u32), 128, &look(i)); });
+        time("keys and queries", 0, &|| for i in 0..LAYERS { s.launch(self.prep(i), ((HEADS + KEYH) as u32, n as u32), 128, &look(i)); });
         for (name, all) in [("attention, windows", false), ("attention, whole", true)] {
-            time(name, 0, &|| for i in (0..LAYERS).filter(|&i| full(i) == all) { self.look(&look(i), n, true); });
+            time(name, 0, &|| for i in (0..LAYERS).filter(|&i| full(i) == all) { self.look(&look(i), i, n, true, 0); });
         }
         time("between", 0, &|| for b in &m.blocks { for _ in 0..2 { s.launch(k.p_turn, (n as u32, 1), 224, &Turn { y: sc.y, wy: b.post, h: sc.h, wx: b.norm, x: sc.x, sx: 0, tap: 0, parts: 1 }); } });
         if let Some(ms) = drafting { all += ms; told.push(format!("draft model {ms:.1} ms")); }
@@ -726,9 +993,11 @@ impl Engine {
     /// Queues a pass over `ids` and hands it to the GPU.
     fn pass(&mut self, ids: &[u32], sample: Option<(&Sampling, &[f32], &[usize])>, logits: bool) {
         let (pos, n) = (self.tokens.len(), ids.len());
+        if self.win > 0 { self.advance_kv(pos + n); }
         let at = unsafe { self.h_ids.add(self.ctx) };
         for (i, &id) in ids.iter().enumerate() { unsafe { *at.add(i) = word(id) }; }
         self.graph(p(at), pos, n, false, false);
+        self.stage_parity ^= 1;
         if logits || sample.is_some() { self.head_ready(self.sc.x, n); }
         self.step = self.step.wrapping_add(1).max(1);
         if let Some((sp, us, adjust)) = sample { self.draw(n, sp, us, adjust); }
@@ -879,19 +1148,20 @@ impl Engine {
     fn read_picture(&mut self, p: &Picture) {
         let (eyes, copy, ferry) = self.eyes.as_ref().expect("open_eyes comes first");
         self.main.sync();
-        if self.first.is_null() {
-            self.first = hip::try_host_alloc(MOST, false).unwrap_or_else(|_| Box::leak(vec![0u8; MOST].into_boxed_slice()).as_mut_ptr());
-            self.main.copy_d2h(self.first, self.m.desk, MOST);
+        if self.weights_copy.is_null() {
+            self.weights_copy = hip::try_host_alloc(MOST, false).unwrap_or_else(|_| Box::leak(vec![0u8; MOST].into_boxed_slice()).as_mut_ptr());
+            self.main.copy_d2h(self.weights_copy, self.m.desk, MOST);
             self.main.sync();
         }
         eyes.read(p, self.m.desk, self.main, *copy, ferry);
-        self.main.copy_h2d(self.m.desk, self.first, MOST);
+        self.main.copy_h2d(self.m.desk, self.weights_copy, MOST);
         self.main.sync();
     }
     /// Drops everything after the first `same` tokens, and as much more as it must: to the newest checkpoint before them if the
     /// rings no longer reach back far enough.
     fn back_to(&mut self, same: usize) {
         self.main.sync();
+        if self.win > 0 { self.spill_copy.sync(); }
         while self.marks.last().is_some_and(|m| m.pos > same) { let m = self.marks.pop().unwrap(); self.spare.push(m.buf); }
         let mut pos = same;
         if same.saturating_sub(WINDOW) < self.held.0 {
@@ -904,6 +1174,7 @@ impl Engine {
         self.held.1 = pos;
         if let Some(f) = &mut self.flash { f.seen = (f.seen.0.min(pos), f.seen.1.min(pos)); }
         self.tokens.truncate(pos);
+        self.truncate_stream_full(pos);
     }
     /// Before `prepare`: if `ids` goes on from a conversation set aside in RAM, brings that one back; if it would overwrite much of
     /// the present one, sets that one aside first. Returns whether one was brought back.
@@ -933,9 +1204,10 @@ impl Engine {
     fn forget(&mut self, p: Parked) { hip::host_free(p.kv); self.recycle(p.marks); }
     /// Copies the first `n` positions of the blocks without a window to `buf`, or `back` from there; `room`: positions `buf` is laid out for.
     fn whole(&self, n: usize, room: usize, buf: *mut u8, back: bool) {
-        for (i, part) in self.kv.iter().enumerate().filter(|x| full(x.0)).flat_map(|x| [x.1.0, x.1.1]).enumerate() {
-            let at = unsafe { buf.add(i * room * SLOT) };
-            if back { self.main.copy_h2d(part, at, n * SLOT); } else { self.main.copy_d2h(at, part, n * SLOT); }
+        let mut at = buf;
+        for (part, size) in self.kv.iter().enumerate().filter(|x| full(x.0)).flat_map(|x| [(x.1.0, self.form.k), (x.1.1, self.form.v)]) {
+            if back { self.main.copy_h2d(part, at, n * size); } else { self.main.copy_d2h(at, part, n * size); }
+            at = unsafe { at.add(room * size) };
         }
     }
     /// `other`: bytes of a conversation that is about to come back and may stay in RAM as well.
@@ -946,7 +1218,7 @@ impl Engine {
         let last = self.marks.len().saturating_sub(3);
         let keeps = self.marks.iter().enumerate().filter(|(i, m)| m.base || *i >= last).count();
         let (room, each) = (len.next_multiple_of(16), self.held_bytes());
-        let size = room * SLOT * 2 * (LAYERS - SLIDING);
+        let size = room * self.form.both() * FULL_LAYERS;
         let need = size + keeps * each;
         if need + other > self.opt.park { return; }
         // an earlier copy of the same conversation is of no more use
@@ -958,7 +1230,8 @@ impl Engine {
         }
         let Ok(kv) = hip::try_host_alloc(size, false) else { return };
         self.main.sync();
-        self.whole(room, room, kv, false);
+        if self.win > 0 { self.spill_copy.sync(); }
+        if self.win > 0 { self.save_stream_full(room, room, kv); } else { self.whole(room, room, kv, false); }
         self.main.sync();
         let (mut marks, mut rest) = (vec![], vec![]);
         for (i, m) in std::mem::take(&mut self.marks).into_iter().enumerate() { if m.base || i >= last { marks.push(m) } else { rest.push(m) } }
@@ -968,14 +1241,16 @@ impl Engine {
         self.parked.push(Parked { tokens: std::mem::take(&mut self.tokens), kv, size, marks, used: self.clock });
         // nothing of it is left here
         self.held = (0, 0);
+        if self.win > 0 { self.first = 0; self.stage_prefetched = NO_PREFETCH; }
         if let Some(f) = &mut self.flash { f.seen = (0, 0); f.top = 0; }
     }
     /// Goes on from the first `keep` tokens of `p`, where it has a checkpoint. A copy stays in RAM if most of it lies beyond.
     fn bring_back(&mut self, mut p: Parked, keep: usize) {
         self.main.sync();
+        if self.win > 0 { self.spill_copy.sync(); }
         let old = std::mem::take(&mut self.marks);
         self.recycle(old);
-        self.whole(keep.next_multiple_of(16), p.tokens.len().next_multiple_of(16), p.kv, true);
+        if self.win > 0 { self.restore_stream_full(&p, keep); } else { self.whole(keep.next_multiple_of(16), p.tokens.len().next_multiple_of(16), p.kv, true); }
         let i = p.marks.iter().position(|m| m.pos == keep).unwrap();
         self.window(keep, p.marks[i].buf, true);
         self.main.sync();
@@ -1047,9 +1322,11 @@ impl Engine {
             let split = self.splits.iter().copied().filter(|&s| s >= now + 256 && s < end).min().map(|s| s - now);
             let t = (ids.len() - at).min(self.opt.chunk).min(split.unwrap_or(usize::MAX));
             if sent >= 2 { self.ev[sent % 2].wait(); } // at most two chunks ahead of the GPU, so that a cancelled prompt ends soon
+            if self.win > 0 { self.advance_kv(now + t); }
             let place = unsafe { self.h_ids.add(now) };
             for (i, &id) in ids[at..at + t].iter().enumerate() { unsafe { *place.add(i) = word(id) }; }
             self.graph(p(place), now, t, true, logits.is_none());
+            self.stage_parity ^= 1;
             // the draft model needs the last WINDOW tokens before the end, or before a checkpoint
             if logits.is_none() { let from = split.map_or(end, |s| now + s).saturating_sub(WINDOW).clamp(now, now + t); self.remember(from - now, from, now + t - from); }
             self.main.record(self.ev[sent % 2]);
@@ -1070,6 +1347,7 @@ impl Engine {
             else if logits.is_none() && rest >= 64 && (rest < self.opt.chunk + 64 || (now + t) / 8192 > now / 8192) { self.mark(rest < self.opt.chunk + 64 && ids.len() >= 4096); } // the end of a long document is worth keeping
         }
         self.main.sync();
+        if self.win > 0 { self.spill_copy.sync(); }
         self.times[5] += t0.elapsed().as_secs_f64();
     }
 }
@@ -1080,7 +1358,7 @@ impl crate::run::Engine for Engine {
     fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>) { Engine::feed(self, ids, n, logits) }
     fn prefill(&mut self, ids: &[u32]) { Engine::prefill(self, ids, None) }
     fn prefill_logits(&mut self, ids: &[u32], from: usize, f: &mut dyn FnMut(&[f32])) { Engine::prefill(self, ids, Some((from, f))) }
-    fn reset(&mut self) { self.main.sync(); if let Some(f) = &mut self.flash { f.seen = (0, 0); f.top = 0; } self.tokens.clear(); self.held = (0, 0); while let Some(m) = self.marks.pop() { self.spare.push(m.buf); } }
+    fn reset(&mut self) { self.main.sync(); if self.win > 0 { self.spill_copy.sync(); self.first = 0; self.stage_parity = 0; self.stage_prefetched = NO_PREFETCH; } if let Some(f) = &mut self.flash { f.seen = (0, 0); f.top = 0; } self.tokens.clear(); self.held = (0, 0); while let Some(m) = self.marks.pop() { self.spare.push(m.buf); } }
     fn switch_to(&mut self, ids: &[u32]) -> bool { Engine::switch_to(self, ids) }
     fn split_at(&mut self, pos: usize) { if pos >= 1024 { self.splits.push(pos); } }
     fn width(&self) -> usize { H }
@@ -1136,4 +1414,210 @@ fn tail_checkpoint_uses_one_existing_boundary() {
         assert_eq!(marks.len(), 1);
         assert!((4097 - chunk..=4096).contains(&(100000 - marks[0])));
     }
+}
+
+/// `pyroclast spill-test`: streamed Muse attention against the normal kernels on made-up data.
+pub fn spill_test() -> Result<(), String> {
+    use crate::gguf::f32_to_f16;
+    const KV_K_BYTES: usize = KV_POS * SLOT;
+    const FULL_BLOCK_LAYER: usize = 2 * KV_K_BYTES;
+    let module = Module::load(hip::gpu().muse())?;
+    let s = Stream::new();
+    let (k_flash, k_flash_s, k_sum, k_p_attn, k_p_attn_s, k_p_sum) = (module.get("a_flash"), module.get("a_flash_s"), module.get("a_sum"), module.get("p_attn"), module.get("p_attn_s"), module.get("p_sum"));
+    let total = KV_POS + 640; // block 0 is spilled, block 1 is in the window
+    let ring = 2 * KV_POS;
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; ((seed >> 40) as f32 / 16777216.0) * 2.0 - 1.0 };
+    let mut kb = vec![0u8; total * SLOT];
+    let mut vb = vec![0u8; total * SLOT];
+    for i in 0..total * KEYS {
+        let x = f32_to_f16(rnd() * 0.5).to_le_bytes();
+        kb[2 * i..2 * i + 2].copy_from_slice(&x);
+    }
+    for i in 0..total * KEYS {
+        let x = f32_to_f16(rnd() * 0.5).to_le_bytes();
+        vb[2 * i..2 * i + 2].copy_from_slice(&x);
+    }
+    let upload = |b: &[u8]| -> Ptr { let p = hip::malloc(b.len()); s.copy_h2d(p, b.as_ptr(), b.len()); p };
+    let mut wk = vec![0u8; ring * SLOT];
+    let mut wv = vec![0u8; ring * SLOT];
+    let off = KV_POS * SLOT;
+    let tail = (total - KV_POS) * SLOT;
+    wk[off..off + tail].copy_from_slice(&kb[off..off + tail]);
+    wv[off..off + tail].copy_from_slice(&vb[off..off + tail]);
+    let mut block = vec![0u8; FULL_BLOCK_LAYER];
+    block[..KV_K_BYTES].copy_from_slice(&kb[..KV_K_BYTES]);
+    block[KV_K_BYTES..].copy_from_slice(&vb[..KV_K_BYTES]);
+    let (nk, nv) = (upload(&kb), upload(&vb));
+    let (wk_dev, wv_dev) = (upload(&wk), upload(&wv));
+    let (stage, spill) = (upload(&block), upload(&block));
+    let read = |p: Ptr, n: usize| -> Vec<u8> { let mut v = vec![0u8; n]; s.copy_d2h(v.as_mut_ptr(), p, n); s.sync(); v };
+    let f32_buf = |n: usize, gen: &mut dyn FnMut() -> f32| -> Ptr {
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n { v.push(gen()); }
+        let p = hip::malloc(n * 4);
+        s.copy_h2d(p, v.as_ptr() as _, n * 4);
+        p
+    };
+    let same = |name: &str, a: Ptr, b: Ptr, n: usize| -> Result<(), String> {
+        if read(a, n) != read(b, n) { return Err(format!("spill-test (Muse): {name} differs")); }
+        Ok(())
+    };
+    // Decode: one token at position total - 1, over all positions including block 0 in host spill.
+    {
+        let (t, pos) = (1usize, total - 1);
+        let q = f32_buf(t * HEADS * HD, &mut rnd);
+        let y = f32_buf(t * QKGV, &mut rnd);
+        let (part_n, dots_n, x_n) = (hip::malloc(t * PARTS * HEADS * HD * 4), hip::malloc(t * PARTS * HEADS * 8), hip::malloc(t * ATT * 2));
+        let (part_s, dots_s, x_s) = (hip::malloc(t * PARTS * HEADS * HD * 4), hip::malloc(t * PARTS * HEADS * 8), hip::malloc(t * ATT * 2));
+        let (part_b, dots_b, x_b) = (t * PARTS * HEADS * HD * 4, t * PARTS * HEADS * 8, t * ATT * 2);
+        for (p, n) in [(part_n, part_b), (dots_n, dots_b), (x_n, x_b), (part_s, part_b), (dots_s, dots_b), (x_s, x_b)] { s.zero(p, n); }
+        let an = Attn { y, wq: 0, wk: 0, turns: 0, k: nk, v: nv, q, part: part_n, dots: dots_n, x: x_n, sx: 0, pos: pos as i32, window: 1 << 30, ring: total as i32, t: 1, tree: LINE };
+        s.launch(k_flash, ((HEADS / 8 * PARTS) as u32, 1), 64, &an);
+        s.launch(k_sum, (HEADS as u32, 1), 128, &an);
+        let a_s = Attn { k: wk_dev, v: wv_dev, part: part_s, dots: dots_s, x: x_s, ring: ring as i32, ..an };
+        let as_ = AttnS { a: a_s, old: spill, first_pos: KV_POS as u32, pad: 0 };
+        s.launch(k_flash_s, ((HEADS / 8 * PARTS) as u32, 1), 64, &as_);
+        s.launch(k_sum, (HEADS as u32, 1), 128, &a_s);
+        s.sync();
+        same("decode x", x_n, x_s, x_b)?;
+        same("decode part", part_n, part_s, part_b)?;
+        same("decode dots", dots_n, dots_s, dots_b)?;
+    }
+    // Prompt: eight tokens ending at the end of the first window block, reading staged block 0 and window block 1.
+    {
+        let (t, pos) = (8usize, total - 8);
+        let q = f32_buf(t * HEADS * HD, &mut rnd);
+        let y = f32_buf(t * QKGV, &mut rnd);
+        let (part_n, dots_n, x_n) = (hip::malloc(t * PROMPT_PARTS * HEADS * HD * 4), hip::malloc(t * PROMPT_PARTS * HEADS * 8), hip::malloc(t * ATT * 2));
+        let (part_s, dots_s, x_s) = (hip::malloc(t * PROMPT_PARTS * HEADS * HD * 4), hip::malloc(t * PROMPT_PARTS * HEADS * 8), hip::malloc(t * ATT * 2));
+        let (part_b, dots_b, x_b) = (t * PROMPT_PARTS * HEADS * HD * 4, t * PROMPT_PARTS * HEADS * 8, t * ATT * 2);
+        for (p, n) in [(part_n, part_b), (dots_n, dots_b), (x_n, x_b), (part_s, part_b), (dots_s, dots_b), (x_s, x_b)] { s.zero(p, n); }
+        let grid = ((HEADS / 8 * PROMPT_PARTS) as u32, groups(t, 4));
+        let an = Attn { y, wq: 0, wk: 0, turns: 0, k: nk, v: nv, q, part: part_n, dots: dots_n, x: x_n, sx: 0, pos: pos as i32, window: 1 << 30, ring: total as i32, t: t as i32, tree: LINE };
+        s.launch(k_p_attn, grid, 128, &an);
+        s.launch(k_p_sum, (HEADS as u32, t as u32), 128, &an);
+        let a_s = Attn { k: wk_dev, v: wv_dev, part: part_s, dots: dots_s, x: x_s, ring: ring as i32, ..an };
+        let as_ = AttnS { a: a_s, old: stage, first_pos: KV_POS as u32, pad: 0 };
+        s.launch(k_p_attn_s, grid, 128, &as_);
+        s.launch(k_p_sum, (HEADS as u32, t as u32), 128, &a_s);
+        s.sync();
+        same("prompt x", x_n, x_s, x_b)?;
+        same("prompt part", part_n, part_s, part_b)?;
+        same("prompt dots", dots_n, dots_s, dots_b)?;
+    }
+    println!("spill-test (Muse): PASS");
+    Ok(())
+}
+
+/// `pyroclast kv-test`: attention on keys and values with fewer bits, from the numbers a matrix would leave to the result, against a plain
+/// calculation in f64 on what the kernels stored; and how far those are from the f16 ones.
+pub fn kv_test() -> Result<(), String> {
+    use super::kvq;
+    use crate::gguf::{f16_to_f32, f32_to_f16};
+    let module = Module::load(hip::gpu().muse())?;
+    let s = Stream::new();
+    let (total, batch, last) = (KV_POS + 640, 512usize, 16usize); // the blocks before the last 4096 positions lie elsewhere for the kernels of --kv-spill
+    let ring = 2 * KV_POS;
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; ((seed >> 40) as f32 / 16777216.0) * 2.0 - 1.0 };
+    let upload = |b: &[f32]| -> Ptr { let p = hip::malloc(b.len() * 4); s.copy_h2d(p, b.as_ptr() as _, b.len() * 4); s.sync(); p };
+    let read = |p: Ptr, n: usize| -> Vec<u8> { let mut v = vec![0u8; n]; s.copy_d2h(v.as_mut_ptr(), p, n); s.sync(); v };
+    let floats = |p: Ptr, n: usize| -> Vec<f32> { read(p, n * 4).chunks_exact(4).map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]])).collect() };
+    let w: Vec<f32> = (0..HD).map(|_| 1.2 + 0.3 * rnd()).collect();
+    let (wq, wk) = (upload(&w), upload(&w));
+    // some columns are much larger than the others, as in the model
+    let tall: Vec<f32> = (0..QKGV).map(|i| if i % 61 == 0 { 9.0 } else { 1.0 }).collect();
+    let ys: Vec<Vec<f32>> = (0..total.div_ceil(batch)).map(|_| (0..batch * QKGV).map(|i| rnd() * rnd() * 3.0 * tall[i % QKGV]).collect()).collect();
+    let dev: Vec<Ptr> = ys.iter().map(|y| upload(y)).collect();
+    let (q, part, dots, x) = (hip::malloc(batch * ATT * 4), hip::malloc(BATCH * PARTS * ATT * 4), hip::malloc(BATCH * PARTS * HEADS * 8), hip::malloc(batch * ATT * 2));
+    let args = |k: Ptr, v: Ptr, y: Ptr, pos: usize, t: usize, ring: usize| Attn { y, wq, wk, turns: 0, k, v, q, part, dots, x, sx: 0, pos: pos as i32, window: 1 << 30, ring: ring as i32, t: t as i32, tree: LINE };
+    let (pos, t) = (total - last, last);
+    let seen: Vec<f32> = (pos..total).flat_map(|p| ys[p / batch][p % batch * QKGV..(p % batch + 1) * QKGV].to_vec()).collect();
+    let asked = upload(&seen);
+    for kv in [Kv::Int8, Kv::K6v4, Kv::Q4] {
+        let form = Form::of(kv)?;
+        let l = Less::new(&module, kv).unwrap();
+        let (kb, vb) = match kv { Kv::Int8 => (8, 8), Kv::K6v4 => (6, 4), _ => (4, 4) };
+        let room = total.next_multiple_of(KV_POS);
+        let (k, v, wk_, wv_) = (hip::malloc(room * form.k), hip::malloc(room * form.v), hip::malloc(ring * form.k), hip::malloc(ring * form.v));
+        let block = hip::malloc(KV_POS * form.both());
+        for (i, &y) in dev.iter().enumerate() {
+            let (at, n) = (i * batch, batch.min(total - i * batch));
+            s.launch(l.prep, ((HEADS + KEYH) as u32, n as u32), 128, &args(k, v, y, at, n, room));
+            s.launch(l.prep, ((HEADS + KEYH) as u32, n as u32), 128, &args(wk_, wv_, y, at, n, ring));
+        }
+        s.sync();
+        let (kr, vr) = (read(k, room * form.k), read(v, room * form.v));
+        let old: Vec<u8> = [&kr[..KV_POS * form.k], &vr[..KV_POS * form.v]].concat();
+        s.copy_h2d(block, old.as_ptr(), old.len());
+        s.sync();
+        // the block that left the window must not be needed there
+        s.zero(wk_, KV_POS * form.k); s.zero(wv_, KV_POS * form.v);
+        let keys: Vec<[f32; 128]> = (0..total * KEYH).map(|i| kvq::key(&kr[i * form.k / KEYH..], kb)).collect();
+        let vals: Vec<[f32; 128]> = (0..total * KEYH).map(|i| { let (p, h) = (i / KEYH, i % KEYH); kvq::value(&vr[(p / 4 * KEYH + h) * 4 * form.v / KEYH..], vb, p % 4) }).collect();
+        if let Some(bad) = keys.iter().chain(&vals).flatten().find(|x| f16_to_f32(f32_to_f16(**x)) != **x) { return Err(format!("kv-test (Muse), {}: {bad} is not an f16", kv.name())); }
+        // how far what is stored is from what the f16 KV would hold
+        let (mut off, mut all) = ([0f64; 2], [0f64; 2]);
+        for i in 0..total * KEYH {
+            let (p, h) = (i / KEYH, i % KEYH);
+            let y = &ys[p / batch][p % batch * QKGV..];
+            let from = |at: usize| -> Vec<f64> { y[at + h * HD..at + (h + 1) * HD].iter().map(|&x| x as f64).collect() };
+            let mut a = from(2 * ATT);
+            let r = 1.0 / (a.iter().map(|x| x * x).sum::<f64>() / HD as f64 + 1e-5).sqrt();
+            for (x, w) in a.iter_mut().zip(&w) { *x *= r * *w as f64; }
+            for (which, (a, got)) in [(a, &keys[i]), (from(2 * ATT + KEYS), &vals[i])].into_iter().enumerate() {
+                let mut b: Vec<f64> = got.iter().map(|&x| x as f64).collect();
+                kvq::turn(&mut b);
+                for (a, b) in a.iter().zip(&b) { off[which] += (a - b / 16.0).powi(2); all[which] += a * a; }
+            }
+        }
+        let far = |i: usize| (off[i] / all[i]).sqrt();
+        let most = |bits: usize| match bits { 8 => 0.01, 6 => 0.03, _ => 0.13 };
+        if far(0) > most(kb) || far(1) > most(vb) { return Err(format!("kv-test (Muse), {}: keys are off by {:.4}, values by {:.4}", kv.name(), far(0), far(1))); }
+        // the attention itself
+        s.launch(l.prep, ((HEADS + KEYH) as u32, t as u32), 128, &args(k, v, asked, pos, t, room));
+        s.sync();
+        let qs = floats(q, t * ATT);
+        let mut want = vec![0f64; t * ATT];
+        for (i, out) in want.chunks_exact_mut(HD).enumerate() {
+            let (row, h) = (i / HEADS, i % HEADS);
+            let n = pos + row + 1;
+            let score: Vec<f64> = (0..n).map(|p| (0..HD).map(|d| qs[i * HD + d] as f64 * keys[p * KEYH + h / 16][d] as f64).sum::<f64>() / (HD as f64).sqrt()).collect();
+            let m = score.iter().copied().fold(f64::MIN, f64::max);
+            let mut z = 0.0;
+            for (p, s) in score.iter().enumerate() { let c = (s - m).exp(); z += c; for d in 0..HD { out[d] += c * vals[p * KEYH + h / 16][d] as f64; } }
+            kvq::turn(out);
+            for d in 0..HD { out[d] *= 1.0 / 16.0 / z / (1.0 + (-seen[row * QKGV + ATT + h * HD + d] as f64).exp()); }
+        }
+        let size = (want.iter().map(|x| x * x).sum::<f64>() / want.len() as f64).sqrt();
+        let mut told = vec![];
+        let a = args(k, v, asked, pos, t, room);
+        let sa = AttnS { a: Attn { k: wk_, v: wv_, ring: ring as i32, ..a }, old: block, first_pos: KV_POS as u32, pad: 0 };
+        for name in ["writing", "prompt", "writing, blocks in RAM", "prompt, blocks in RAM"] {
+            s.zero(x, t * ATT * 2);
+            let grid = ((HEADS / 8 * PROMPT_PARTS) as u32, groups(t, 4));
+            match name {
+                "writing" => {
+                    let unit = unit(pos);
+                    let a = Attn { window: unit as i32, ..a };
+                    let (whole, all) = (pos / unit, (pos + t - 1) / unit + 1);
+                    s.launch(l.long, ((HEADS / 8) as u32 * (whole as u32 * groups(t, 4) + ((all - whole) * t) as u32), 1), 128, &a);
+                    s.launch(l.long_sum, (HEADS as u32, t as u32), 128, &a);
+                }
+                "prompt" => { s.launch(l.prompt, grid, 128, &a); s.launch(l.prompt_sum, (HEADS as u32, t as u32), 128, &a); }
+                "writing, blocks in RAM" => { s.launch(l.flash_s, ((HEADS / 8 * PARTS) as u32, t as u32), 64, &sa); s.launch(l.sum, (HEADS as u32, t as u32), 128, &sa.a); }
+                _ => { s.launch(l.prompt_s, grid, 128, &sa); s.launch(l.prompt_sum, (HEADS as u32, t as u32), 128, &sa.a); }
+            }
+            s.sync();
+            let got: Vec<f32> = read(x, t * ATT * 2).chunks_exact(2).map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect();
+            let worst = got.iter().zip(&want).map(|(a, b)| (*a as f64 - b).abs() / (size + b.abs())).fold(0.0, f64::max);
+            told.push(format!("{name} {worst:.5}"));
+            if worst.is_nan() || worst > 0.002 { return Err(format!("kv-test (Muse), {}: {name} is off by up to {worst:.5}; before: {}", kv.name(), told.join(", "))); }
+        }
+        println!("kv-test (Muse), {}: keys off by {:.4}, values by {:.4} of their size; the result differs from f64 by at most: {}", kv.name(), far(0), far(1), told.join(", "));
+        for p in [k, v, wk_, wv_, block] { hip::free(p); }
+    }
+    println!("kv-test (Muse): PASS");
+    Ok(())
 }

@@ -112,7 +112,7 @@ pub fn rocm_dir() -> Option<PathBuf> {
 
 /// (chip, NemoChonk's kernels, Qwen4's, probe kernels, Qwen4's for 4-bit files, Muse's, Qwen4's for files with NVFP4 experts, Qwen4's for
 /// 3-bit files, Qwen4's for files with experts in i-quants, Qwen4's for files with mixed experts, DeepSeek's), one entry per chip build.rs compiled for.
-type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
+type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
 static CODES: &[Code] = include!(concat!(env!("OUT_DIR"), "/codes.rs"));
 
 /// `siblings`: how many graphics units HIP sees, with this one.
@@ -158,6 +158,8 @@ impl Gpu {
     pub fn qwen4f(&self) -> &'static [u8] { self.codes().unwrap().11 }
     pub fn qwen4a(&self) -> &'static [u8] { self.codes().unwrap().12 }
     pub fn nemochonka(&self) -> &'static [u8] { self.codes().unwrap().13 }
+    /// For files with experts in i-quants.
+    pub fn nemochonki(&self) -> &'static [u8] { self.codes().unwrap().14 }
     pub fn probe(&self) -> &'static [u8] { self.codes().unwrap().3 }
 }
 /// The card to use: the wanted one, else the largest supported one, graphics inside a processor last.
@@ -403,7 +405,8 @@ impl Stream {
     pub fn copy_h2d(&self, dst: Ptr, src: *const u8, n: usize) { ck(unsafe { (api().hipMemcpyAsync)(dst as H, src as H, n, 1, self.0) }, "copy to GPU"); }
     pub fn copy_d2h(&self, dst: *mut u8, src: Ptr, n: usize) { ck(unsafe { (api().hipMemcpyAsync)(dst as H, src as H, n, 2, self.0) }, "copy from GPU"); }
     pub fn copy_d2d(&self, dst: Ptr, src: Ptr, n: usize) { ck(unsafe { (api().hipMemcpyAsync)(dst as H, src as H, n, 3, self.0) }, "copy on GPU"); }
-    pub fn zero(&self, dst: Ptr, n: usize) { ck(unsafe { (api().hipMemsetAsync)(dst as H, 0, n, self.0) }, "hipMemset"); }
+    pub fn zero(&self, dst: Ptr, n: usize) { self.fill(dst, 0, n); }
+    pub fn fill(&self, dst: Ptr, byte: u8, n: usize) { ck(unsafe { (api().hipMemsetAsync)(dst as H, byte as i32, n, self.0) }, "hipMemset"); }
 
     /// Launches `groups` workgroups of `local` threads. `args` is a #[repr(C)] struct laid out like the kernel's parameters.
     pub fn launch<A: Copy>(&self, k: Kernel, groups: (u32, u32), local: u32, args: &A) {

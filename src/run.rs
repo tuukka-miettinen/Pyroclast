@@ -16,17 +16,17 @@ pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k: 
 pub struct Penalty { pub repeat: f32, pub window: usize, pub frequency: f32, pub presence: f32 }
 impl Default for Penalty { fn default() -> Penalty { Penalty { repeat: 1.0, window: 64, frequency: 0.0, presence: 0.0 } } }
 
-/// How keys and values are kept (--kv): as f16, which is exact, or at 8.25 or 4.5 bits per element for more context (Qwen4 only;
-/// see src/qwen4/kvq.rs).
+/// How keys and values are kept (--kv): as f16, which is exact, or in fewer bits for more context (Qwen4 and Muse;
+/// see src/qwen4/kvq.rs and src/muse/kvq.rs).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Kv { #[default] F16, Nvfp4, Q4, Int8 }
+pub enum Kv { #[default] F16, Nvfp4, Q4, Int8, K6v4 }
 impl Kv {
     pub fn parse(s: &str) -> Result<Kv, String> {
-        match s.to_ascii_lowercase().as_str() { "f16" => Ok(Kv::F16), "nvfp4" => Ok(Kv::Nvfp4), "q4_0" | "q4" => Ok(Kv::Q4), "int8" | "i8" => Ok(Kv::Int8), _ => Err(format!("--kv: '{s}' is none of f16, int8, nvfp4, q4_0")) }
+        match s.to_ascii_lowercase().as_str() { "f16" => Ok(Kv::F16), "nvfp4" => Ok(Kv::Nvfp4), "q4_0" | "q4" => Ok(Kv::Q4), "int8" | "i8" => Ok(Kv::Int8), "k6v4" => Ok(Kv::K6v4), _ => Err(format!("--kv: '{s}' is none of f16, int8, k6v4, nvfp4, q4_0")) }
     }
     /// Bits of an element of a key or value, scales apart.
-    pub fn bits(self) -> usize { match self { Kv::F16 => 16, Kv::Int8 => 8, _ => 4 } }
-    pub fn name(self) -> &'static str { match self { Kv::F16 => "f16", Kv::Nvfp4 => "nvfp4", Kv::Q4 => "q4_0", Kv::Int8 => "int8" } }
+    pub fn bits(self) -> &'static str { match self { Kv::F16 => "16", Kv::Int8 => "8", Kv::K6v4 => "6 and 4", _ => "4" } }
+    pub fn name(self) -> &'static str { match self { Kv::F16 => "f16", Kv::Nvfp4 => "nvfp4", Kv::Q4 => "q4_0", Kv::Int8 => "int8", Kv::K6v4 => "k6v4" } }
 }
 /// `ram`: bytes of RAM the engine may still take, if known.
 /// `ssd`: whether the rarest experts may stay on the SSD: only if there is no other way (None), rather than a short context, or never.

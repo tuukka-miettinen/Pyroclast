@@ -408,7 +408,7 @@ pub struct Engine {
     opt: Options,
     pcie: f64, // microseconds to bring one expert into VRAM
     times: [f64; 6], // prefill: wait for routing, plan, launch, cpu, sync, total
-    #[allow(dead_code)] near: Near, // only Qwen4 has something in it
+    #[allow(dead_code)] near: Near, // Qwen4: rows of its table; NemoChonk: rare words that its draft head may guess
 }
 unsafe impl Send for Engine {}
 
@@ -2351,8 +2351,10 @@ impl Engine {
         self.restored();
         (self.pairs, self.last_n) = (0, 0); // the draft head starts afresh: that costs a few guesses, no correctness
     }
+    /// Back to an empty context. Only measurements and checks call this; the server goes from chat to chat with `prepare`.
     pub fn reset(&mut self) {
         self.main.sync();
+        self.forget();
         self.main.zero(self.state[self.ring], STATE);
         self.main.sync();
         self.tokens.clear();
@@ -3219,7 +3221,8 @@ impl Runs {
     }
     /// Restore the previous occurrence of each trigram when a tool turn
     /// rewrites the tail of a long history. A new conversation starts fresh.
-    fn update(&mut self, tokens: &[u32]) {
+    /// Return the length of the unchanged prefix for the draft head.
+    fn update(&mut self, tokens: &[u32]) -> usize {
         let common = crate::source::common(&self.text, tokens);
         if common < self.text.len() {
             if common <= self.text.len() / 2 {
@@ -3236,6 +3239,7 @@ impl Runs {
             }
         }
         for &t in &tokens[self.text.len()..] { self.push(t); }
+        common
     }
     /// (end of the place that matches the end of `h` best, its length), beginning at `at`; the longest, then the latest.
     fn best(&self, mut at: usize, h: &[u32]) -> Option<(usize, usize)> {
@@ -3252,9 +3256,11 @@ impl Runs {
 /// Finds where the last few tokens occurred before and proposes what followed. Free to ask, often right in code, quotes,
 /// edits and tables. Keeps track of how often guesses come true, by length of the match, and only proposes those that pay.
 /// `said` is the chat, `ready` its files the way the model would write them (source.rs); each has four rates of its own.
+/// `heard`: how much of `said` and of `ready` NemoChonk's draft head has looked through for rare words (`Near::hear` in its graph.rs).
 #[derive(Default)]
 pub(crate) struct Lookup {
     said: Runs, ready: Runs, pub(crate) rate: [f32; 8], pub(crate) class: usize,
+    heard: [usize; 2],
     // Position in a prepared file and number of consecutive matching tokens.
     following: Option<(usize, usize)>,
 }
@@ -3262,13 +3268,14 @@ impl Lookup {
     pub(crate) fn start(&mut self, tokens: &[u32], next: u32) {
         self.following = None;
         if self.rate[3] == 0.0 { self.rate = [0.35, 0.5, 0.7, 0.85, 0.35, 0.5, 0.7, 0.85]; }
-        self.said.update(tokens);
+        self.heard[0] = self.heard[0].min(self.said.update(tokens));
         self.said.push(next);
     }
     /// The texts to copy from in the next answer besides the chat itself. No guess goes past the end of one: u32::MAX is no word.
     pub(crate) fn sources(&mut self, all: &[u32]) {
         self.following = None;
-        self.ready.update(all);
+        let old = self.ready.text.len();
+        if self.ready.update(all) < old { self.heard[1] = 0; }
     }
     pub(crate) fn push(&mut self, t: u32) {
         self.said.push(t);

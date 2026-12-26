@@ -1,5 +1,5 @@
 // The experts that are not in VRAM: how they lie in memory, and which kernels compute them, those of avx512.rs or of avx2.rs.
-use super::{any, avx2, avx512};
+use super::{any, avx2, avx512, iq};
 use crate::cpu::wide;
 use std::arch::x86_64::*;
 
@@ -55,13 +55,17 @@ pub const PARTS: usize = 16;
 pub const COST: (f64, f64) = (35.0, 1.6);
 /// What `time_cpu` finds on the same PC: microseconds per expert with 1 token and with 32. PYROCLAST_PACE=1 prints them.
 pub const TIMED: (f64, f64) = (38.2, 133.0);
+/// The same for i-quants, on a Ryzen 7 5800X3D (8 cores, AVX2).
+pub const IQ_COST: (f64, f64) = (120.0, 19.0);
+pub const IQ_TIMED: (f64, f64) = (140.0, 740.0);
 /// Piece `q` of the second layer: rows q * 128 .. + 128. Reads only the columns whose input is not zero.
 pub unsafe fn layer2(e: *const u8, inter: *const f32, q: usize, out: *mut f32) { if wide() { avx512::layer2(e, inter, q, out) } else { avx2::layer2(e, inter, q, out) } }
 /// Share the MXFP4 read across tokens when the AVX2 batch kernels can be used.
 ///
-/// These three take what `Model::weights` gives: experts begin on pages, and the lower bits of the address are their kind in any.rs, or 0.
+/// These three take what `Model::weights` gives: experts begin on pages, and the lower bits of the address are their kind in any.rs or iq.rs, or 0.
 pub unsafe fn first(e: *const u8, x: &[*const f32], r0: usize, r1: usize, mid: &[*mut f32]) {
     let (e, kind) = kind_of(e);
+    if iq::is(kind) { return iq::first(e, kind, x, r0, r1, mid); }
     if kind != 0 { for (x, m) in x.iter().zip(mid) { any::layer1(e, kind, *x, r0, r1, *m); } return; }
     if x.len() == 1 { layer1(e, x[0], r0, r1, mid[0]); }
     else { layer1_batch(e, x, r0, r1, mid); }
@@ -69,6 +73,7 @@ pub unsafe fn first(e: *const u8, x: &[*const f32], r0: usize, r1: usize, mid: &
 fn kind_of(e: *const u8) -> (*const u8, usize) { let k = e as usize & 4095; (e.wrapping_sub(k), k) }
 pub unsafe fn second(e: *const u8, mid: &[*const f32], q: usize, out: &[*mut f32]) {
     let (e, kind) = kind_of(e);
+    if iq::is(kind) { return iq::second(e, kind, mid, q, out); }
     if kind != 0 { for (m, o) in mid.iter().zip(out) { any::layer2(e, kind, *m, q, *o); } return; }
     for (m, o) in mid.iter().zip(out) { layer2(e, *m, q, *o); }
 }
@@ -104,6 +109,7 @@ pub unsafe fn pack2(src: *const u8, dst: *mut u8, qs: std::ops::Range<usize>) {
 /// One whole expert for many tokens. `lat[t]` and `out[t]` are 768 floats each.
 pub unsafe fn expert(e: *const u8, lat: &[*const f32], out: &[*mut f32], tmp: &mut Vec<f32>) {
     let (e, kind) = kind_of(e);
+    if iq::is(kind) { return iq::expert(e, kind, lat, out, tmp); }
     if kind != 0 { return any::expert(e, kind, lat, out, tmp); }
     tmp.resize(lat.len() * I, 0.0);
     let base = tmp.as_mut_ptr();

@@ -34,7 +34,7 @@ candidates are independent. The scheduler uses idle rows to verify drafts.
 
 With `--parallel 1 --kv-spill GIB`, old KV blocks move to page-locked RAM and the newest blocks stay in a VRAM window set by `--kv-window N`. The model reads the same KV bytes bit for bit, using separate streamed kernels so the normal kernels stay unchanged.
 During prompt reading, each attention layer fetches the spilled K/V rows of every spilled block into two VRAM staging buffers ahead of time, the next layer while the current one computes, so attention over spilled history stays close to resident speed.
-Writing (decode) still reads spilled blocks directly over PCIe.
+Muse Glimmer also stages each spilled layer during writing, reusing the same two staging buffers. Its automatic window chooses the largest power of two that preserves the most context and fits both staging buffers: on INT4 at 262K tokens it chose 64 blocks, wrote 199.9 tok/s against 197.5 without spill, and an explicit 8-block window wrote 128.2 tok/s ([measurements](bench-results/2026-12-23-muse-kv-spill/README.md)). NemoChonk and Qwen4 writing still reads spilled blocks directly over PCIe. For Muse Glimmer this applies to the 13 full-context blocks; its 39 sliding-window blocks keep their fixed ring in VRAM.
 
 ## Several agents in one pass
 

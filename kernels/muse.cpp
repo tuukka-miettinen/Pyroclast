@@ -454,6 +454,7 @@ KERNEL WG(224) void p_turn(TurnArgs a) {
     for (int j = 0; j < 8; ++j) if (j < some) ((f16x4*)(a.x + (i64)t * WIDE + at))[j * 32] = small(h[j] * k * wx[j * 32]);
 }
 
+#include "kvq.h"
 // ================================================================ attention
 // y: [token][QKGV], rows in the order queries, gates, keys, values. Keys and values are kept as f16, by position modulo `ring`:
 // k [slot][key head][HD], v [slot / 4][key head][HD][slot % 4]. `turns`: turns per position of each pair, or 0 for layers without.
@@ -487,6 +488,23 @@ KERNEL WG(128) void a_prep(AttnArgs a) {
     a.v[(((i64)(slot >> 2) * KEYH + key) * HD + d) * 4 + (slot & 3)] = (f16)y[(2 * HEADS + KEYH + key) * HD + d];
 }
 
+// a_prep for keys and values with fewer bits, in layers without `turns`.
+template <int KV> DEV void prep_less(const AttnArgs& a) {
+    LDS f32 r[4], v[HD];
+    const int g = gid(), t = gidy(), d = tid(), key = g - HEADS, slot = (a.pos + t) % a.ring;
+    const f32* y = a.y + (i64)t * QKGV;
+    const f32 x = y[key < 0 ? g * HD + d : 2 * HEADS * HD + key * HD + d];
+    const f32 s = lane_sum<32>(x * x);
+    if ((d & 31) == 0) r[d >> 5] = s;
+    barrier();
+    const f32 k = rsqrt((r[0] + r[1] + r[2] + r[3]) * (1.0f / HD) + 1e-5f);
+    const f32 o = hadamard(key < 0 ? x * k * a.wq[d] : (f32)(f16)(x * k * a.wk[d]), v);
+    if (key < 0) { a.q[((i64)t * HEADS + g) * HD + d] = o * (1.0f / 16.0f); return; }       // 1/16 and 1/8: together 1/128
+    kq_put_key<K_BITS<KV>>((u8*)qk_rec<KV>(a.k, slot, key), d, kq_code<K_BITS<KV>>(o * (1.0f / 8.0f)));
+    const f32 u = hadamard((f32)(f16)y[(2 * HEADS + KEYH + key) * HD + d], v);
+    kq_put_value<V_BITS<KV>>((u8*)qv_rec<KV>(a.v, slot, key), d, slot & 3, kq_code<V_BITS<KV>>(u * (1.0f / 8.0f)));
+}
+
 // One workgroup per token, 8 of its heads and eighth of the keys, 16 keys at a time, softmax on the fly: `flash` of qwen4.cpp,
 // where the comments are, for this model's sizes and with a window. a_sum joins the eighths.
 // Both kinds of kernels must round alike, so nothing here is left to the compiler. chance(x) = e^x for x <= 0: what it is off by, |x| e^x
@@ -504,12 +522,22 @@ template <bool FAR = false> DEV f32 whole_score(f32 parts, f32 down) {
 }
 DEV f32 lane_f32(f32 v, int lane) { return as_f32(__builtin_amdgcn_readlane(as_u32(v), lane)); }
 #define FA_SPLIT 8
+// A lane's part of a wave's N operands, from one head of a key; d0: the wave's first element.
+template <int KV, int N> DEV void keys_of(const u8* rec, int d0, int half, Operand* ko) {
+    constexpr int B = K_BITS<KV>;
+#pragma unroll
+    for (int s = 0; s < N; ++s) {
+        u32 w[KQ_WORDS<B>];
+        kq_fetch<B>(rec, d0 / 16 + s, half, w);
+        ko[s] = kq_operand<B>(w, half, kq_scale<B>(rec, d0 / 16 + s));
+    }
+}
 // In the layers without a window all tokens of a pass share the keys and values they fetch. The keys are cut at multiples of `unit`, wherever the pass
 // begins: a_long does the whole units before it for 4 tokens at a time and for each token the rest, with the same steps, so
 // a token's result has the same bits whatever else is in its pass. `window` holds the unit there.
 DEV int far_units(const AttnArgs& a) { return a.pos / a.window; }
 DEV int all_units(const AttnArgs& a) { return (a.pos + a.T - 1) / a.window + 1; }
-template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, int t, f32 (&ex)[2][FA_W][32][8]) {
+template <int FA_W, bool NEAR, int KV = KV_F16> DEV void one_token(const AttnArgs& a, int group, int t, f32 (&ex)[2][FA_W][32][8]) {
     constexpr int FA_S = HD / FA_W / 16;
     const int g = group & 3, sp = group >> 2, l = tid(), w = l >> 5, n = l & 31, r = n & 15, half = n >> 4;
     const bool tree = a.tree.on;
@@ -562,13 +590,15 @@ template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, 
     for (int q4 = 0; q4 < FA_OP / 4; ++q4) gp[q4] = 0;
     if (k0 < nk) where(k0, kp, gp);
     for (int i0 = k0, st = 0; i0 < nk; i0 += 16, ++st) {
-        const f16* kr = a.k + ((i64)kp * KEYH + (g >> 1)) * HD + d0 + fa_col(n, 0);
         Operand ko[FA_S];
+        if constexpr (KV == KV_F16) {
+            const f16* kr = a.k + ((i64)kp * KEYH + (g >> 1)) * HD + d0 + fa_col(n, 0);
 #pragma unroll
-        for (int s = 0; s < FA_S; ++s) ko[s] = *(const Operand*)(kr + s * 16);
+            for (int s = 0; s < FA_S; ++s) ko[s] = *(const Operand*)(kr + s * 16);
+        } else keys_of<KV, FA_S>(qk_rec<KV>(a.k, kp, g >> 1), d0, half, ko);
         const f16* vg[FA_OP / 4];
 #pragma unroll
-        for (int q4 = 0; q4 < FA_OP / 4; ++q4) vg[q4] = a.v + (((i64)(gp[q4] >> 2) * KEYH + (g >> 1)) * HD + d0 + r) * 4;
+        for (int q4 = 0; q4 < FA_OP / 4; ++q4) vg[q4] = KV == KV_F16 ? a.v + (((i64)(gp[q4] >> 2) * KEYH + (g >> 1)) * HD + d0 + r) * 4 : (const f16*)qv_rec<KV>(a.v, gp[q4], g >> 1);
         where(i0 + 16 < nk ? i0 + 16 : i0, kp, gp);
         f32x8 sc = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
@@ -577,7 +607,7 @@ template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, 
 #pragma unroll
         for (int q4 = 0; q4 < FA_OP / 4; ++q4)
 #pragma unroll
-            for (int s2 = 0; s2 < FA_S; ++s2) v4[s2][q4] = *(const f16x4*)(vg[q4] + s2 * 16 * 4);
+            for (int s2 = 0; s2 < FA_S; ++s2) if constexpr (KV == KV_F16) v4[s2][q4] = *(const f16x4*)(vg[q4] + s2 * 16 * 4); else v4[s2][q4] = kq_values<KV>((const u8*)vg[q4], d0 + r + s2 * 16);
         if (tree && i0 + 16 > a.pos + 1)                   // values of this pass, one by one
 #pragma unroll
             for (int q4 = 0; q4 < FA_OP / 4; ++q4)
@@ -588,7 +618,7 @@ template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, 
                     const u32 z = (u32)(a.pos + (int)(way >> ((i - a.pos) * 4) & 15)) % (u32)a.ring;
                     const f16* one = a.v + (((i64)(z >> 2) * KEYH + (g >> 1)) * HD + d0 + r) * 4 + (z & 3);
 #pragma unroll
-                    for (int s2 = 0; s2 < FA_S; ++s2) v4[s2][q4][k] = one[s2 * 16 * 4];
+                    for (int s2 = 0; s2 < FA_S; ++s2) if constexpr (KV == KV_F16) v4[s2][q4][k] = one[s2 * 16 * 4]; else v4[s2][q4][k] = kq_values<KV>(qv_rec<KV>(a.v, z, g >> 1), d0 + r + s2 * 16)[z & 3];
                 }
         f32* mine = ex[st & 1][w][n];
 #pragma unroll
@@ -683,7 +713,7 @@ template <int FA_W, bool NEAR> DEV void one_token(const AttnArgs& a, int group, 
 }
 KERNEL WG(64) void a_flash(AttnArgs a) { LDS f32 ex[2][2][32][8]; one_token<2, false>(a, gid(), gidy(), ex); }
 // The eighths weighed by their maxima, divided by the sum, times the gate. One workgroup per head and token.
-DEV __attribute__((always_inline)) void join(const AttnArgs& a, const int PARTS) {
+template <bool BACK = false> DEV __attribute__((always_inline)) void join(const AttnArgs& a, const int PARTS) {  // BACK: turns the result back, see kvq.h
     const int h = gid(), t = gidy(), d = tid();
     const i64 at = (i64)t * PARTS * HEADS + h;
     f32 mx = -3.4e38f;
@@ -696,7 +726,9 @@ DEV __attribute__((always_inline)) void join(const AttnArgs& a, const int PARTS)
         sum += w * a.dots[(at + s * HEADS) * 2 + 1];
         o += w * a.part[(at + s * HEADS) * HD + d];
     }
-    const f16 v = (f16)(o * (1.0f / 16384.0f) / sum * sigmoid(a.y[(i64)t * QKGV + (HEADS + h) * HD + d]));
+    f16 v;
+    if constexpr (BACK) { LDS f32 turn[HD]; v = (f16)(hadamard(o * (1.0f / 16384.0f) / sum, turn) * (1.0f / 16.0f) * sigmoid(a.y[(i64)t * QKGV + (HEADS + h) * HD + d])); }
+    else v = (f16)(o * (1.0f / 16384.0f) / sum * sigmoid(a.y[(i64)t * QKGV + (HEADS + h) * HD + d]));
     a.x[((i64)t * HEADS + h) * HD + d] = v;
     if (!a.sx) return;
     const f32 all = lane_sum<32>((f32)v);
@@ -724,6 +756,30 @@ KERNEL WG(256) void m_move(MoveArgs a) {
     }
 }
 
+// The same for keys and values with fewer bits; one workgroup per layer.
+template <int KV> DEV void move_less(const MoveArgs& a) {
+    constexpr int KW = KEYH * KQ_REC<K_BITS<KV>> / 4, CB = KQ_CODES<V_BITS<KV>>;               // words of a slot's keys; bytes of a value head's codes
+    const Kept h = a.kept[gid()];
+    const int l = tid();
+    u32 k[16]; u8 v[16]; f16 s[16];
+    auto code = [&](int slot) { return (u8*)qv_rec<KV>(h.v, slot, l / CB) + l % CB * 4 + (slot & 3); };
+    auto scale = [&](int slot) { return (f16*)(qv_rec<KV>(h.v, slot, l >> 2) + 4 * CB) + (l & 3) * 4 + (slot & 3); };
+#pragma unroll
+    for (int i = 0; i < 16; ++i) if (i < a.n) {
+        const int z = (a.pos + (int)(a.way >> (i * 4) & 15)) % h.ring;
+        if (l < KW) k[i] = ((const u32*)qk_rec<KV>(h.k, z, 0))[l];
+        if (l < KEYH * CB) v[i] = *code(z);
+        if (l < KEYH * 4) s[i] = *scale(z);
+    }
+#pragma unroll
+    for (int i = 0; i < 16; ++i) if (i < a.n) {
+        const int z = (a.pos + i) % h.ring;
+        if (l < KW) ((u32*)qk_rec<KV>(h.k, z, 0))[l] = k[i];
+        if (l < KEYH * CB) *code(z) = v[i];
+        if (l < KEYH * 4) *scale(z) = s[i];
+    }
+}
+
 // a_flash for prompts: 4 neighbouring tokens share the keys and values they fetch, 4 waves the columns of a head. A wave has its 32
 // columns of all four tokens; the scores of token w, the sum of what the waves found, are turned into chances by wave w alone.
 // Queries and chances are in two parts, as there, so nothing is lost to f16.
@@ -731,7 +787,18 @@ KERNEL WG(256) void m_move(MoveArgs a) {
 #define PA 4
 #define PA_S (HD / PA / 16)
 struct FarStep { Operand k[PA_S]; f16x4 v[PA_S][FA_OP / 4]; };
-template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours, f32x8 (&ex)[PA][PA][32]) {  // ex: [token][wave][lane]
+// The same as it lies in memory: it is unpacked when its turn comes, so that nothing waits for it before. A wave's 32 columns share a scale.
+template <int KV> struct FarLess { u32 k[PA_S][KQ_WORDS<K_BITS<KV>>], v[PA_S][FA_OP / 4]; f16 ks; f16x4 vs[FA_OP / 4]; };
+template <> struct FarLess<KV_F16> : FarStep {};
+template <int KV> DEV void unpack(const FarLess<KV>& o, int d0, int r, int half, FarStep& to) {
+#pragma unroll
+    for (int s = 0; s < PA_S; ++s) {
+        to.k[s] = kq_operand<K_BITS<KV>>(o.k[s], half, o.ks);
+#pragma unroll
+        for (int q4 = 0; q4 < FA_OP / 4; ++q4) to.v[s][q4] = kq_four<V_BITS<KV>>(o.v[s][q4], d0 + r + s * 16, o.vs[q4]);
+    }
+}
+template <bool FAR, int KV = KV_F16> DEV void four_tokens(const AttnArgs& a, int group, int fours, f32x8 (&ex)[PA][PA][32]) {  // ex: [token][wave][lane]
     LDS Operand chances[PA][32];
     alignas(16) LDS u32 fading[PA];                        // is any of the token's fades not 1?
     alignas(16) LDS f32 fades[PA][2][4];                   // [token][odd heads]; no vectors: their parts come from different lanes
@@ -789,10 +856,27 @@ template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours
     const int seen = t0 + PA < a.T ? PA : a.T - t0;        // tokens there are
     // Two steps' keys and values: one is worked on, the other on its way. Key row r of a step is its position r, value group q4 its
     // positions fa_col(n, 4 q4) and the 3 after.
-    FarStep line[2];
+    FarLess<KV> line[2];
     const u32 per = KEYH * HD * 2, mine_k = ((g >> 1) * HD + d0 + fa_col(n, 0)) * 2, mine_v = ((g >> 1) * HD + d0 + r) * 8;
-    auto ahead = [&](int i0, FarStep& o) {
+    auto ahead = [&](int i0, FarLess<KV>& o) {
         const u32 s0 = FAR ? (u32)i0 : (u32)i0 % (u32)a.ring;  // `ring` is a multiple of 16: a step never runs over its end
+        if constexpr (KV != KV_F16) {
+            const bool whole = FAR || i0 + 16 <= nk;
+            const u8* rec = qk_rec<KV>(a.k, s0 + (whole || i0 + r < nk ? r : 0), g >> 1);
+#pragma unroll
+            for (int s = 0; s < PA_S; ++s) kq_fetch<K_BITS<KV>>(rec, d0 / 16 + s, half, o.k[s]);
+            o.ks = kq_scale<K_BITS<KV>>(rec, d0 / 16);
+#pragma unroll
+            for (int q4 = 0; q4 < FA_OP / 4; ++q4) {
+                const int first = fa_col(n, q4 * 4);
+                const u8* vr = qv_rec<KV>(a.v, s0 + (whole || i0 + first < nk ? first : 0), g >> 1);
+#pragma unroll
+                for (int s = 0; s < PA_S; ++s) o.v[s][q4] = kq_vword<V_BITS<KV>>(vr, d0 + r + s * 16);
+                o.vs[q4] = kq_vscales<V_BITS<KV>>(vr, d0);
+            }
+            __atomic_signal_fence(__ATOMIC_ACQ_REL);
+            return;
+        } else {
         const char *kb = (const char*)a.k + (i64)s0 * per, *vb = (const char*)a.v + (i64)s0 * per;
         const bool whole = FAR || i0 + 16 <= nk;           // slots nobody has written yet are not read
         const u32 kp = (whole || i0 + r < nk ? r : 0) * per + mine_k;
@@ -806,8 +890,9 @@ template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours
             for (int s = 0; s < PA_S; ++s) o.v[s][q4] = *(const f16x4*)(vb + vp + s * 128);
         }
         __atomic_signal_fence(__ATOMIC_ACQ_REL);           // else the compiler moves the loads to where they are used
+        }
     };
-    auto work = [&](int i0, FarStep& o) __attribute__((always_inline)) {
+    auto steps = [&](int i0, FarStep& o) __attribute__((always_inline)) {
 #pragma unroll
         for (int t = 0; t < PA; ++t) if (t < seen) {
             f32x8 sc = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
@@ -892,6 +977,10 @@ template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours
             for (int s = 0; s < PA_S; ++s) acc[t][s] = mmul(po, __builtin_bit_cast(Operand, o.v[s]), acc[t][s]);
         }
     };
+    auto work = [&](int i0, FarLess<KV>& o) __attribute__((always_inline)) {
+        if constexpr (KV == KV_F16) steps(i0, o);
+        else { FarStep open; unpack<KV>(o, d0, r, half, open); steps(i0, open); }
+    };
     if (l < PA) fading[l] = 0;
     if (k0 < nk) ahead(k0, line[0]);
 #pragma unroll 1
@@ -924,13 +1013,88 @@ template <bool FAR> DEV void four_tokens(const AttnArgs& a, int group, int fours
 }
 KERNEL WG(32 * PA) void p_attn(AttnArgs a) { LDS f32x8 ex[PA][PA][32]; four_tokens<false>(a, gid(), gidy(), ex); }
 // Both kinds of groups in one launch, so that none waits for the last of the others.
-KERNEL WG(32 * PA) void a_long(AttnArgs a) {
-    LDS f32x8 ex[PA][PA][32];
-    const int fours = (a.T + PA - 1) / PA, far = far_units(a) * 4 * fours, i = gid() - far;
-    if (i < 0) four_tokens<true>(a, gid() / fours, gid() % fours, ex);
-    else one_token<PA, true>(a, i / a.T, i % a.T, *(f32(*)[2][PA][32][8])(void*)ex);
-}
+#define KIND KV_F16
+#define KERNEL_OF(N, NAME, ARGS) KERNEL WG(N) void NAME(ARGS a)
+#include "musefar.h"
+#undef KERNEL_OF
+#undef KIND
 KERNEL WG(128) void p_sum(AttnArgs a) { join(a, PA_SPLIT); }
+
+// ================================================================ streamed full-context KV
+// Separate twins of a_flash and p_attn: the window ring holds the newest blocks, `old` holds the older blocks
+// (a staging buffer for prompts and writing). Existing kernels and AttnArgs stay untouched.
+#define M_KV_POS 4096u
+#define M_KV_K_BYTES (M_KV_POS * KEYH * HD * 2u)
+#define M_KV_BLOCK_BYTES (2u * M_KV_K_BYTES)
+struct AttnArgsS {
+    const f32* y; const f32* wq; const f32* wk; const double* turns; f16* k; f16* v; f32* q; f32* part; f32* dots; f16* x; f32* sx;
+    i32 pos, window, ring, T; Tree tree;
+    const u8* old; u32 first_pos; u32 pad;
+};
+DEV const f16* streamed_k(const AttnArgsS& a, u32 pos, int keyhead) {
+    if (pos < a.first_pos) {
+        const u32 blk = pos / M_KV_POS, off = pos % M_KV_POS;
+        return (const f16*)(a.old + (u64)blk * M_KV_BLOCK_BYTES) + ((u64)off * KEYH + keyhead) * HD;
+    }
+    const u32 slot = pos & ((u32)a.ring - 1);
+    return a.k + ((u64)slot * KEYH + keyhead) * HD;
+}
+// The same with fewer bits: a key's head, and that of the values of its four positions.
+template <int KV> constexpr u64 LESS_K_BYTES = (u64)M_KV_POS * KEYH * KQ_REC<K_BITS<KV>>;
+template <int KV> constexpr u64 LESS_BLOCK = LESS_K_BYTES<KV> + (u64)M_KV_POS * KEYH * KQ_REC<V_BITS<KV>>;
+template <int KV> DEV const u8* streamed_rec(const AttnArgsS& a, u32 pos, int keyhead, bool value) {
+    const bool far = pos < a.first_pos;
+    const u8* block = a.old + (u64)(pos / M_KV_POS) * LESS_BLOCK<KV>;
+    const u32 slot = far ? pos % M_KV_POS : pos & ((u32)a.ring - 1);
+    if (value) return qv_rec<KV>(far ? block + LESS_K_BYTES<KV> : (const u8*)a.v, slot, keyhead);
+    return qk_rec<KV>(far ? block : (const u8*)a.k, slot, keyhead);
+}
+DEV const f16* streamed_v(const AttnArgsS& a, u32 pos, int keyhead, int d) {
+    if (pos < a.first_pos) {
+        const u32 blk = pos / M_KV_POS, off = pos % M_KV_POS;
+        return (const f16*)(a.old + (u64)blk * M_KV_BLOCK_BYTES + M_KV_K_BYTES) + (((u64)(off >> 2) * KEYH + keyhead) * HD + d) * 4;
+    }
+    const u32 slot = pos & ((u32)a.ring - 1);
+    return a.v + (((u64)(slot >> 2) * KEYH + keyhead) * HD + d) * 4;
+}
+
+
+
+#define KIND KV_F16
+#define KERNEL_OF(N, NAME, ARGS) KERNEL WG(N) void NAME(ARGS a)
+#include "musespill.h"
+#undef KERNEL_OF
+#undef KIND
+
+// ================================================================ keys and values with fewer bits: the kernels for each kind
+#define LESS(NAME, KV) \
+    KERNEL WG(128) void a_prep_##NAME(AttnArgs a) { prep_less<KV>(a); } \
+    KERNEL WG(32 * PA) void p_attn_##NAME(AttnArgs a) { LDS f32x8 ex[PA][PA][32]; four_tokens<false, KV>(a, gid(), gidy(), ex); } \
+    KERNEL WG(256) void m_move_##NAME(MoveArgs a) { move_less<KV>(a); }
+LESS(i8, KV_I8)
+#define KIND KV_I8
+#define KERNEL_OF(N, NAME, ARGS) KERNEL WG(N) void NAME##_i8(ARGS a)
+#include "musefar.h"
+#include "musespill.h"
+#undef KERNEL_OF
+#undef KIND
+LESS(k6, KV_K6V4)
+#define KIND KV_K6V4
+#define KERNEL_OF(N, NAME, ARGS) KERNEL WG(N) void NAME##_k6(ARGS a)
+#include "musefar.h"
+#include "musespill.h"
+#undef KERNEL_OF
+#undef KIND
+LESS(q4, KV_Q4)
+#define KIND KV_Q4
+#define KERNEL_OF(N, NAME, ARGS) KERNEL WG(N) void NAME##_q4(ARGS a)
+#include "musefar.h"
+#include "musespill.h"
+#undef KERNEL_OF
+#undef KIND
+KERNEL WG(128) void a_sum_back(AttnArgs a) { join<true>(a, FA_SPLIT); }
+KERNEL WG(128) void a_long_sum_back(AttnArgs a) { join<true>(a, all_units(a)); }
+KERNEL WG(128) void p_sum_back(AttnArgs a) { join<true>(a, PA_SPLIT); }
 
 #include "dflash.h"
 #include "mix.h"

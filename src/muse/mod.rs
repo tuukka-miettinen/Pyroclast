@@ -3,6 +3,7 @@ pub mod chat;
 pub mod draft;
 pub mod engine;
 pub mod eyes;
+pub mod kvq;
 pub mod mixed;
 pub mod model;
 pub mod replay;

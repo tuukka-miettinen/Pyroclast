@@ -242,6 +242,33 @@ DEV void gemm(Tile<TW * P * 16, NW * Q * 16, KS>& m, const u8* w, const u8* s, i
                 });
             }
 #endif
+#ifdef MIXED
+        } else if constexpr (FMT >= MIXED) {               // any of formats.h, row after row; w: the whole matrix of `rows` rows
+            constexpr int F = FMT - MIXED;
+#pragma unroll
+            for (int q = l; q < NN * (KS / 32); q += NT) {
+                const int r = q / (KS / 32), off = (q % (KS / 32)) * 32, row = row0 + at_row(r);
+                f16x8 e[4];
+#pragma unroll
+                for (int i = 0; i < 4; ++i) e[i] = (f16x8){0, 0, 0, 0, 0, 0, 0, 0};
+                if (row < rows) {
+                    const i64 b = ((i64)row * K + k0 + off) >> 5;
+                    MixRaw x;
+                    mix_load<F, false>(x, w, (i64)rows * K, b, b >> 3, 0, 0);
+                    const MixScale c = mix_scale<F>(x);
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {          // one multiply-add gives the weight, rounded to f16 once
+                        f16x2 v[4];
+                        mix_eight<F, false>(x, c.signs, j >> 1, j & 1, v, FarBook<F>());
+                        const f32 a = c.a[j >> 1], o = -c.c[j >> 1];
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) { e[j][i * 2] = (f16)((f32)v[i].x * a + o); e[j][i * 2 + 1] = (f16)((f32)v[i].y * a + o); }
+                    }
+                }
+#pragma unroll
+                for (int i = 0; i < 4; ++i) m.w[off / 8 + i][r] = e[i];
+            }
+#endif
         } else if constexpr (FMT == BFW) {                 // bf16 weights, times 16: f16 then holds all but the tiniest exactly
 #pragma unroll
             for (int q = l; q < NN * (KS / 8); q += NT) {

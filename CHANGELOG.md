@@ -2,6 +2,27 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## 0.6.2 - 2026-12-26
+
+**Fixed**
+- [Short questions in very long NemoChonk chats](https://github.com/AlienTekOrigin/Pyroclast/issues/86): from about 163,000 tokens on, the search for the most relevant earlier positions wrote past the end of its
+  memory if the new part of the chat was short. Wrong answers or a crash of the graphics driver were possible. Versions 0.5.12 to 0.6.1 have this fault on RDNA 3 and 4, so please update if your chats get that long. The speed is the same.
+
+**New**
+- [NemoChonk in 2 and 3 bits](docs/MODELS.md#nemochonk-in-2-and-3-bits-gsq-rco): ISTA-DASLab's GSQ-RCO files load, in which every matrix has another format of 1.75 to 4.5 bits. Two files were run, each on one PC with an RX 7900 XTX:
+  IQ3_S takes about 8 GiB less RAM than a 4-bit file, writes as fast and reads 4 to 6% slower. IQ2_XXS takes 19 GiB less, writes 9% faster and reads 8% slower, but fewer bits mean a less exact model.
+  By [ppkrol](https://github.com/AlienTekOrigin/Pyroclast/pull/82). [Measurements](docs/bench-results/2026-12-26-nemochonk-iquants/README.md).
+- NemoChonk finds a draft head (`mtp-*.gguf`) in the model's own folder too, if there is no `NemoChonk-MTP` folder.
+- Muse Glimmer can keep old parts of a long chat in RAM, with [`--kv-spill`](docs/MODELS.md#streamed-kv-for-contexts-larger-than-vram) as NemoChonk and Qwen4 do. It is off unless you set it.
+  By [noctrex](https://github.com/AlienTekOrigin/Pyroclast/pull/40). [Measurements](docs/bench-results/2026-12-23-muse-kv-spill/README.md).
+- NemoChonk and Muse Glimmer can keep a chat in fewer bits, as Qwen4 could already: [`--kv int8`, `k6v4` or `q4_0`](docs/MODELS.md#a-chat-in-fewer-bits), or "Chat memory" on the settings page.
+  In the same memory fit 1.6, 2.1 or 2.4 times as long chats with NemoChonk and 1.9, 2.9 or 3.6 times with Muse. It is not exact, answers can differ, so it is off unless you set it.
+  Measurements: [NemoChonk](docs/bench-results/2026-12-26-nemochonk-kv-bits/README.md), [Muse](docs/bench-results/2026-12-26-muse-kv-bits/README.md).
+
+**Faster**
+- NemoChonk writes about 2% faster in ordinary chats, 168.0 instead of 164.3 tokens per second, with the same exactness. Not in files with other formats than the listed one.
+  By [CodeXTF2](https://github.com/AlienTekOrigin/Pyroclast/pull/73). [Measurements](docs/bench-results/v0.6.2/README.md).
+
 ## 0.6.1 - 2026-12-26
 
 <img src="docs/img/page.png" width="600" alt="The new page in the browser with 4-bit Qwen4 at work">

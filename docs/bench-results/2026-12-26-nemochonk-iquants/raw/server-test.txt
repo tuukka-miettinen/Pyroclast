@@ -1,0 +1,50 @@
+ok      health on both ports  | nemochonk, context 1048576, 6081 experts in VRAM
+ok      models  | NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S
+ok      web pages refused, proxies served  | [200, 200, 403, 403, 403]
+ok      short answer without reasoning  | 391
+ok      streamed answer with reasoning  | Air molecules scatter shorter wavelengths of sunlight more strongly—Rayleigh scattering—so blue light dominate
+ok      drafted tokens reported  | 79 of 120 right, 211 written
+ok      stats
+ok      tool calls  | [{'city': 'Oslo'}, {'city': 'Lima'}]
+ok      answer from the tool results  | - **Oslo:** -3°C, snow - **Lima:** 24°C, sunny
+ok      earlier part of the chat reused  | read 14 of 236 tokens
+ok      an answer sent back with other spaces is not read again  | wrote 406, then read 4 tokens
+ok      a new chat does not read the same instructions again  | read 2727, then 6 tokens
+ok      a whole file as tool argument is valid Python  | 1017 characters
+ok      forced tool
+ok      required tool
+ok      stop string  | 7 8 9 10 11 
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt  | request (1098592 tokens) exceeds the available context size (1048576 tokens), tr
+ok      a limit for the thoughts  | 209 characters of thought, then: I need three **different prime numbers** whose sum is \(47\)
+ok      a limit that is not reached changes nothing  | 615 characters of thought
+ok      wrong limits get error 400
+ok      responses: an answer  | '391', 16 of 20 tokens thought
+ok      responses: a streamed tool call  | 43 events
+ok      responses: the answer from its result, the chat not read again  | read 7 of 207 tokens; The weather in Oslo is **-3°C with snow**.
+ok      responses: JSON by a schema
+ok      responses: limits and errors
+ok      model details
+ok      JSON by a schema  | {   "name": "Ada Lovelace",   "age": 36,   "city": "London" }
+ok      the schema holds even against the wish for a poem  | { "mood": "calm",   "score": 0.7,   "lines": [     "The sea breathes in the d",     "A silver tide, a restless",     "It carries every salted",     "A
+ok      any JSON object  | { "fruits": [ { "name": "Apple", "colour": "Red" }, { "name": "Banana", "colour": "Yellow" }, { "nam
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing  | {'none': 200, 'zero': 200, 'frequency': 14, 'presence': 200, 'repeat': 1, 'vllm': 1}
+ok      sees a picture  | 143 tokens in 1511 ms: red, blue
+ok      goes on talking about a picture without reading it again  | read 16 of 187 tokens
+ok      another picture of the same size is not mixed up with it  | The picture shows a **green circle**.
+ok      two pictures in one message  | Second
+ok      a picture from a tool  | Green
+ok      damaged pictures and links get error 400
+ok      client leaves while the answer is written  | free after 0.1 s
+ok      client leaves while a long prompt is read  | free after 0.1 s
+ok      the cancelled prompt sent again is read correctly  | 16384 of 48532 tokens reused; - Line 4321: **4066** - Line 77: **9343**
+ok      context grows while writing  | 3853 to 4353 tokens
+ok      switching between two long chats keeps both  | reused 8483 and 8458 of 8484 tokens, ready in 72 ms
+ok      same text after a switch as without one  | 234 tokens: Item 650’s code is **13752**.  Items 640–649:  - **640:** code 14618 — Ana - **641:** code
+ok      the restored chat knows its own document  | code 13752
+ok      four requests at once, answers not mixed up
+ok      idle again
+ALL CHECKS PASSED

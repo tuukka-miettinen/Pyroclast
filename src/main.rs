@@ -72,7 +72,7 @@ Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost rel
          [--tail-checkpoint on|off]                                 NemoChonk and Muse: save a prefix for edits near the end (default off)
          [--prefill-ahead on|off]                                   NemoChonk: prefetch experts on medium chunks (default off)
          [--prefill-flush-events N]  [--prefill-stage-parts N]     override submission markers and staging ring size
-        --kv f16|int8|nvfp4|q4_0 (Qwen4: keys and values of the context in 16 bits, or in 8 or 4: not exact, 1.7 or 2.6 times as many tokens fit)
+        --kv f16|int8|nvfp4|q4_0 (Qwen4) or f16|int8|k6v4|q4_0 (NemoChonk and Muse). Compressed KV is approximate. NemoChonk needs --parallel 1 with compressed KV.
         --kv-spill GIB (stream old KV blocks to page-locked RAM, default 0 = off, requires --parallel 1)  --kv-window N (blocks of 4096 positions kept in VRAM, default auto)
 Sampling: --n 2048  --temp 0.7  --top-p 0.95  --min-p 0.005  --top-k 0  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
@@ -256,6 +256,10 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     if slots > 1 && flash.is_some() {
         return Err("use --parallel for multiple chats with --dflash2".into());
     }
+    let kv = a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?;
+    if parallel > 1 && tk.family == tok::Family::Tekken && kv != run::Kv::F16 {
+        return Err("NemoChonk --parallel > 1 uses f16 KV pages. Choose --parallel 1 for compressed KV.".into());
+    }
     let kv_spill_gib = a.num("kv-spill", 0.0f64)?;
     if !kv_spill_gib.is_finite() || kv_spill_gib < 0.0 { return Err("--kv-spill must be non-negative and finite".into()); }
     if kv_spill_gib > 0.0 && parallel > 1 {
@@ -293,6 +297,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let (least, more) = if tk.family == tok::Family::Muse { (3.0, 1.25) } else if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
     let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
     eprintln!("Pyroclast {VERSION} on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
+    let mut paced = "Ryzen 9 9950X3D"; // whose times the processor's are compared with
     enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model), F(flash::model::Model), M(muse::model::Model, Option<muse::draft::Draft>), D(deepseek::model::Model) }
 
     let (m, vram, dg) = if tk.family == tok::Family::Muse {
@@ -323,8 +328,9 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         let rows = table_on_disk(a, &g, dg.is_some() || own, ((card - reserve).max(0.0) * (1u64 << 30) as f64) as usize)?;
         let (m, v) = if is_next(&g) { let m = flash::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16, rows)?; let v = m.vram; (Loaded::F(m), v) } else { let m = qwen4::model::Model::load(&g, dg.as_ref().or(own.then_some(&g)), 16, rows)?; let v = m.vram; (Loaded::Q(m), v) };
         let dg = if own { Some(gguf::Gguf::open(&model_dir(a)?)?) } else { dg }; (m, v, dg) } else {
-        // the draft head lies next to the model: models\NemoChonk-MTP
-        let dir = match a.str("draft") { _ if flash.is_some() => None, Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.ancestors().skip(1).take(3).map(|p| p.join("NemoChonk-MTP")).find(|d| d.is_dir()) };
+        // the draft head lies next to the model: models\NemoChonk-MTP, or mtp-*.gguf in the model's own folder
+        let dir = match a.str("draft") { _ if flash.is_some() => None, Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => g.dir.ancestors().skip(1).take(3).map(|p| p.join("NemoChonk-MTP")).find(|d| d.is_dir())
+            .or_else(|| std::fs::read_dir(&g.dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("mtp-") && n.ends_with(".gguf") }))) };
         // or it is part of the file
         let own = flash.is_none() && dir.is_none() && a.str("draft") != Some("off") && g.tensors.contains_key(&format!("blk.{}.nextn.eh_proj.weight", nemochonk::model::BLOCKS));
         let dg = if own { Some(gguf::Gguf::open(&model_dir(a)?)?) } else { dir.map(|d| gguf::Gguf::open_draft(&d)).transpose()? };
@@ -335,6 +341,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
             m.vram += f.bytes;
             m.flash = Some(f);
         }
+        if m.iq { paced = "Ryzen 7 5800X3D"; }
         let v = m.vram;
         (Loaded::N(m), v, dg)
     };
@@ -362,7 +369,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let opt = Options { ssd, dflash: flash.is_some(), verify_drafts: false, parallel, ram, cpu_pace, tail_checkpoint, prefill_ahead, prefill_cpu_cost, prefill_cpu_cost_1k, prefill_flush_events, prefill_stage_parts,
         chunk: a.num("chunk", 16384usize)?.clamp(256, 16384).next_multiple_of(128), reserve, card: (card * (1u64 << 30) as f64) as usize, threads: a.num("threads", if cpu::cores().is_empty() { 16 } else { cpu::cores().len() })?.clamp(1, 16), ctx: a.num("ctx", LONGEST)?, ctx_asked: a.str("ctx").is_some() || deepseek /* its context is small: a million tokens cost 0.5% of the places for experts */,
         slots,
-        swaps: a.num("swaps", busy)?, belt: a.str("belt").map(|_| a.num("belt", 1)).transpose()?, guess: a.num("guess", if deepseek { deepseek::args::GT } else { 3 })?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", if deepseek || matches!(m, Loaded::F(_)) { 0.45 } else { 0.35 })?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv: a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?, profile: Some(calibration.unwrap_or_else(|| g.dir.join(if qwen { "qwen4.eprof" } else if deepseek { "deepseek.eprof" } else { "nemochonk.eprof" }))),
+        swaps: a.num("swaps", busy)?, belt: a.str("belt").map(|_| a.num("belt", 1)).transpose()?, guess: a.num("guess", if deepseek { deepseek::args::GT } else { 3 })?, copy: a.num("copy", if tk.family == tok::Family::Muse { 15 } else { 7 })?, bar: a.num("bar", if deepseek || matches!(m, Loaded::F(_)) { 0.45 } else { 0.35 })?, memory: a.num("memory", 160.0)?, checkpoints: a.num("checkpoints", 16)?, park: (a.num("park", 8.0f64)? * (1u64 << 30) as f64) as usize, kv, profile: Some(calibration.unwrap_or_else(|| g.dir.join(if qwen { "qwen4.eprof" } else if deepseek { "deepseek.eprof" } else { "nemochonk.eprof" }))),
         kv_spill: (kv_spill_gib * (1u64 << 30) as f64) as usize, kv_window: a.num("kv-window", 0usize)?,
         kv_budget: if a.pos.first().is_some_and(|s| s == "serve") {
             a.str("kv-budget").map(|_| a.num::<usize>("kv-budget", 0)).transpose()?
@@ -379,7 +386,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     if e.all_experts() == 0 { let chunk = e.opt().chunk; eprintln!("  ready after {:.1} s: context up to {}, prompts in chunks of {chunk}, {:.2} GiB of VRAM in all", t0.elapsed().as_secs_f32(), e.max_ctx(), e.vram_bytes() as f64 / (1u64 << 30) as f64); return Ok((e, tk)); }
     if e.opt().kv != run::Kv::F16 { eprintln!("  --kv {}: keys and values of the context in {} bits, which is not exact: answers can differ from those with f16", e.opt().kv.name(), e.opt().kv.bits()); }
     eprintln!("  ready after {:.1} s: {} of {} experts in VRAM, context up to {}, prompts in chunks of {}, {:.0} us per expert over PCIe", t0.elapsed().as_secs_f32(), e.vram_experts(), e.all_experts(), e.max_ctx(), e.opt().chunk.min(chunk), e.pcie());
-    if let Some((read, count)) = e.opt().cpu_pace.filter(|&p| p != (1.0, 1.0)) { eprintln!("  reading prompts: this processor takes {read:.1} times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, {count:.1} times to calculate, and gets less to do"); }
+    if let Some((read, count)) = e.opt().cpu_pace.filter(|&p| p != (1.0, 1.0)) { eprintln!("  reading prompts: this processor takes {read:.1} times as long as a {paced} to fetch an expert from RAM, {count:.1} times to calculate, and gets less to do"); }
     Ok((e, tk))
 }
 
@@ -1019,14 +1026,14 @@ fn main() {
         Some("profile") => load(&a).map(|(mut e, _)| e.profile()),
         Some("replay") => { hip::init(gpu_wanted(&a)?)?; muse::replay::run(a.pos.get(1).ok_or("replay needs a file")?, a.str("out")) }
         Some("attn-test") => { hip::init(gpu_wanted(&a)?)?; let n = |i: usize, d: usize| a.pos.get(i).and_then(|v| v.parse().ok()).unwrap_or(d); here!(attn_test(n(1, 2600), n(2, 64), n(3, 1) == 1, a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?)) }
-        Some("kv-test") => { hip::init(gpu_wanted(&a)?)?; here!(kv_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37))) }
+        Some("kv-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::kv_test()?; muse::engine::kv_test()?; here!(kv_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37))) }
         Some("ple-test") => { hip::init(gpu_wanted(&a)?)?; here!(ple_test()) }
         Some("tiles-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::tiles_test() }
         Some("low-test") => { hip::init(gpu_wanted(&a)?)?; here!(low_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(200))) }
         Some("any-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::any_test() }
         Some("beside-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::beside_test() }
         Some("chats-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::chats_test()?; here!(chats_test()) }
-        Some("spill-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::spill_test()?; here!(spill_test()) }
+        Some("spill-test") => { hip::init(gpu_wanted(&a)?)?; nemochonk::engine::spill_test()?; here!(spill_test())?; muse::engine::spill_test() }
         Some("choose-test") => { hip::init(gpu_wanted(&a)?)?; here!(choose_test()) }
         Some("search-test") => { hip::init(gpu_wanted(&a)?)?; let p = a.pos.get(1).and_then(|n| n.parse().ok()); for n in p.map_or(vec![1990, 2050, 5003, 16384, 65537, 131070], |p| vec![p]) { here!(search_test(n, a.str("kv").map_or(Ok(run::Kv::F16), run::Kv::parse)?))?; } Ok(()) }
         Some("kq-test") => { hip::init(gpu_wanted(&a)?)?; here!(kq_test()) }
@@ -1035,7 +1042,7 @@ fn main() {
         Some("nv-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::nv_test() }
         Some("deepseek-test") => { hip::init(gpu_wanted(&a)?)?; deepseek::test::run() }
         Some("mix-test") => { hip::init(gpu_wanted(&a)?)?; if a.pos.get(1).is_some_and(|x| x == "speed") { muse::test::speed(a.pos.get(2).map(|x| x.as_str())) } else { muse::test::run(a.pos.get(1).map(|x| x.as_str())) } }
-        Some("iq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::iq_test() }
+        Some("iq-test") => { hip::init(gpu_wanted(&a)?)?; qwen4::engine::iq_test()?; nemochonk::engine::iq_test() }
         Some("gdn-test") => { hip::init(gpu_wanted(&a)?)?; here!(gdn_test(a.pos.get(1).and_then(|n| n.parse().ok()).unwrap_or(37))) }
         Some("tokens") => {
             let tk = tok::Tokenizer::load(&gguf::Gguf::open(&model_dir(&a)?)?)?;

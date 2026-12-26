@@ -96,7 +96,7 @@ const KEYS: usize = 2304; // room for their positions and the open block
 const KV_LAYER: usize = KV_POS * 2 * (4 * 256 + 128 + 32); // keys and values as f16: the draft head's always are
 const KV_BLOCK: usize = ATTN * KV_LAYER;
 /// Bytes of a block of 4096 positions of the model's context.
-fn kv_block(kv: Kv) -> Result<usize, String> { Ok(ATTN * KV_POS * kvq::per_position(kv)) }
+fn kv_block(kv: Kv) -> Result<usize, String> { if kv == Kv::K6v4 { return Err("--kv k6v4 is for Muse Glimmer; Qwen4 has int8, nvfp4 and q4_0".into()); } Ok(ATTN * KV_POS * kvq::per_position(kv)) }
 /// Tokens of context that fit into so many bytes of VRAM.
 pub fn context_in(n: usize, kv: Kv) -> Result<usize, String> { Ok(n / kv_block(kv)? * KV_POS) }
 const SHARES: bool = true; // the GPU helps with experts that are not in VRAM
@@ -334,7 +334,7 @@ pub fn table_test(g: &crate::gguf::Gguf) -> Result<(), String> {
 /// Streamed kernel handles, loaded only when the streamed layout is on.
 #[derive(Clone, Copy)] struct SpillKernels { d_prep: [Kernel; 4], p_prep: [Kernel; 4], dot: [Kernel; 4], val: [Kernel; 4], flash: [Kernel; 4], flash_list: [Kernel; 4], exact: [Kernel; 4], sum: [Kernel; 2], p_score: Kernel, d_score: [Kernel; VT], find: [Kernel; 3] }
 #[derive(Clone, Copy)] struct LookSpill { d_prep: Kernel, p_prep: Kernel, dot: Kernel, val: Kernel, flash: Kernel, flash_list: Kernel, flash_sum: Kernel, exact: Kernel, d_score: [Kernel; VT], p_score: Kernel, find: [Kernel; 3] }
-fn kv_ix(kv: Kv) -> usize { match kv { Kv::F16 => 0, Kv::Nvfp4 => 1, Kv::Q4 => 2, Kv::Int8 => 3 } }
+fn kv_ix(kv: Kv) -> usize { match kv { Kv::F16 => 0, Kv::Nvfp4 => 1, Kv::Q4 => 2, Kv::Int8 => 3, Kv::K6v4 => unreachable!("refused by kv_block") } }
 impl SpillKernels {
     fn new(m: &Module) -> SpillKernels {
         let suf = ["", "n", "q", "i"];
@@ -361,7 +361,7 @@ impl Engine {
             Kv::F16 => Look { d_prep: k.d_attn_prep, p_prep: k.p_attn_prep, dot: k.a_dot, val: k.a_val, flash: k.p_flash, flash_list: k.p_flash_list, flash_sum: k.p_flash_sum, exact: k.p_attn_exact, d_score: kt.d_idx_score, p_score: k.p_idx_score, find: [k.p_find, k.p_among, k.p_rest] },
             Kv::Nvfp4 => Look { d_prep: k.d_attn_prep_n, p_prep: k.p_attn_prep_n, dot: k.a_dot_n, val: k.a_val_n, flash: k.p_flash_n, flash_list: k.p_flash_list_n, flash_sum: k.p_flash_sum, exact: k.p_attn_exact_n, d_score: kt.d_idx_score4, p_score: k.p_idx_score4, find: [k.p_find4, k.p_among4, k.p_rest4] },
             Kv::Q4 => Look { d_prep: k.d_attn_prep_q, p_prep: k.p_attn_prep_q, dot: k.a_dot_q, val: k.a_val_q, flash: k.p_flash_q, flash_list: k.p_flash_list_q, flash_sum: k.p_flash_sum, exact: k.p_attn_exact_q, d_score: kt.d_idx_score4, p_score: k.p_idx_score4, find: [k.p_find4, k.p_among4, k.p_rest4] },
-            Kv::Int8 => Look { d_prep: k.d_attn_prep_i, p_prep: k.p_attn_prep_i, dot: k.a_dot_i, val: k.a_val_i, flash: k.p_int8, flash_list: k.p_int8_list, flash_sum: k.p_int8_sum, exact: k.p_attn_exact_i, d_score: kt.d_idx_score8, p_score: k.p_idx_score8, find: [k.p_find8, k.p_among8, k.p_rest8] },
+            Kv::Int8 | Kv::K6v4 => Look { d_prep: k.d_attn_prep_i, p_prep: k.p_attn_prep_i, dot: k.a_dot_i, val: k.a_val_i, flash: k.p_int8, flash_list: k.p_int8_list, flash_sum: k.p_int8_sum, exact: k.p_attn_exact_i, d_score: kt.d_idx_score8, p_score: k.p_idx_score8, find: [k.p_find8, k.p_among8, k.p_rest8] },
         }
     }
 }
@@ -1744,8 +1744,8 @@ fn spill_test_kind(module: &Module, kv: Kv) -> Result<(), String> {
         check(&format!("blk {kv:?} pos {pos} layer {l}"), norm_blk(pos, l), stream_blk(pos, l), ID * 2)?;
         Ok(())
     };
-    let normal_suf = match kv { Kv::F16 => "", Kv::Nvfp4 => "_n", Kv::Q4 => "_q", Kv::Int8 => "_i" };
-    let stream_suf = match kv { Kv::F16 => "", Kv::Nvfp4 => "n", Kv::Q4 => "q", Kv::Int8 => "i" };
+    let normal_suf = match kv { Kv::F16 => "", Kv::Nvfp4 => "_n", Kv::Q4 => "_q", _ => "_i" };
+    let stream_suf = match kv { Kv::F16 => "", Kv::Nvfp4 => "n", Kv::Q4 => "q", _ => "i" };
     let idx_norm = match kv { Kv::F16 => "", Kv::Int8 => "8", _ => "4" };
 
     let xf_host: Vec<f32> = (0..ADIM).map(|_| rnd()).collect();
@@ -2522,6 +2522,8 @@ impl Engine {
         self.pairs += c;
         (gid, out)
     }
+    /// Only NemoChonk's draft head keeps words of earlier chats.
+    fn forget(&mut self) {}
     /// Before a pass with guesses from the text: the draft head still has to see the pairs of the last pass.
     fn draft_catch_up(&mut self, input: u32) {
         if self.last_n == 0 { return; }

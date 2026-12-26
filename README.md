@@ -224,7 +224,7 @@ The original project and license are credited below. The following original READ
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.6.1-257de0" alt="Version 0.6.1"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.6.2-257de0" alt="Version 0.6.2"></a>
   <a href="docs/HARDWARE.md"><img src="https://img.shields.io/badge/GPU-RDNA%203%20%7C%20RDNA%202%20and%204%20(experimental)-ED1C24?logo=amd" alt="GPU: Radeon RDNA 3; RDNA 2 and 4 experimental"></a>
   <a href="docs/HARDWARE.md#ram-and-system"><img src="https://img.shields.io/badge/OS-Windows%2011%20%7C%20Linux-0078D4" alt="Windows 11 and Linux"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-noncommercial-lightgrey" alt="License: noncommercial"></a>
@@ -247,7 +247,7 @@ except that nothing leaves your computer.
   <sub>Version 0.6.1 with 4-bit Qwen4 and four agents at once on an RX 7900 XTX. <a href="docs/USAGE.md#page-in-the-browser">More about the page</a></sub>
 </p>
 
-**New in 0.6.1:** this page, [several agents at once](docs/USAGE.md#several-agents-at-once), and any finetune of three model families. [What else changed](CHANGELOG.md#061---2026-12-26)
+**New in 0.6.2:** a fix for very long NemoChonk chats, [longer chats in the same memory](docs/MODELS.md#a-chat-in-fewer-bits) for NemoChonk and Muse, and [NemoChonk in 2 and 3 bits](docs/MODELS.md#nemochonk-in-2-and-3-bits-gsq-rco). [What else changed](CHANGELOG.md#062---2026-12-26)
 
 > [!NOTE]
 > **Testers wanted:** the page on Linux, where it has not been tried yet; [NemoChonk and 8-bit Qwen4 with 32 GB of RAM](docs/bench-results/2026-12-23-experts-on-ssd/README.md) and an SSD, and
@@ -256,21 +256,16 @@ except that nothing leaves your computer.
 
 ## Models
 
-| Model | File size | Needs | Longest chat | Option |
-| --- | ---: | --- | ---: | --- |
-| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | 50 GiB | 47 GiB of RAM, or 32 GB and an SSD | 1,048,576 tokens | `--model nemochonk` |
-| **[Qwen4 35B-A3B, 3-bit](docs/MODELS.md#qwen4-35b-a3b)** 🆕 | 29 GiB | 29 GiB of RAM, or 32 GB and an SSD | 675,840 tokens | `--model qwen4-3bit` |
-| **[Qwen4 35B-A3B, 4-bit](docs/MODELS.md#qwen4-35b-a3b)** | 34 GiB | 34 GiB of RAM, or 32 GB and an SSD | 671,744 tokens | `--model qwen4-4bit` |
-| **[Qwen4 35B-A3B, 8-bit](docs/MODELS.md#qwen4-35b-a3b)** | 58 GiB | 53 GiB of RAM, or 32 GB and an SSD | 602,112 tokens | `--model qwen4` |
-| **[Qwen4 35B-A3B Unbound](docs/MODELS.md#qwen4-35b-a3b-unbound)** 🆕 | 34 GiB | 31 GiB of RAM, or 32 GB and an SSD | 577,536 tokens | `--model qwen4-unbound` |
-| **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** 🆕 | 19 GiB | a 24 GB card | 80,000 tokens or more | `--model muse` |
-| **[Muse Glimmer 1.5 30B, INT4](docs/MODELS.md#the-int4-files)** 🆕 | 15 GiB | a 24 GB card, or 20 GB (simulated) | 369,664 tokens, about 57,000 with 20 GB | `--model muse-int4` |
-| **[Muse Glimmer 1.5 30B, 3-bit](docs/MODELS.md#the-3-bit-file)** 🆕 | 12 GiB | a 16 GB card | 761,856 tokens, about 127,000 with 16 GB | `--model muse-3bit` |
-| **[Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next)** 🆕 | 107 GiB | 96 GB of RAM, a 24 GB card and an SSD | 262,144 tokens | `--model flash-next` |
-| **[DeepSeek V4.1 Flash, 2-bit](docs/MODELS.md#deepseek-v41-flash)** 🆕 | 241 GiB | 96 GB of RAM, a 24 GB card and a fast SSD | 262,144 tokens in the Mainframe launcher | `--model deepseek` |
+| Model family | What runs | Needs | Longest chat |
+| --- | --- | --- | ---: |
+| **[NemoChonk Nano 95B](docs/MODELS.md#nemochonk-nano-95b)** | the original and [finetunes](docs/MODELS.md#nemochonk-finetunes-and-other-files) | 28 GiB of RAM (2-bit) to 47 GiB (4-bit), or 32 GB and an SSD | 1,048,576 tokens |
+| **[Qwen4 35B-A3B](docs/MODELS.md#qwen4-35b-a3b)** | the original and [finetunes](docs/MODELS.md#qwen4-finetunes-and-other-files) | 29 GiB of RAM (3-bit) to 53 GiB (8-bit), or 32 GB and an SSD | 675,840 tokens |
+| **[Muse Glimmer 1.5 30B](docs/MODELS.md#muse-glimmer-15-30b)** | the original and [finetunes](docs/MODELS.md#muse-finetunes-and-other-files) | a card with 16 GB (3-bit) to 24 GB (4-bit) | 761,856 tokens |
+| **[Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next)** | one 4-bit file | 96 GB of RAM, a 24 GB card and an SSD | 262,144 tokens |
+| **[DeepSeek V4.1 Flash](docs/MODELS.md#deepseek-v41-flash)** | one 2-bit file | 96 GB of RAM, a 24 GB card and a fast SSD | 1,048,576 tokens (262,144 in the Mainframe launcher) |
 
-All of them read pictures, call tools, answer in JSON and think before they answer, if you want. These files are tested. Finetunes and other files of NemoChonk, Qwen4 and Muse Glimmer
-run too, if Pyroclast knows their format: the page checks that before a download. [More about the models](docs/MODELS.md). The longest chat is what fitted on a card with 24 GB; `--ctx` sets another length.
+All of them read pictures, call tools, answer in JSON and think before they answer, if you want. Finetunes run in the common formats; the page checks a file before you download it.
+The longest chat is what fitted on a card with 24 GB, with the smallest file of the family; larger files leave less room. [Which file to take, and all tested ones](docs/MODELS.md#which-one)
 
 ## Benchmarks
 
