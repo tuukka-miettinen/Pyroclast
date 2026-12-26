@@ -15,86 +15,83 @@
 <text x="916.0" y="202.5" font-size="12.5" font-weight="500" fill="#9c9c9c" text-anchor="end">Speedup</text>
 <path d="M214.0 224V800" stroke="#2e2e2e"/>
 <text x="214.0" y="819" font-size="12" fill="#9c9c9c" text-anchor="middle">0</text>
-<path d="M442.3 224V800" stroke="#2e2e2e"/>
-<text x="442.3" y="819" font-size="12" fill="#9c9c9c" text-anchor="middle">50</text>
-<path d="M670.7 224V800" stroke="#2e2e2e"/>
-<text x="670.7" y="819" font-size="12" fill="#9c9c9c" text-anchor="middle">100</text>
+<path d="M488.0 224V800" stroke="#2e2e2e"/>
+<text x="488.0" y="819" font-size="12" fill="#9c9c9c" text-anchor="middle">50</text>
+<path d="M762.0 224V800" stroke="#2e2e2e"/>
+<text x="762.0" y="819" font-size="12" fill="#9c9c9c" text-anchor="middle">100</text>
 <text x="64.0" y="259.5" font-size="14" font-weight="400" fill="#f2f2f2">Math</text>
 <text x="916.0" y="260.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.05x</text>
-<path d="M214.0 232h435.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-435.1z" fill="url(#fire)"/>
-<text x="661.1" y="243.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">96.1</text>
-<text x="697.9" y="243.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Pyroclast</text>
-<path d="M214.0 248h412.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-412.9z" fill="#338ced"/>
-<text x="638.9" y="259.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.3</text>
-<text x="675.7" y="259.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Avalon · not pinned</text>
-<path d="M214.0 264h388.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-388.8z" fill="#00a888"/>
-<text x="614.8" y="275.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">86.0</text>
-<text x="651.6" y="275.5" font-size="12" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Avalon · defaults</text>
+<path d="M214.0 232h522.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-522.9z" fill="url(#fire)"/>
+<text x="748.9" y="243.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">96.1</text>
+<path d="M214.0 248h496.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.3z" fill="#338ced"/>
+<text x="722.3" y="259.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.3</text>
+<path d="M214.0 264h467.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-467.3z" fill="#00a888"/>
+<text x="693.3" y="275.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">86.0</text>
 <text x="64.0" y="321.5" font-size="14" font-weight="400" fill="#f2f2f2">Prose</text>
 <text x="916.0" y="322.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.38x</text>
-<path d="M214.0 294h423.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-423.2z" fill="url(#fire)"/>
-<text x="649.2" y="305.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">93.5</text>
-<path d="M214.0 310h305.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-305.9z" fill="#338ced"/>
-<text x="531.9" y="321.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">67.9</text>
-<path d="M214.0 326h301.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-301.9z" fill="#00a888"/>
-<text x="527.9" y="337.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">67.0</text>
+<path d="M214.0 294h508.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-508.6z" fill="url(#fire)"/>
+<text x="734.6" y="305.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">93.5</text>
+<path d="M214.0 310h367.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-367.8z" fill="#338ced"/>
+<text x="593.8" y="321.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">67.9</text>
+<path d="M214.0 326h363.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-363.1z" fill="#00a888"/>
+<text x="589.1" y="337.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">67.0</text>
 <text x="64.0" y="383.5" font-size="14" font-weight="400" fill="#f2f2f2">File edit</text>
 <text x="916.0" y="384.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.38x</text>
-<path d="M214.0 356h415.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-415.2z" fill="url(#fire)"/>
-<text x="641.2" y="367.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.8</text>
-<path d="M214.0 372h299.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-299.4z" fill="#338ced"/>
-<text x="525.4" y="383.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.4</text>
-<path d="M214.0 388h282.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-282.3z" fill="#00a888"/>
-<text x="508.3" y="399.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">62.7</text>
+<path d="M214.0 356h499.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-499.0z" fill="url(#fire)"/>
+<text x="725.0" y="367.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.8</text>
+<path d="M214.0 372h360.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-360.1z" fill="#338ced"/>
+<text x="586.1" y="383.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.4</text>
+<path d="M214.0 388h339.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-339.6z" fill="#00a888"/>
+<text x="565.6" y="399.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">62.7</text>
 <text x="64.0" y="445.5" font-size="14" font-weight="400" fill="#f2f2f2">JSON</text>
 <text x="916.0" y="446.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.24x</text>
-<path d="M214.0 418h415.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-415.1z" fill="url(#fire)"/>
-<text x="641.1" y="429.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.8</text>
-<path d="M214.0 434h335.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-335.0z" fill="#338ced"/>
-<text x="561.0" y="445.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">74.2</text>
-<path d="M214.0 450h306.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-306.8z" fill="#00a888"/>
-<text x="532.8" y="461.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.1</text>
+<path d="M214.0 418h498.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-498.9z" fill="url(#fire)"/>
+<text x="724.9" y="429.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">91.8</text>
+<path d="M214.0 434h402.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-402.8z" fill="#338ced"/>
+<text x="628.8" y="445.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">74.2</text>
+<path d="M214.0 450h369.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-369.0z" fill="#00a888"/>
+<text x="595.0" y="461.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.1</text>
 <text x="64.0" y="507.5" font-size="14" font-weight="400" fill="#f2f2f2">Summary</text>
 <text x="916.0" y="508.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.38x</text>
-<path d="M214.0 480h409.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-409.5z" fill="url(#fire)"/>
-<text x="635.5" y="491.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">90.6</text>
-<path d="M214.0 496h296.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-296.3z" fill="#338ced"/>
-<text x="522.3" y="507.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">65.7</text>
-<path d="M214.0 512h275.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-275.5z" fill="#00a888"/>
-<text x="501.5" y="523.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">61.2</text>
+<path d="M214.0 480h492.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-492.2z" fill="url(#fire)"/>
+<text x="718.2" y="491.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">90.6</text>
+<path d="M214.0 496h356.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-356.3z" fill="#338ced"/>
+<text x="582.3" y="507.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">65.7</text>
+<path d="M214.0 512h331.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-331.4z" fill="#00a888"/>
+<text x="557.4" y="523.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">61.2</text>
 <text x="64.0" y="569.5" font-size="14" font-weight="400" fill="#f2f2f2">Code</text>
 <text x="916.0" y="570.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.18x</text>
-<path d="M214.0 542h398.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-398.7z" fill="url(#fire)"/>
-<text x="624.7" y="553.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">88.2</text>
-<path d="M214.0 558h300.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-300.7z" fill="#338ced"/>
-<text x="526.7" y="569.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.7</text>
-<path d="M214.0 574h335.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-335.9z" fill="#00a888"/>
-<text x="561.9" y="585.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">74.4</text>
+<path d="M214.0 542h479.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-479.2z" fill="url(#fire)"/>
+<text x="705.2" y="553.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">88.2</text>
+<path d="M214.0 558h361.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-361.6z" fill="#338ced"/>
+<text x="587.6" y="569.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.7</text>
+<path d="M214.0 574h403.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-403.8z" fill="#00a888"/>
+<text x="629.8" y="585.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">74.4</text>
 <text x="64.0" y="631.5" font-size="14" font-weight="400" fill="#f2f2f2">Chat</text>
 <text x="916.0" y="632.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.26x</text>
-<path d="M214.0 604h398.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-398.4z" fill="url(#fire)"/>
-<text x="624.4" y="615.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">88.1</text>
-<path d="M214.0 620h295.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-295.6z" fill="#338ced"/>
-<text x="521.6" y="631.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">65.6</text>
-<path d="M214.0 636h315.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-315.8z" fill="#00a888"/>
-<text x="541.8" y="647.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">70.0</text>
+<path d="M214.0 604h478.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-478.9z" fill="url(#fire)"/>
+<text x="704.9" y="615.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">88.1</text>
+<path d="M214.0 620h355.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-355.5z" fill="#338ced"/>
+<text x="581.5" y="631.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">65.6</text>
+<path d="M214.0 636h379.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-379.7z" fill="#00a888"/>
+<text x="605.7" y="647.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">70.0</text>
 <text x="64.0" y="693.5" font-size="14" font-weight="400" fill="#f2f2f2">Reasoning</text>
 <text x="916.0" y="694.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.22x</text>
-<path d="M214.0 666h388.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-388.3z" fill="url(#fire)"/>
-<text x="614.3" y="677.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">85.9</text>
-<path d="M214.0 682h317.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-317.2z" fill="#338ced"/>
-<text x="543.2" y="693.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">70.3</text>
-<path d="M214.0 698h297.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-297.6z" fill="#00a888"/>
-<text x="523.6" y="709.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.1</text>
+<path d="M214.0 666h466.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-466.7z" fill="url(#fire)"/>
+<text x="692.7" y="677.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">85.9</text>
+<path d="M214.0 682h381.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-381.4z" fill="#338ced"/>
+<text x="607.4" y="693.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">70.3</text>
+<path d="M214.0 698h358.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-358.0z" fill="#00a888"/>
+<text x="584.0" y="709.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">66.1</text>
 <path d="M64 728.5H916" stroke="#9c9c9c" stroke-opacity=".5"/>
 <text x="64.0" y="771.5" font-size="14" font-weight="600" fill="#f2f2f2">Weighted average</text>
 <text x="916.0" y="772.5" font-size="17" font-weight="600" fill="#f2f2f2" text-anchor="end">1.31x</text>
-<path d="M214.0 744h405.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-405.5z" fill="url(#fire)"/>
-<text x="631.5" y="755.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">89.7</text>
-<path d="M214.0 760h309.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-309.3z" fill="#338ced"/>
-<text x="535.3" y="771.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.6</text>
-<path d="M214.0 776h307.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-307.4z" fill="#00a888"/>
-<text x="533.4" y="787.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.2</text>
+<path d="M214.0 744h487.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-487.4z" fill="url(#fire)"/>
+<text x="713.4" y="755.5" font-size="13" font-weight="600" fill="#f2f2f2" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">89.7</text>
+<path d="M214.0 760h372.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-372.0z" fill="#338ced"/>
+<text x="598.0" y="771.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.6</text>
+<path d="M214.0 776h369.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-369.7z" fill="#00a888"/>
+<text x="595.7" y="787.5" font-size="13" font-weight="400" fill="#9c9c9c" stroke="#191919" stroke-width="4" stroke-linejoin="round" paint-order="stroke">68.2</text>
 <rect x="956.5" y="104.5" width="683" height="93" rx="12" fill="#191919" stroke="#2e2e2e"/>
 <text x="976.0" y="133.0" font-size="13" font-weight="500" fill="#9c9c9c">Writing speed, weighted average</text>
 <text x="976.0" y="166.0" font-size="27" font-weight="600" fill="#f2f2f2">89.7 tok/s</text>

@@ -36,6 +36,13 @@ With `--parallel 1 --kv-spill GIB`, old KV blocks move to page-locked RAM and th
 During prompt reading, each attention layer fetches the spilled K/V rows of every spilled block into two VRAM staging buffers ahead of time, the next layer while the current one computes, so attention over spilled history stays close to resident speed.
 Writing (decode) still reads spilled blocks directly over PCIe.
 
+## Several agents in one pass
+
+With `--slots`, a pass through the model carries the next token of up to six chats. Most of a pass is the same work for one token or six: the weights
+have to be read from memory either way. Each chat keeps its own state, its own keys and values and its own random numbers, so its text is the one it
+would get alone. What still costs extra are the experts that are not on the card: different topics need different ones, and the processor has to calculate each.
+Guessed tokens take places in the same pass. Pyroclast measures whether they pay; from three chats on they rarely do.
+
 ## Muse Glimmer: all on the graphics card
 
 Muse Glimmer is a *dense* model: every token uses all 30 billion parameters, so there are no experts to spread out. It lies in graphics memory as a whole, and

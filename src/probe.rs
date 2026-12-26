@@ -213,7 +213,7 @@ pub fn run(card: Option<usize>) -> Result<(), String> {
         for _ in 0..4 {
             s.sync();
             let t = Instant::now();
-            crate::nemochonk::engine::project(&s, f, &mat, xs, ys, 2048);
+            crate::nemochonk::engine::project(&s, f, &mat, xs, ys, 2048, false);
             s.record(ev);
             s.sync();
             best = best.min(t.elapsed().as_secs_f64());

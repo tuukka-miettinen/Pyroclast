@@ -4,7 +4,7 @@ Made on 2026-12-24 with `python tools/version_bench.py --only flash-next,deepsee
 
 PC: Radeon RX 7900 XTX (24 GB), Ryzen 9 9950X3D, 96 GB RAM, WD_BLACK SN850X, Windows 11, ROCm 10.2. [BetterBench](https://github.com/GGZ14/BetterBench) `--quick`:
 5 passes for each of 8 tasks at temperature 0.7, 8 prompts for each of 4 lengths, nothing reused between prompts. Context 262,144 for Qwen3.8-Flash-Next and 1,048,576 for DeepSeek.
-One run per model; expect a few percent of difference between runs, mostly in writing. The [live display](../../USAGE.md#live-display) was open.
+One run per model; expect a few percent of difference between runs, mostly in writing. The status window of that version was open.
 
 `*-writing.json` and `*-reading.json` are BetterBench's results with every single pass. The tables: [Qwen3.8-Flash-Next](../../benchmarks/flash-next.md) · [DeepSeek V4.1 Flash](../../benchmarks/deepseek.md).
 

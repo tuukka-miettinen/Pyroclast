@@ -4,7 +4,7 @@
 
 [Graphics cards](#graphics-cards) · [Graphics memory](#how-much-graphics-memory) · [RAM and system](#ram-and-system) · [Processors](#processors)
 
-Pyroclast was built on one PC with Windows and has been tested on [two with Linux](LINUX-PORT.md), [one with an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md) and [one with an RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/29). The further yours is from these, the less certain it is to work.
+Pyroclast was built on one PC with Windows and has been tested on [two with Linux](LINUX-PORT.md), [one with an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md), [one with an RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/29) and by the owners of the other cards marked ✅. The further yours is from these, the less certain it is to work.
 
 ## Graphics cards
 
@@ -13,13 +13,14 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 | ✅ | **RX 7900 XTX** | 24 GB | RDNA 3, `gfx1100` |
 | ✅ | **RX 7900 XT**, with 4-bit Qwen4 | 20 GB | RDNA 3, `gfx1100` |
 | ✅ | **RX 7800 XT**, with NemoChonk | 16 GB | RDNA 3, `gfx1101` |
-| ✅ | **RX 9060 XT**, with 3-bit Qwen4 | 16 GB | RDNA 4, `gfx1200` |
-| ✅ | **RX 6800 XT**, with NemoChonk and 4-bit Qwen4 | 16 GB | RDNA 2, `gfx1030` |
+| ✅ | **RX 9070 XT**, on Linux with NemoChonk and 3-bit Muse Glimmer | 16 GB | RDNA 4, `gfx1201` |
+| ✅ | **RX 9060 XT**, with 3-bit Qwen4 and 3-bit Muse Glimmer | 16 GB | RDNA 4, `gfx1200` |
+| ✅ | **RX 6800 XT**, with NemoChonk, 4-bit Qwen4 and 3-bit Muse Glimmer | 16 GB | RDNA 2, `gfx1030` |
 | 🟡 | RX 7900 GRE | 16 GB | RDNA 3, `gfx1100` |
 | 🟡 | Radeon PRO W7900, W7800 | 48, 32 GB | RDNA 3, `gfx1100` |
 | 🟡 | RX 7700 XT, RX 7700, Radeon PRO W7700 | 12, 16, 16 GB | RDNA 3, `gfx1101` |
 | 🟡 | RX 7600 XT, RX 7600 | 16, 8 GB ⚠️ | RDNA 3, `gfx1102` |
-| 🧪 | RX 9070 XT, RX 9070, RX 9070 GRE | 16 GB | RDNA 4, `gfx1201` |
+| 🧪 | RX 9070, RX 9070 GRE | 16 GB | RDNA 4, `gfx1201` |
 | 🧪 | Radeon AI PRO R9700, R9600 | 32 GB | RDNA 4, `gfx1201` |
 | 🧪 | RX 9060, RX 9050 | 8 GB ⚠️ | RDNA 4, `gfx1200` |
 | 🧪 | Graphics inside Ryzen processors, such as Radeon 780M, 890M, 8060S | shared with the PC | RDNA 3 and 3.5, `gfx1103`, `gfx1150` to `gfx1153` |
@@ -30,24 +31,24 @@ Pyroclast was built on one PC with Windows and has been tested on [two with Linu
 
 - ✅ **Tested.** Unless it says otherwise, the speeds on this page were measured on the RX 7900 XTX. On the RX 6800 XT its owner ran `probe`, `check` and
   `bench`, not the server or pictures; the same goes for the [RX 7800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/49) and the [RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/44). The RX 7900 XT was used with the server and OpenCode; no `check` or pictures were reported.
+  On an RX 9070 XT with Linux, [one owner](https://github.com/AlienTekOrigin/Pyroclast/issues/77) ran NemoChonk with the whole server test, pictures and chats of up to 605,000 tokens, and [another](https://github.com/AlienTekOrigin/Pyroclast/issues/81) `check` and `bench` with Muse Glimmer.
+  On Windows an RX 9070 XT [once needed `PYROCLAST_LOCK=0`](https://github.com/AlienTekOrigin/Pyroclast/issues/48).
 - 🟡 **Should work, but nobody has reported trying it on such a card yet.** With NemoChonk, the GPU code for these chips gives bit-identical results on an RX 7900 XTX.
-- 🧪 **Experimental.** RDNA 4 has its own code for its matrix units, tested by imitating them on an RX 7900 XTX. An RX 9070 XT has run `probe`, the test without a model, and
-  [everything it shows is as expected](https://github.com/AlienTekOrigin/Pyroclast/issues/38). On an RX 9060 XT 3-bit Qwen4 passes `check`. NemoChonk and Qwen4 Unbound have run on
-  another RX 9070 XT, but [only with `PYROCLAST_LOCK=0`](https://github.com/AlienTekOrigin/Pyroclast/issues/48), in a version its owner had changed.
+- 🧪 **Experimental.** RDNA 4 has its own code for its matrix units, tested by imitating them on an RX 7900 XTX and by the owners of an RX 9060 XT and two RX 9070 XT.
   For the graphics inside processors, the RDNA 3 code (`gfx1103`) gave the right results on that card too; the RDNA 3.5 code has only been compiled.
 - 🧪 **RDNA 2 (RX 6000) has no matrix units.** Ordinary instructions do their work, so it reads prompts more slowly. That code
   [passed all checks on an RX 7900 XTX](bench-results/2026-12-21-rdna2/README.md), and `probe` and `check` on [an RX 6800 XT](bench-results/2026-12-22-rx-6800-xt/README.md) with Windows 10. AMD's [list for Windows](https://rocm.docs.amd.com/projects/install-on-windows/en/latest/reference/system-requirements.html)
   shows these cards as not supported by ROCm.
 - ⚠️ **8 GB is very tight.** It starts only if other programs use hardly any graphics memory, and may need `--reserve 2`.
 
-Pyroclast finds the card by itself. **Have one that is not tested?** Please run `pyroclast.exe probe` and open an issue with what it prints.
+Pyroclast finds the card by itself, and **Setup** on [the page](USAGE.md#page-in-the-browser) says what it makes of your PC. **Have one that is not tested?** Please run `pyroclast.exe probe` and open an issue with what it prints.
 It needs no model.
 
-The checks for cards other than the RX 7900 XTX were made with NemoChonk. Qwen4, Muse Glimmer, Qwen3.8-Flash-Next and DeepSeek V4.1 Flash have been compiled for all of these chips, but run only on the RX 7900 XTX.
+The checks for cards other than the RX 7900 XTX were made with NemoChonk. The other models have been compiled for all of these chips; where nothing else is said above, they have run only on the RX 7900 XTX.
 
 **Muse Glimmer needs a card with 24 GB for the Unbound Q4_K_M file.** Unlike the other models it lies in graphics memory as a whole and takes 19.1 GiB before the first word.
 The INT4 files of the model's makers take 15.9 GiB with the draft model, so a 20 GB card has room; tested by limiting a 24 GB card with `--card 20`.
-The [3-bit file](MODELS.md#the-3-bit-file) takes 11 GiB with the draft model: a 16 GB card has room for a chat of about 127,000 tokens, tested with `--card 16`.
+The [3-bit file](MODELS.md#the-3-bit-file) takes 11 GiB with the draft model: a 16 GB card has room for a chat of about 120,000 tokens.
 
 ### Testing on an RX 6000
 
@@ -85,14 +86,20 @@ it does not work.
 Version 0.2.0 read NemoChonk prompts at 903 tok/s there, because the processor got too much of the work.
 [Pyroclast now measures the processor at the start](bench-results/2026-12-22-processor-timing/README.md) and gives it less to do.
 
-Two more 16 GB cards, at 8,000 tokens and also measured by their owners in December 2026:
+More 16 GB cards, at 8,000 tokens and also measured by their owners in December 2026:
 
 | | Reads | Writes |
 | --- | ---: | ---: |
 | [RX 7800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/49), Ryzen 9 9950X, 64 GB of RAM, Linux: NemoChonk, 0.5.4 | 2,956 to 2,987 tok/s | 77 to 83 tok/s |
 | [RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/44), Core i5-14600KF, 32 GB of DDR4, Windows 11: Qwen4, 3-bit, 0.5.2, first round | 2,147 tok/s | 98 tok/s |
+| [RX 9070 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/81), Ryzen 7 9700X, Linux: Muse Glimmer, 3-bit (IQ3_XXS), 0.5.12 | 1,477 to 1,488 tok/s | 170 to 211 tok/s |
+| [RX 9060 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/76), Core i5-14600KF, Windows 11: Muse Glimmer, 3-bit (IQ3_S), 0.5.12 | 836 to 837 tok/s | 100 to 118 tok/s |
+| [RX 6800 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/70), Ryzen 7 5800X3D, Windows 10: Muse Glimmer, 3-bit (IQ3_XXS), 0.5.11 | 231 to 233 tok/s | 58 to 69 tok/s |
 
 `bench` writes about its own source code, where few guesses are right; chats are usually faster.
+
+With [another RX 9070 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/77), a Ryzen 7 5800X and 78 GB of RAM on Linux, NemoChonk 0.5.12 read 5,063 tok/s at 15,000 tokens, 4,154 at 244,000 and 3,481 at 605,000, where it still
+wrote 58 tok/s; short answers came at 91 tok/s (`tools/bench.py`). An RX 7900 XTX with a Ryzen 7 5800X3D and 64 GB of DDR4 [is described here](https://github.com/AlienTekOrigin/Pyroclast/issues/75).
 
 An RX 7900 XT with a Ryzen 7 7700 and **32 GB of RAM**, with 4-bit Qwen4, [measured by its owner](https://github.com/AlienTekOrigin/Pyroclast/issues/29) in December 2026 with a version between 0.2.0 and 0.2.2:
 
@@ -124,8 +131,8 @@ These are three short rounds each, not the BetterBench runs. With 8 GB it only s
 
 | | Tested | Others |
 | --- | --- | --- |
-| **RAM** | 96 GB, and 32 GB in one report | NemoChonk takes 47 GiB, Qwen4 34 GiB in 4 bits and 53 GiB in 8 bits, parked chats up to 8 GiB more (`--park`). Muse Glimmer needs RAM only for parked chats and its picture reader (3.6 GiB). Qwen4 with 64 GB is untested; the 8-bit file will be very tight there. With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. With NemoChonk that is [tested with the limit lowered](bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. If RAM is short, some experts are kept in graphics memory only, Qwen4's biggest table stays on the SSD ([see below](#qwen4-with-32-gb-of-ram)), and if that is not enough, [the rarest experts too](#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram). |
-| **System** | Windows 11 | Windows 10 worked in [one report](bench-results/2026-12-22-rx-6800-xt/README.md). **Linux works too:** ported and tested by [tanc](https://github.com/tanc) on Fedora with NemoChonk, and by [tuukka-miettinen](https://github.com/tuukka-miettinen) on Ubuntu with NemoChonk and both Qwen4 files. See [Pyroclast on Linux](LINUX-PORT.md). Muse Glimmer has not been tried there yet. macOS: no. |
+| **RAM** | 96 GB, and 64, 32 GB and others in reports | NemoChonk takes 47 GiB, Qwen4 34 GiB in 4 bits and 53 GiB in 8 bits, parked chats up to 8 GiB more (`--park`). Muse Glimmer needs RAM only for parked chats and its picture reader (3.6 GiB). Qwen4 Unbound and NemoChonk [ran with 64 GB](https://github.com/AlienTekOrigin/Pyroclast/issues/75), NemoChonk with little to spare: `--ram 45` left more free and was as fast. The 8-bit Qwen4 will be very tight there. With 64 GB Windows lets a program lock less RAM; Pyroclast then locks what it may. With NemoChonk that is [tested with the limit lowered](bench-results/2026-12-20-page-lock-limit/README.md), not on a PC with 64 GB. If RAM is short, some experts are kept in graphics memory only, Qwen4's biggest table stays on the SSD ([see below](#qwen4-with-32-gb-of-ram)), and if that is not enough, [the rarest experts too](#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram). |
+| **System** | Windows 11 | Windows 10 worked in [one report](bench-results/2026-12-22-rx-6800-xt/README.md). **Linux works too:** ported and tested by [tanc](https://github.com/tanc) on Fedora with NemoChonk, and by [tuukka-miettinen](https://github.com/tuukka-miettinen) on Ubuntu with NemoChonk and both Qwen4 files. See [Pyroclast on Linux](LINUX-PORT.md). Muse Glimmer has run there [on an RX 9070 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/81). macOS: no. |
 | **GPU software** | ROCm 10.2 for Windows | On Linux ROCm 10.2 and HIP 7.1, an earlier version of the port also with ROCm 7.10. Other versions are untested. |
 
 ### Qwen4 with 32 GB of RAM

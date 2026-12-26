@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Pyroclast</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
+<script src="/get.js" defer></script>
+<script src="/chat.js" defer></script>
+</head>
+<body>
+<header>
+  <h1><svg class="logo" viewBox="0 0 760 120" role="img" aria-label="Pyroclast"><defs><linearGradient id="shine" gradientUnits="userSpaceOnUse" x1="-64" y1="-32" x2="64" y2="32" gradientTransform="translate(-300)"><stop offset="0" stop-color="#d9581c"/><stop offset=".3" stop-color="#f0935a"/><stop offset=".5" stop-color="#fff0e0"/><stop offset=".7" stop-color="#f0935a"/><stop offset="1" stop-color="#d9581c"/></linearGradient><linearGradient id="shine-thin" gradientUnits="userSpaceOnUse" x1="-64" y1="-32" x2="64" y2="32" gradientTransform="translate(-300)"><stop offset="0" stop-color="#8a3b16"/><stop offset=".3" stop-color="#b3622f"/><stop offset=".5" stop-color="#ffc48c"/><stop offset=".7" stop-color="#b3622f"/><stop offset="1" stop-color="#8a3b16"/></linearGradient></defs><path class="thin" stroke="url(#shine-thin)" d="M70 8H77V20M70 13H73V20M110 8H117V20M110 13H113V20M170 8H177V20M170 13H173V20M240 8H247V20M240 13H243V20M330 8H337V20M330 13H333V20M420 8H427V20M420 13H423V20M450 8H457V20M450 13H453V20M570 8H577V20M570 13H573V20M660 8H667V20M660 13H663V20M750 8H757V20M750 13H753V20M40 28H33V40M40 33H37V40M40 28h10M40 33h10M50 28h10M50 33h10M80 28H87V40M80 33H83V40M100 33H93V20M100 28H97V20M120 28H127V40M120 33H123V40M170 28H163V40M170 33H167V40M170 33H177V20M170 28H173V20M210 28H203V40M210 33H207V40M210 28h10M210 33h10M220 28h10M220 33h10M250 28H257V40M250 33H253V40M290 28H283V40M290 33H287V40M290 28h10M290 33h10M300 28h10M300 33h10M310 28h10M310 33h10M340 28H347V40M340 33H343V40M380 28H373V40M380 33H377V40M380 28h10M380 33h10M390 28h10M390 33h10M400 28h10M400 33h10M410 28h10M410 33h10M420 33H427V20M420 28H423V20M453 20v20M457 20v20M540 28H533V40M540 33H537V40M540 28h10M540 33h10M550 28h10M550 33h10M580 28H587V40M580 33H583V40M620 28H613V40M620 33H617V40M620 28h10M620 33h10M630 28h10M630 33h10M640 28h10M640 33h10M650 28h10M650 33h10M660 33H667V20M660 28H663V20M680 33H673V20M680 28H677V20M680 28h10M680 33h10M690 28h10M690 33h10M730 28H723V40M730 33H727V40M730 28h10M730 33h10M740 28h10M740 33h10M750 33H757V20M750 28H753V20M80 48H73V60M80 53H77V60M80 53H87V40M80 48H83V40M110 53H103V40M110 48H107V40M160 48H153V60M160 53H157V60M160 53H167V40M160 48H163V40M250 48H243V60M250 53H247V60M250 53H257V40M250 48H253V40M283 40v20M287 40v20M343 40v20M347 40v20M373 40v20M377 40v20M453 40v20M457 40v20M583 40v20M587 40v20M660 48H667V60M660 53H663V60M723 40v20M727 40v20M40 68H33V80M40 73H37V80M40 68h10M40 73h10M50 68h10M50 73h10M60 68h10M60 73h10M70 73H77V60M70 68H73V60M120 73H113V60M120 68H117V60M150 68H143V80M150 73H147V80M150 73H157V60M150 68H153V60M210 68H203V80M210 73H207V80M210 68h10M210 73h10M220 68h10M220 73h10M250 68H257V80M250 73H253V80M283 60v20M287 60v20M343 60v20M347 60v20M373 60v20M377 60v20M453 60v20M457 60v20M540 68H533V80M540 73H537V80M540 68h10M540 73h10M550 68h10M550 73h10M583 60v20M587 60v20M600 73H593V60M600 68H597V60M600 68h10M600 73h10M610 68h10M610 73h10M620 68h10M620 73h10M630 68h10M630 73h10M663 60v20M667 60v20M723 60v20M727 60v20M33 80v20M37 80v20M143 80v20M147 80v20M203 80v20M207 80v20M253 80v20M257 80v20M270 93H263V80M270 88H267V80M340 88H333V100M340 93H337V100M340 93H347V80M340 88H343V80M360 93H353V80M360 88H357V80M420 88H427V100M420 93H423V100M500 88H507V100M500 93H503V100M533 80v20M537 80v20M583 80v20M587 80v20M663 80v20M667 80v20M723 80v20M727 80v20M20 113H13V100M20 108H17V100M20 108h10M20 113h10M30 113H37V100M30 108H33V100M130 113H123V100M130 108H127V100M130 108h10M130 113h10M140 113H147V100M140 108H143V100M190 113H183V100M190 108H187V100M190 108h10M190 113h10M200 113H207V100M200 108H203V100M240 113H233V100M240 108H237V100M240 108h10M240 113h10M250 113H257V100M250 108H253V100M280 113H273V100M280 108H277V100M280 108h10M280 113h10M290 108h10M290 113h10M300 108h10M300 113h10M310 108h10M310 113h10M320 108h10M320 113h10M330 113H337V100M330 108H333V100M370 113H363V100M370 108H367V100M370 108h10M370 113h10M380 108h10M380 113h10M390 108h10M390 113h10M400 108h10M400 113h10M410 108h10M410 113h10M420 113H427V100M420 108H423V100M440 113H433V100M440 108H437V100M440 108h10M440 113h10M450 108h10M450 113h10M460 108h10M460 113h10M470 108h10M470 113h10M480 108h10M480 113h10M490 108h10M490 113h10M500 113H507V100M500 108H503V100M520 113H513V100M520 108H517V100M520 108h10M520 113h10M530 113H537V100M530 108H533V100M570 113H563V100M570 108H567V100M570 108h10M570 113h10M580 113H587V100M580 108H583V100M600 113H593V100M600 108H597V100M600 108h10M600 113h10M610 108h10M610 113h10M620 108h10M620 113h10M630 108h10M630 113h10M640 108h10M640 113h10M650 108h10M650 113h10M660 113H667V100M660 108H663V100M710 113H703V100M710 108H707V100M710 108h10M710 113h10M720 113H727V100M720 108H723V100"/><path class="full" fill="url(#shine)" d="M10 0h60v20h-60zM90 0h20v20h-20zM150 0h20v20h-20zM180 0h60v20h-60zM270 0h60v20h-60zM360 0h60v20h-60zM430 0h20v20h-20zM520 0h50v20h-50zM590 0h70v20h-70zM670 0h80v20h-80zM10 20h20v20h-20zM60 20h20v20h-20zM100 20h20v20h-20zM140 20h20v20h-20zM180 20h20v20h-20zM230 20h20v20h-20zM260 20h20v20h-20zM320 20h20v20h-20zM350 20h20v20h-20zM430 20h20v20h-20zM510 20h20v20h-20zM560 20h20v20h-20zM590 20h20v20h-20zM700 20h20v20h-20zM10 40h60v20h-60zM110 40h40v20h-40zM180 40h60v20h-60zM260 40h20v20h-20zM320 40h20v20h-20zM350 40h20v20h-20zM430 40h20v20h-20zM510 40h70v20h-70zM590 40h70v20h-70zM700 40h20v20h-20zM10 60h20v20h-20zM120 60h20v20h-20zM180 60h20v20h-20zM230 60h20v20h-20zM260 60h20v20h-20zM320 60h20v20h-20zM350 60h20v20h-20zM430 60h20v20h-20zM510 60h20v20h-20zM560 60h20v20h-20zM640 60h20v20h-20zM700 60h20v20h-20zM10 80h20v20h-20zM120 80h20v20h-20zM180 80h20v20h-20zM230 80h20v20h-20zM270 80h60v20h-60zM360 80h60v20h-60zM430 80h70v20h-70zM510 80h20v20h-20zM560 80h20v20h-20zM590 80h70v20h-70zM700 80h20v20h-20z"/></svg></h1>
+  <canvas id="field" aria-hidden="true"></canvas>
+</header>
+<nav aria-label="Pages">
+  <a href="#status">Status</a><a href="#chat">Chat</a><a href="#models">Models</a><a href="#get">Get models</a><a href="#settings">Settings</a><a href="#setup">Setup</a>
+</nav>
+<p id="strip" hidden><span class="lamp"></span><span id="strip-name"></span><span id="strip-read"></span><span id="strip-write"></span></p>
+<p id="message" role="alert" hidden><span></span><button type="button" class="small">Close</button></p>
+
+<main>
+<section id="status" class="page" hidden>
+  <div class="panel" id="model-panel"><h2>Model</h2>
+    <p class="state"><span class="lamp"></span><strong id="state-word"></strong><span id="state-time" class="dim"></span></p>
+    <p id="model-name" class="name"></p>
+    <p id="model-about"></p>
+    <p id="model-note" class="dim"></p>
+    <div id="loading" class="bar busy" hidden><i></i></div>
+    <p id="why" class="bad" hidden></p>
+    <pre id="log" hidden></pre>
+    <p class="buttons"><button type="button" id="again" class="main" hidden></button><button type="button" id="stop" hidden>Stop</button><a class="button" id="choose" href="#models">Choose a model</a><button type="button" id="away" hidden>Put away</button></p>
+  </div>
+  <div class="two">
+    <div class="panel"><h2>Reading</h2><p class="big" id="read-big"></p><p id="read-text" class="dim"></p></div>
+    <div class="panel"><h2>Writing</h2><p class="big" id="write-big"></p><p id="write-text" class="dim"></p></div>
+  </div>
+  <div class="panel" id="agents-panel" hidden><h2>Agents</h2><p id="queue" class="note"></p><div id="agents"></div></div>
+  <div class="two wide-only" id="pasts" hidden>
+    <div class="panel"><h2>Reading speed, last minute</h2><p id="read-past-note" class="note"></p><canvas id="read-past" class="past-minute" role="img" aria-label="Reading speed in the last minute"></canvas></div>
+    <div class="panel"><h2>Writing speed, last minute</h2><p id="write-past-note" class="note"></p><canvas id="write-past" class="past-minute" role="img" aria-label="Writing speed in the last minute"></canvas></div>
+  </div>
+  <div class="panel" id="verdict" hidden><h2></h2><p><strong></strong></p><p></p></div>
+  <div class="two wide-only">
+    <div class="panel" id="pc-panel"><h2>Your PC</h2><dl class="meters" id="pc"></dl></div>
+    <div class="panel" id="use-panel" hidden><h2>The model</h2><dl class="meters" id="use"></dl></div>
+  </div>
+  <div class="panel" id="vram-panel" hidden><h2>Graphics memory</h2><p id="vram-note" class="note"></p><div id="vram"></div><ul id="vram-parts"></ul></div>
+  <div class="panel" id="facts-panel" hidden><h2>Good to know</h2><ul id="facts"></ul></div>
+  <div class="panel" id="connect" hidden><h2>For other programs</h2><p>Address: <code id="address"></code></p><p class="dim">Works with programs that speak the OpenAI API. An API key is not needed.</p></div>
+</section>
+
+<section id="chat" class="page" hidden>
+  <aside id="history"><button type="button" id="new">New chat</button><button type="button" id="earlier" aria-expanded="false" aria-controls="chats">Earlier chats</button><nav id="chats" aria-label="Earlier chats"></nav></aside>
+  <div id="room">
+  <div id="talk" aria-live="off"></div>
+  <form id="ask">
+    <p id="attach-note" class="dim" role="status" hidden></p>
+    <ul id="files" hidden></ul>
+    <textarea id="text" rows="3" placeholder="Write a message" aria-label="Message"></textarea>
+    <div class="row"><button type="submit" class="main" id="send">Send</button><button type="button" id="halt" hidden>Stop writing</button><button type="button" id="attach">Attach files</button><input type="file" id="pick" multiple hidden>
+      <label>Thinking <select id="effort"><option value="">automatic</option><option value="off">off</option><option value="low">little</option><option value="high">much</option><option value="max">most</option></select></label><span class="dim keys" id="keys"></span></div>
+  </form>
+  </div>
+  <p id="drop" aria-hidden="true">Drop the files here</p>
+</section>
+
+<section id="models" class="page" hidden>
+  <div class="panel" id="here-panel"><h2>On this PC</h2>
+    <p class="row"><button type="button" id="rescan">Look again</button><a class="button" href="#get">Get models</a><span id="scan-text" class="dim" role="status"></span></p>
+    <div id="list"></div>
+  </div>
+  <div class="panel"><h2>Folders</h2>
+    <ul id="folders"></ul>
+    <form id="folder" class="row"><label class="wide">Look in another folder too <input id="path" type="text" autocomplete="off" spellcheck="false"></label><button type="submit">Save</button></form>
+  </div>
+</section>
+
+<section id="get" class="page" hidden>
+  <div class="panel" id="jobs-panel" hidden><h2>Downloads</h2><div class="jobs"></div></div>
+  <div class="panel" id="get-panel"><h2>Tested models</h2>
+    <p class="dim">These were tested with Pyroclast. They come from Hugging Face, and you see every file before the download starts.</p>
+    <p id="no-curl" class="off" hidden>Downloads need the program curl, which was not found on this PC.</p>
+    <div id="offers"></div>
+  </div>
+  <div class="panel" id="find-panel"><h2>Finetunes and other files</h2>
+    <p class="dim">Other versions of these models run too, if their numbers are stored in a format that Pyroclast knows. That is checked before the download.</p>
+    <form id="search" class="row"><label>Of <select id="family"><option value="qwen4">Qwen4 35B-A3B</option><option value="nemochonk">NemoChonk Nano 95B</option><option value="muse">Muse Glimmer 1.5 30B</option></select></label>
+      <label class="wide">Words in its name, or the address of a project <input id="words" type="text" autocomplete="off" spellcheck="false" placeholder="uncensored, coder, owner/name ..."></label><button type="submit">Search</button></form>
+    <div id="found"></div>
+  </div>
+</section>
+
+<section id="settings" class="page" hidden>
+  <div class="panel"><h2>Settings</h2>
+    <p class="row"><label>For <select id="which"></select></label><span id="set-text" class="dim"></span></p>
+    <div id="options"></div>
+    <p class="buttons sticky" id="save-row"><button type="button" id="save" class="main">Save</button><button type="button" id="reset">All automatic</button><span id="saved" class="dim" role="status"></span></p>
+  </div>
+</section>
+
+<section id="setup" class="page" hidden>
+  <div class="panel"><h2>Three steps</h2><ol id="steps"></ol></div>
+  <div class="panel"><h2>Your PC</h2>
+    <p class="row"><button type="button" id="recheck">Check again</button><span class="dim">This only looks and changes nothing.</span></p>
+    <ul id="checks"></ul>
+  </div>
+</section>
+</main>
+<footer class="dim"><span id="version"></span></footer>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

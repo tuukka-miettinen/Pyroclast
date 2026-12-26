@@ -77,6 +77,7 @@ const FEW_STATES: usize = RING;
 const ROOMY: usize = 0;
 /// What a layer has to know of the tokens before lies in rings by position (see below): one state is enough, and going back a few tokens is free.
 const ONE_STATE: bool = true;
+const SHOWN: usize = 0;
 const WRING: usize = 256; // positions in the ring of a layer's window; it sees 128
 const PRING: usize = 16; // positions in the ring of what the compressor joins in pairs
 const LAYERS: usize = BLOCKS + 3; // with the guesser's
@@ -125,6 +126,15 @@ struct Scratch {
     early: Ptr, // for the guess at the next layer's experts: how it mixes the streams, sums, its input
     tap: Ptr, // for the guesser: what the last three layers saw of the latest tokens, [token][3][H]
 }
+/// What each chat has of its own besides its state: nothing.
+#[derive(Default)]
+struct Own;
+impl Own { fn new(_: &mut Vram) -> Own { Own } }
+impl Engine {
+    fn swap_own(&mut self, _: &mut Own) {}
+    fn past(&self, _: &Own) -> Ptr { 0 }
+}
+
 impl Scratch {
     /// The buffers whose size is always the same.
     fn fixed(v: &mut Vram) -> Scratch {
@@ -219,6 +229,7 @@ impl Engine {
         let b = self.m.rows.fetch(self.m.table.rows_of(w).as_flattened(), None);
         self.near.soon.push((w, b));
     }
+    fn now_too(&mut self, _: &[u32]) {} // for `together`, see `shares`
     /// The tokens of the next pass.
     fn now(&mut self, ids: &[u32]) {
         let mut now = std::mem::take(&mut self.near.now);
@@ -293,6 +304,8 @@ impl Engine {
     fn pairs_of(state: Ptr, source: usize) -> Ptr { state + (LAYERS * WINDOW + source * PAIRS) as Ptr }
     /// Where a pass leaves what a guesser wants to see of the model.
     fn for_draft(&self) -> Ptr { self.sc.tap }
+    /// One pass serves one chat: several take turns.
+    fn shares(&self) -> bool { false }
     /// Gives the last half layer's result to the streams, and leaves the next one's input in sc.xa. `how`: see WideArgs.
     fn half(&self, how: i32, n: usize, h: &Half) {
         let (s, sc, tn) = (self.main, &self.sc, n as u32);
@@ -300,7 +313,7 @@ impl Engine {
         s.launch(self.k.d_fin, (tn, 1), 256, &FinArgs { part: sc.sums, scale: h.scale, base: h.base, mix: sc.mix, x: sc.xr, norm: h.norm, y: sc.xa });
     }
     /// The 40 layers for `n` tokens; their final hidden states land in sc.xa.
-    fn graph(&self, ids: Ptr, pos: usize, n: usize) {
+    fn graph(&self, ids: Ptr, pos: usize, n: usize, _: Option<&Rows>) {
         let m = self.m.clone();
         let (k, kt, s, sc) = (self.k, self.kt, self.main, &self.sc);
         let (step, i, tn, end) = (self.step, n - 1, n as u32, pos + n);

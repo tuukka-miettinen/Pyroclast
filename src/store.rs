@@ -55,8 +55,8 @@ impl Sizes {
     pub fn of_class(&self, class: u8) -> usize { self.size[class as usize] }
     pub fn large(&self) -> usize { *self.size.last().unwrap() }
     pub fn mean(&self) -> usize { self.bytes / self.unit.len() }
-    /// What the GPU's table has for place `s`: its number, or if there are classes, where it begins, in pages.
-    pub fn number(&self, s: usize) -> i32 { if self.classes() == 1 { s as i32 } else { (self.at(s) / 4096) as i32 } }
+    /// What the GPU's table has for place `s`: its number, or for sizes that came from `of`, where it begins, in pages.
+    pub fn number(&self, s: usize) -> i32 { if self.unit.len() == 1 { s as i32 } else { (self.at(s) / 4096) as i32 } }
     /// Places in so many bytes.
     pub fn fit(&self, bytes: usize) -> usize {
         let Some(bytes) = bytes.checked_sub(self.lead * self.large()) else { return bytes / self.large() };

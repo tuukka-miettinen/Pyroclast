@@ -53,8 +53,8 @@ the ID prefixes in retrieval case R4.
 | `src/mem.rs` | `VirtualAlloc` / `VirtualFree` | `mmap(MAP_PRIVATE\|MAP_ANONYMOUS)` / `munmap` |
 | `src/win.rs` | PDH GPU Adapter Memory counter | `/sys/class/drm/card*/device/mem_info_vram_used` (the busiest card) |
 | `src/picture.rs` | Windows Imaging Component (WIC) | Python 3 + Pillow subprocess (EXIF orientation applied, alpha blended over white) |
-| `tools/monitor.py` | sensors from ADL and PDH, a console window | sensors from `/sys/class/drm`, hwmon and `/sys/class/kfd`, a terminal |
-| `pyroclast.sh`, `run.sh`, `tools/run.sh` | `pyroclast.ps1`, `tools/run.ps1` | `pyroclast.sh` starts and stops the server in the background and opens the [live display](USAGE.md#live-display); `run.sh` runs any command in the terminal |
+| `src/ui` (the page) | sensors from ADL and PDH | sensors from `/sys/class/drm`, hwmon and `/sys/class/kfd` |
+| `pyroclast.sh`, `run.sh`, `tools/run.sh` | `pyroclast.ps1`, `tools/run.ps1` | `pyroclast.sh` starts and stops the server in the background and opens the [page](USAGE.md#page-in-the-browser); `run.sh` runs any command in the terminal |
 
 The experts' maths uses AVX-512 or AVX2, whichever the processor has. That is decided at the start and is the same on both systems.
 
@@ -68,10 +68,14 @@ installed WIC codec.
 export PYROCLAST_ROCM=/path/to/rocm        # a ROCm SDK: llvm/bin/clang++ to build, lib/libamdhip64.so* to run
 cargo build --release                      # or: PYROCLAST_CHIPS=gfx1100 cargo build --release
 ./run.sh probe                             # card recognized, kernels behave as expected
-./run.sh serve                             # or: ./run.sh chat "..."
+./run.sh ui                                # the page: get a model, start it, chat (http://127.0.0.1:8090)
+./run.sh serve                             # or without the page; also: ./run.sh chat "..."
 ```
 
-`PYROCLAST_ROCM` may be omitted when a `rocm` folder sits beside the repository or the SDK is in `/opt/rocm`. Models are
+[The page in the browser](USAGE.md#page-in-the-browser) is new in 0.6.1 and **has not been tried on Linux yet**, only compiled. If something looks wrong, please open an issue; `serve` does not need it.
+`./pyroclast.sh start qwen4-4bit` starts a model in the background and opens the page.
+
+`PYROCLAST_ROCM` may be omitted when a `rocm` folder sits beside the repository, the SDK is in `/opt/rocm`, or `HIP_PATH` or `ROCM_PATH` names its folder. Models are
 found in `../models/` as on Windows (see the README), and the same command-line options apply.
 
 ## Checks on the Ryzen 9 5950X

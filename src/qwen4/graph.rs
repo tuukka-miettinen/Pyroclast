@@ -122,6 +122,7 @@ const FEW_STATES: usize = 5; // on cards under ROOMY: four tokens per pass, for 
 const ROOMY: usize = 22 << 30;
 const ONE_STATE: bool = false;
 const DRAFT_TAPS: usize = 0;
+const SHOWN: usize = WIDE * 4; // bytes per token of what the draft head sees of the model
 const GDNS: usize = BLOCKS - ATTN;
 const PREP: usize = 4096 + 2 * HV; // floats per token from p_gdn_prep; kernels know this number too
 const BLOCK: usize = (98304 + HV * 3200) * 2; // bytes per 16 tokens from p_gdn_blocks; kernels know this number too
@@ -141,6 +142,9 @@ const STATE: usize = PAST + 9 * WIDE * 4;
 #[repr(C)] #[derive(Clone, Copy)] struct PleA { st: Ptr, kv: Ptr, nk: Ptr, nq: Ptr, nc: Ptr, conv: Ptr, n: Ptr, from: Ptr, to: Ptr, t: i32, off: i32, eps: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct PleStep { p: PleA, st: [Ptr; RING], off: u64, ring: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct GdnA { x: Ptr, conv: Ptr, a: Ptr, dt: Ptr, norm: Ptr, out: Ptr, st: [Ptr; RING], c: u64, s: u64, ring: i32, t: i32, eps: f32 }
+/// The rows of several chats: `first[c]` is chat c's first row, `from` its state before that, `to` where the state after each row goes.
+#[repr(C)] #[derive(Clone, Copy)] struct ChatsA { first: [i32; VT + 1], chats: i32, from: [Ptr; VT], to: [Ptr; VT] }
+#[repr(C)] #[derive(Clone, Copy)] struct GdnChats { g: GdnA, c: ChatsA }
 #[repr(C)] #[derive(Clone, Copy)] struct Squeeze { w: Ptr, s: Ptr, x: Ptr, part: Ptr, y: Ptr, t: i32, scale: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct PGdn { x: Ptr, c: Ptr, conv: Ptr, a: Ptr, dt: Ptr, norm: Ptr, conv_in: Ptr, conv_out: Ptr, ssm_in: Ptr, ssm_out: Ptr, o: Ptr, prep: Ptr, t: i32, eps: f32 }
 #[repr(C)] #[derive(Clone, Copy)] struct FfnAA { router: Ptr, sh: Ptr, gate: Ptr, x: Ptr, logits: Ptr, sy: Ptr, sg: Ptr, rscale: f32, sscale: f32 }
@@ -158,6 +162,8 @@ const STATE: usize = PAST + 9 * WIDE * 4;
 #[repr(C)] #[derive(Clone, Copy)] struct ExpertA { groups: Ptr, tasks: Ptr, lat: Ptr, inter: Ptr, part: Ptr, kind: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct ExpertMixedA { x: ExpertA, sh: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct AttnA { x: Ptr, kv: Ptr, q: Ptr, iq: Ptr, nq: Ptr, nk: Ptr, niq: Ptr, nik: Ptr, rot: Ptr, y: Ptr, score: Ptr, blocks: Ptr, list: Ptr, dots: Ptr, part: Ptr, layer: i32, pos: i32, t: i32, chunk: i32, stride: i32, eps: f32, placed: i32, shift: i32, place: Ptr }
+/// An attention for rows of several chats: keys and values, position and turn of each row, and how many rows of its chat are before it.
+#[repr(C)] #[derive(Clone, Copy)] struct AttnChats { a: AttnA, kv: [Ptr; VT], pos: [i32; VT], shift: [i32; VT], mine: [i32; VT] }
 #[repr(C)] #[derive(Clone, Copy)] struct AttnAS { x: Ptr, kv: Ptr, q: Ptr, iq: Ptr, nq: Ptr, nk: Ptr, niq: Ptr, nik: Ptr, rot: Ptr, y: Ptr, score: Ptr, blocks: Ptr, list: Ptr, dots: Ptr, part: Ptr, layer: i32, pos: i32, t: i32, chunk: i32, stride: i32, eps: f32, placed: i32, shift: i32, place: Ptr, win_base: Ptr, spill: Ptr, win_mask: u32, first: u32, stage: Ptr }
 
 kernels! {
@@ -172,6 +178,7 @@ kernels! {
     d_attn_prep_q p_attn_prep_q a_dot_q a_val_q p_flash_q p_flash_list_q p_attn_exact_q p_idx_score4
     d_attn_prep_i p_attn_prep_i a_dot_i a_val_i p_int8 p_int8_list p_int8_sum p_attn_exact_i p_idx_score8
     p_mul_k
+    c_gdn c_attn_prep c_idx_score c_choose c_dot c_soft c_val c_attn_sum
 }
 /// The rows of the n-gram table for the next pass or chunk, if the table stays on the SSD. They are asked for as early as possible: a
 /// token's as soon as it is known, a chunk's while the one before is read.
@@ -184,7 +191,7 @@ struct Near {
     asked: [Option<Asked>; 2],               // what is on its way into them
     turn: usize,
     soon: Vec<([u32; 3], Arc<Fetch>)>,       // tokens that may come
-    now: Vec<u32>,                           // the tokens of the next pass
+    now: Vec<[u32; 3]>,                      // the tokens of the next pass, each with the two before it
     next: Vec<u32>,                          // the tokens after the chunk that comes
     was: Vec<u32>,                           // the tokens the rows on their way are for
 }
@@ -216,9 +223,13 @@ impl Engine {
     }
     /// The tokens of the next pass.
     fn now(&mut self, ids: &[u32]) {
+        self.near.now.clear();
+        self.now_too(ids);
+    }
+    /// More tokens of the next pass: those of the present chat, if several share it.
+    fn now_too(&mut self, ids: &[u32]) {
         if !self.near.on { return; }
-        self.near.now = ids.to_vec();
-        for i in 0..ids.len() { let t = self.three(ids, self.tokens.len() + i); self.ask(t); }
+        for i in 0..ids.len() { let t = self.three(ids, self.tokens.len() + i); self.near.now.push(t); self.ask(t); }
     }
     /// Waits for the rows of a pass; where the GPU finds them.
     fn near_pass(&self, n: usize) -> Ptr {
@@ -226,7 +237,7 @@ impl Engine {
         let to = self.near.ring + self.step as usize % NEAR * VT * bytes;
         assert!(self.near.now.len() == n);
         for i in 0..n {
-            let t = self.three(&self.near.now, self.tokens.len() + i);
+            let t = self.near.now[i];
             let b = &self.near.soon.iter().find(|x| x.0 == t).expect("asked for in `now`").1;
             unsafe { std::ptr::copy_nonoverlapping(b.own().as_ptr(), (to + i * bytes) as *mut u8, bytes) };
         }
@@ -277,6 +288,7 @@ pub fn table_test(g: &crate::gguf::Gguf) -> Result<(), String> {
     let (t, rows) = (g.tensor("per_layer_token_embd.weight")?, Model::table(g)?);
     let (four, nv, iq, kind) = Model::formats(g)?;
     let code = super::model::code(four, Model::sort(g), nv, iq);
+    let scale = if Model::sort(g) == super::kq::Sort::Any { f32::from_bits(t.ty) } else { 0.37 };
     let end = match kind { PleKind::Native => "", PleKind::Q8 => "_q8", PleKind::Bf16 => "_bf16" };
     let (module, s) = (Module::load(code)?, Stream::new());
     let (host, table) = crate::mem::gpu_host(t.bytes_of(t.count()))?;
@@ -304,8 +316,8 @@ pub fn table_test(g: &crate::gguf::Gguf) -> Result<(), String> {
         let y = [hip::malloc(bytes), hip::malloc(bytes)];
         for pos in (0..T).step_by(n) {
             let (o, n) = (pos * H * wide, n.min(T - pos));
-            s.launch(module.get(a), (16, n as u32), G_ROW, &PleRow { table, past, y: y[0] + o as Ptr, pos: pos as i32, scale: 0.37 });
-            s.launch(module.get(b), (16, n as u32), G_ROW, &PleRow { table: near as Ptr + (pos * 16 * rows.row()) as Ptr, past, y: y[1] + o as Ptr, pos: pos as i32, scale: 0.37 });
+            s.launch(module.get(a), (16, n as u32), G_ROW, &PleRow { table, past, y: y[0] + o as Ptr, pos: pos as i32, scale });
+            s.launch(module.get(b), (16, n as u32), G_ROW, &PleRow { table: near as Ptr + (pos * 16 * rows.row()) as Ptr, past, y: y[1] + o as Ptr, pos: pos as i32, scale });
         }
         s.sync();
         let got = y.map(|y| { let mut v = vec![0u8; bytes]; s.copy_d2h(v.as_mut_ptr(), y, bytes); s.sync(); v });
@@ -528,6 +540,100 @@ pub fn attn_test(pos: usize, t: usize, chosen: bool, kind: Kv) -> Result<(), Str
     if bad || en > 2e-3 || en > eo * 1.25 + 1e-6 || far_ex > 0 { return Err("attn-test: FAIL".into()); }
     println!("attn-test: PASS");
     Ok(())
+}
+
+/// `pyroclast chats-test`: the kernels of a pass for several chats (--slots), without the model: the same bits as the kernels for one chat.
+pub fn chats_test() -> Result<(), String> {
+    use crate::gguf::f32_to_f16;
+    let module = Module::load(code())?;
+    let k = |n: &str| module.get(n);
+    let s = Stream::new();
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 40) as f32 / 8388608.0 - 1.0 };
+    let up = |v: *const u8, n: usize| { let p = hip::malloc(n); s.copy_h2d(p, v, n); s.sync(); p };
+    let floats: Vec<f32> = (0..1 << 20).map(|_| rnd()).collect();
+    let below: Vec<f32> = floats.iter().take(HV).map(|v| -v.abs() - 0.1).collect();
+    let keys: Vec<u16> = (0..2 * KV_BLOCK / 2).map(|_| f32_to_f16(rnd())).collect();
+    let rot: Vec<f32> = (0..(1024 + 8) * 32).flat_map(|i| { let a = (i % 32 + 1) as f32 * 0.37 * (i / 32) as f32; [a.cos(), a.sin()] }).collect();
+    let (df, db, drot) = (up(floats.as_ptr() as _, floats.len() * 4), up(below.as_ptr() as _, HV * 4), up(rot.as_ptr() as _, rot.len() * 4));
+    const END: usize = 2 * KV_POS;
+    const LONG: usize = 6000; // 1500 blocks, of which 512 are chosen; in the second part of the context
+    let mut bad = vec![];
+    // rows and positions of the chats, some about to finish a block of four, two around the point from which blocks are chosen
+    let mixes: [&[(usize, usize)]; 6] = [&[(1, 5), (1, LONG)], &[(3, 5), (1, LONG), (2, 2050)], &[(1, LONG), (3, 100), (1, 0), (1, LONG + 7)], &[(3, 701), (3, LONG)], &[(1, 0), (1, 3), (1, 2047), (1, 2051), (1, LONG + 3), (1, 9)], &[(2, 40), (2, 1023)]];
+    for chats in mixes {
+        let n: usize = chats.iter().map(|c| c.0).sum();
+        let first: Vec<usize> = std::iter::once(0).chain(chats.iter().scan(0, |a, c| { *a += c.0; Some(*a) })).collect();
+        let end = chats.iter().map(|c| c.0 + c.1).max().unwrap();
+        let mut all: [Vec<Vec<u32>>; 2] = [vec![], vec![]];
+        for (together, out) in all.iter_mut().enumerate() {
+            let state = CONV + SSM;
+            let from: Vec<Ptr> = (0..chats.len()).map(|c| up(unsafe { floats.as_ptr().add(c * 1000) } as _, state)).collect();
+            let kv: Vec<Ptr> = chats.iter().map(|_| up(keys.as_ptr() as _, 2 * KV_BLOCK)).collect();
+            let row = AH * 256 * 4;
+            // what is compared: states, recurrence, attention, lists; and in between: queries, indexer's queries, scores, blocks, dots, parts
+            let sizes = [VT * state, VT * HV * 128 * 4, VT * row, VT * KEYS * 4, VT * row, VT * 512 * 4, VT * (END / 4) * 4, VT * BEST * 4, VT * AH * KEYS * 4, VT * KEYS.div_ceil(32) * row];
+            let b: Vec<Ptr> = sizes.iter().map(|&n| { let p = hip::malloc(n); s.zero(p, n); p }).collect();
+            let to: [Ptr; VT] = std::array::from_fn(|t| b[0] + (t * state) as Ptr);
+            let g = GdnA { x: df, conv: df, a: db, dt: df, norm: df, out: b[1], st: [0; RING], c: 0, s: CONV as u64, ring: 0, t: n as i32, eps: 1e-6 };
+            let a = AttnA { x: df, kv: 0, q: b[4], iq: b[5], nq: df, nk: df, niq: df, nik: df, rot: drot, y: b[2], score: b[6], blocks: b[7], list: 0, dots: b[8], part: b[9], layer: 3, pos: 0, t: n as i32, chunk: 32, stride: (END / 4) as i32, eps: 1e-6, placed: 0, shift: 0, place: 0 };
+            // The indexer rotates a completed block from its first position.
+            // A chat in the first block cannot have skipped any picture tokens.
+            let turned = |c: usize| if chats[c].1 < 4 { 0 } else { (c * 5 % 3) as i32 };
+            if together == 1 {
+                let c = ChatsA { first: std::array::from_fn(|i| first.get(i).copied().unwrap_or(n) as i32), chats: chats.len() as i32, from: std::array::from_fn(|i| from.get(i).copied().unwrap_or(0)), to };
+                s.launch(k("c_gdn"), (NV * chats.len() as u32, 1), 256, &GdnChats { g, c });
+                let rows: Vec<(Ptr, i32, i32, i32)> = chats.iter().zip(&kv).enumerate().flat_map(|(i, (c, &v))| (0..c.0).map(move |t| (v + (2 * KV_BLOCK) as Ptr, (c.1 + t) as i32, turned(i), t as i32))).collect();
+                let of = |f: &dyn Fn(&(Ptr, i32, i32, i32)) -> i32| std::array::from_fn(|i| rows.get(i).map_or(0, f));
+                let mut c = AttnChats { a, kv: std::array::from_fn(|i| rows.get(i).map_or(0, |r| r.0)), pos: of(&|r| r.1), shift: of(&|r| r.2), mine: of(&|r| r.3) };
+                s.launch(k("c_attn_prep"), (N_PREP, n as u32), 256, &c);
+                let mut e = end;
+                if end / 4 > BEST {
+                    s.launch(k("c_idx_score"), (groups(end / 4, SCORED), n as u32), 32, &c);
+                    c.a.list = b[3];
+                    s.launch(k("c_choose"), (n as u32, 1), 256, &c);
+                    e = BEST * 4 + 3;
+                }
+                s.launch(k("c_dot"), (groups(e, 8), n as u32), 32, &AttnChats { a: AttnA { chunk: DOTTED, ..c.a }, ..c });
+                for (name, g, th) in [("c_soft", NA, 256), ("c_val", groups(e, 32), 32), ("c_attn_sum", NA, 256)] { s.launch(k(name), (g, n as u32), th, &c); }
+            } else {
+                for (i, &(t, pos)) in chats.iter().enumerate() {
+                    let r = first[i];
+                    let at = |p: Ptr, bytes: usize| p + (r * bytes) as Ptr;
+                    s.launch(k("d_gdn"), (NV, 1), 256, &GdnA { x: at(df, GDIM * 4), out: at(g.out, HV * 128 * 4), st: std::array::from_fn(|j| if j == 0 { from[i] } else { to.get(r + j - 1).copied().unwrap_or(0) }), t: t as i32, ..g });
+                    let mut a = AttnA { x: at(df, ADIM * 4), kv: kv[i] + (2 * KV_BLOCK) as Ptr, q: at(a.q, row), iq: at(a.iq, 2048), y: at(a.y, row), score: at(a.score, END), blocks: at(a.blocks, BEST * 4), dots: at(a.dots, AH * KEYS * 4), part: at(a.part, KEYS.div_ceil(32) * row), pos: pos as i32, t: t as i32, shift: turned(i), ..a };
+                    s.launch(k("d_attn_prep"), (N_PREP, t as u32), 256, &a);
+                    let mut e = pos + t;
+                    if e / 4 > BEST {
+                        s.launch(k(&format!("d_idx_score_t{t}")), (groups(e / 4, SCORED), 1), 32, &a);
+                        a.list = at(b[3], KEYS * 4);
+                        s.launch(k("d_choose"), (t as u32, 1), 256, &a);
+                        e = BEST * 4 + 3;
+                    }
+                    s.launch(k("a_dot"), (groups(e, 8), t as u32), 32, &AttnA { chunk: DOTTED, ..a });
+                    for (name, g, th) in [("a_soft", NA, 256), ("a_val", groups(e, 32), 32), ("d_attn_sum", NA, 256)] { s.launch(k(name), (g, t as u32), th, &a); }
+                }
+            }
+            s.sync();
+            // a short chat has a list only beside a long one, and then it holds every position: not compared
+            let long: Vec<bool> = chats.iter().flat_map(|c| vec![(c.0 + c.1) / 4 > BEST; c.0]).collect();
+            for (j, (&p, n)) in b.iter().zip(sizes).enumerate().take(4).map(|(j, x)| (j, x)).chain(from.iter().map(|p| (p, state)).chain(kv.iter().map(|p| (p, 2 * KV_BLOCK))).map(|x| (9, x))) {
+                let mut v = vec![0u32; n / 4];
+                s.copy_d2h(v.as_mut_ptr() as _, p, n);
+                s.sync();
+                if j == 3 { for (r, x) in v.chunks_mut(KEYS).enumerate() { if !long.get(r).copied().unwrap_or(false) { x.fill(0); } } }
+                out.push(v);
+            }
+            for p in b.into_iter().chain(from).chain(kv) { hip::free(p); }
+        }
+        let names = ["states", "recurrence", "attention", "lists"];
+        let differ: Vec<String> = all[0].iter().zip(&all[1]).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| names.get(i).map_or(format!("state or context {i}"), |n| n.to_string())).collect();
+        let usable = [0, 1, 2].iter().all(|&i| all[1][i].iter().any(|&v| v != 0) && all[1][i].iter().all(|&v| f32::from_bits(v).is_finite()));
+        println!("{} chats, rows and positions {chats:?}: {}", chats.len(), if !usable { "NO USABLE NUMBERS".into() } else if differ.is_empty() { "same bits".into() } else { format!("DIFFERENT: {}", differ.join(", ")) });
+        if !usable || !differ.is_empty() { bad.push(format!("{chats:?}")); }
+    }
+    for p in [df, db, drot] { hip::free(p); }
+    if bad.is_empty() { println!("chats-test: PASS"); Ok(()) } else { Err(format!("chats-test: {}", bad.join(", "))) }
 }
 
 /// `pyroclast kv-test [T]`: what the kernels write as keys and values at 8 or 4 bits (--kv int8, nvfp4, q4_0), for T made-up tokens
@@ -921,7 +1027,165 @@ pub fn search_test(pos: usize, kind: Kv) -> Result<(), String> {
 
 /// `pyroclast kq-test`: the kernels for 4-bit and 3-bit files alone, on made-up weights and without the model, compared with f64.
 pub fn kq_test() -> Result<(), String> {
-    for &sort in super::kq::Sort::ALL { println!("kernels for {}", match sort { super::kq::Sort::Four => "4-bit files", super::kq::Sort::Three => "3-bit files", super::kq::Sort::Mixed => "files with mixed experts", super::kq::Sort::Next => "Qwen3.8-Flash-Next" }); kq_test_of(sort)?; }
+    for &sort in super::kq::Sort::ALL { println!("kernels for {}", match sort { super::kq::Sort::Four => "4-bit files", super::kq::Sort::Three => "3-bit files", super::kq::Sort::Mixed => "files with mixed experts", super::kq::Sort::Next => "Qwen3.8-Flash-Next", super::kq::Sort::Any => unreachable!() }); kq_test_of(sort)?; }
+    if NEXT { Ok(()) } else { any_test() }
+}
+/// The same for files of any common formats: every format in every place that can have it.
+fn any_test() -> Result<(), String> {
+    use super::{any, kq};
+    use crate::gguf::{bf16_to_f32, f16_to_f32, f32_to_f16, BF16, F16, IQ4_NL, Q6_K, Q8_0};
+    println!("kernels for files of any common formats");
+    let module = Module::load(kq::Sort::Any.code())?;
+    let s = Stream::new();
+    let up = |v: *const u8, n: usize| { let p = hip::malloc(n); s.copy_h2d(p, v, n); s.sync(); p };
+    let floats = |p: Ptr, n: usize| { let mut v = vec![0f32; n]; s.copy_d2h(v.as_mut_ptr() as _, p, n * 4); s.sync(); v };
+    let halves = |p: Ptr, n: usize| { let mut v = vec![0u16; n]; s.copy_d2h(v.as_mut_ptr() as _, p, n * 2); s.sync(); v.iter().map(|&h| f16_to_f32(h)).collect::<Vec<f32>>() };
+    let mut fail = false;
+    let mut told = |what: &str, got: &[f32], want: &[f64], limit: f64| {
+        let (e, b) = got.iter().zip(want).fold((0f64, 0f64), |(e, b), (g, w)| (e + (*g as f64 - w).powi(2), b + w * w));
+        let e = if got.len() == want.len() { (e / b).sqrt() } else { f64::NAN };
+        let good = e < limit;
+        fail |= !good;
+        println!("  {what:60} off by {e:.1e}{}", if good { "" } else { "  <-- FAIL" });
+    };
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed >> 16 };
+    // a random matrix of n weights; where its blocks of 32 go; its values
+    let mut fill = |ty: u32, n: usize, to: [*mut u8; 4], seat: &dyn Fn(usize) -> usize| -> Vec<f32> {
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n / 256 {
+            let mut b: Vec<u8> = (0..kq::bytes(ty)).map(|_| next() as u8).collect();
+            for at in kq::halves_at(ty) { b[at..at + 2].copy_from_slice(&f32_to_f16(if ty == Q6_K { 1e-5 } else { 1e-4 } + (next() % 100) as f32 * 1e-6).to_le_bytes()); }
+            v.extend(kq::values(ty, &b));
+            unsafe { kq::store(ty, &kq::read(ty, &b), to, i, |j| seat(i * 256 + j * 32)) };
+        }
+        v
+    };
+    let mut seed3 = 1234567u64;
+    let mut rnd = || { seed3 ^= seed3 << 13; seed3 ^= seed3 >> 7; seed3 ^= seed3 << 17; ((seed3 >> 40) as f32 / 16777216.0) * 2.0 - 1.0 };
+    const N: usize = 100; // tokens of a prompt
+    let xh: Vec<u16> = (0..N * 2 * H).map(|_| f32_to_f16(rnd())).collect();
+    let xf: Vec<f32> = xh.iter().map(|&h| f16_to_f32(h)).collect();
+    let (dxh, dxf) = (up(xh.as_ptr() as _, xh.len() * 2), up(xf.as_ptr() as _, xf.len() * 4));
+    let of = |t: usize, k: usize| -> Vec<f64> { xf[t * k..(t + 1) * k].iter().map(|&v| v as f64).collect() };
+    let dot = |w: &[f32], r: usize, x: &[f64]| w[r * x.len()..(r + 1) * x.len()].iter().zip(x).map(|(a, b)| *a as f64 * b).sum::<f64>();
+    let silu = |g: f64| g / (1.0 + (-g).exp());
+    let (ey, part, us, sy, sg, inter, big) = (hip::malloc(VT * KX * XM * 4), hip::malloc(N * KX * H * 4), hip::malloc(N * H * 4), hip::malloc(N * XM * 4), up([1f32, 1.0, 1.0, 1.0, 1.0, 1.0].as_ptr() as _, 24), hip::malloc(N * KX * XM * 2), hip::malloc(VT * LOGITS * 4));
+    let gate = up(xf.as_ptr() as _, H * 4);
+    let drw = up(xh.as_ptr() as _, 2 * N * H * 2); // the router: whatever
+    assert!(2 * N >= EXPERTS / 2);
+    let router = hip::malloc(EXPERTS * H * 2);
+    s.zero(router, EXPERTS * H * 2);
+    let kinds = any::some();
+    // the last three: shared experts with 16 bits per number
+    for (i, &kind) in kinds.iter().chain(&kinds[..3]).enumerate() {
+        let (size, t) = (any::used(kind).next_multiple_of(4096), any::types(kind));
+        println!("experts with gate, up and down of types {t:?}");
+        let mut slot = vec![0u8; 2 * size]; // the first one stays empty, so that a wrong slot size shows
+        let e = unsafe { slot.as_mut_ptr().add(size) };
+        let w: Vec<Vec<f32>> = (0..3).map(|which| fill(t[which], any::N, any::parts_of(e, kind, which), &|i| any::seat(which, i))).collect();
+        // the shared expert: whole rows
+        let ts = if i < kinds.len() { any::types(kinds[(i + 4) % kinds.len()]) } else { [[F16; 3], [BF16; 3], [Q8_0, BF16, F16]][i - kinds.len()] };
+        let first = any::size(ts[0], any::N);
+        let mut sh1 = vec![0u8; first + any::size(ts[1], any::N)];
+        let mut sh2 = vec![0u8; any::size(ts[2], any::N)];
+        let mut whole = |ty: u32, to: *mut u8| -> Vec<f32> {
+            if ty != F16 && ty != BF16 { return fill(ty, any::N, kq::parts(to, any::N), &|i| i / 32); }
+            (0..any::N).map(|i| {
+                let v = f32_to_f16((i * 7919 % 2003) as f32 * 1e-5 - 0.01);
+                let v = if ty == F16 { v } else { (f16_to_f32(v).to_bits() >> 16) as u16 };
+                unsafe { (to as *mut u16).add(i).write_unaligned(v) };
+                if ty == F16 { f16_to_f32(v) } else { bf16_to_f32(v) }
+            }).collect()
+        };
+        let v = [whole(ts[0], sh1.as_mut_ptr()), whole(ts[1], unsafe { sh1.as_mut_ptr().add(first) }), whole(ts[2], sh2.as_mut_ptr())];
+        let (dsh1, dsh2, arena) = (up(sh1.as_ptr(), sh1.len()), up(sh2.as_ptr(), sh2.len()), up(slot.as_ptr(), slot.len()));
+        let (one, two) = (f32::from_bits(ts[0] | ts[1] << 5), f32::from_bits(ts[2]));
+        let middle = |w: &[Vec<f32>], x: &[f64]| (0..XM).map(|r| silu(dot(&w[0], r, x)) * dot(&w[1], r, x)).collect::<Vec<f64>>();
+        let mids: Vec<Vec<f64>> = (0..N).map(|t| middle(&w, &of(t, H))).collect();
+        let outs: Vec<Vec<f64>> = mids[..4].iter().map(|m| (0..H).map(|r| dot(&w[2], r, m)).collect()).collect();
+        // decode: token 0 has the expert at ranks 0 and 5
+        let mut route = [0u32; 1 + 3 * KX];
+        for i in 0..KX { route[1 + i] = 5; route[1 + 2 * KX + i] = if i == 0 || i == 5 { (size / 4096) as u32 } else { u32::MAX }; }
+        let r = up(route.as_ptr() as _, route.len() * 4);
+        let f = FfnA { arena, route: r, x: dxf, ey, sh: dsh2, sy, sg, us, part, scale: two, kind: kind as i32 };
+        s.copy_h2d(sy, xf.as_ptr() as _, XM * 4);
+        s.launch(module.get("d_ffn1"), (N_X1, 1), GH, &f);
+        s.launch(module.get("d_ffn2_t1"), (N_S2 + N_X2, 1), G_X, &f);
+        s.sync();
+        for k in [0, 5] {
+            told("decode, first half", &floats(ey + (k * XM * 4) as Ptr, XM), &mids[0], 1e-6);
+            told("decode, second half", &floats(part + (k * H * 4) as Ptr, H), &outs[0], 2e-6);
+        }
+        let xs = &of(0, H)[..XM];
+        told(&format!("decode, shared expert 2, type {}", ts[2]), &floats(us, H), &(0..H).map(|r| dot(&v[2], r, xs)).collect::<Vec<_>>(), 1e-6);
+        s.launch(module.get("d_ffn_a_t1"), (N_ONE + 1, 1), HG, &FfnAA { router, sh: dsh1, gate, x: dxf, logits: big, sy, sg: big + (1 << 16), rscale: 1.0, sscale: one });
+        told(&format!("decode, shared expert 1, types {}, {}", ts[0], ts[1]), &floats(sy, XM), &middle(&v, &of(0, H)), 1e-6);
+        // prompt: 100 tokens, all of them with this expert at rank 3
+        #[repr(C)] struct G { e: Ptr, off: u32, cnt: u32 }
+        let (g, tasks) = (up(&G { e: arena + size as Ptr, off: 0, cnt: N as u32 } as *const G as _, 16), up((0..N as u32).map(|t| t * KX as u32 + 3).collect::<Vec<_>>().as_ptr() as _, N * 4));
+        let a = ExpertA { groups: g, tasks, lat: dxh, inter, part, kind: kind as i32 };
+        for (k, n) in [("p_expert1", XG.0), ("p_expert2", XG.1)] { s.launch(module.get(k), (n, 1), XT.1, &a); }
+        s.sync();
+        told("prompt, first half (f16 weights and results)", &halves(inter, N * XM), &mids.concat(), 6e-4);
+        let y = floats(part, N * KX * H);
+        told("prompt, second half", &(0..4).flat_map(|t| y[(t * KX + 3) * H..(t * KX + 4) * H].to_vec()).collect::<Vec<_>>(), &outs.concat(), 6e-4);
+        s.launch(module.get("p_shared1"), (groups(2 * XM, 128), 1), 128, &PFirst { w: dsh1, x: dxh, y: inter, t: N as i32, scale: one });
+        told("prompt, shared expert 1", &halves(inter, 8 * XM), &(0..8).flat_map(|t| middle(&v, &of(t, H))).collect::<Vec<_>>(), 6e-4);
+        let mut one = vec![0f32; H];
+        unsafe { super::maths::expert(super::maths::E::new(e, super::maths::ANY + kind), &[xf.as_ptr()], &[one.as_mut_ptr()], &mut vec![]) };
+        told("processor", &one, &outs[0], 2e-6);
+        for p in [arena, r, g, tasks, dsh1, dsh2] { hip::free(p); }
+    }
+    println!("matrices");
+    for ty in any::LIST {
+        for (k, th) in [(H, 64), (2 * H, 128)] {
+            const ROWS: usize = 516; // more than whole tiles
+            let mut b = vec![0u8; kq::size(ty, ROWS * k)];
+            let v = fill(ty, ROWS * k, kq::parts(b.as_mut_ptr(), ROWS * k), &|i| i / 32);
+            let w = up(b.as_ptr(), b.len());
+            let fmt = super::model::Mat { kq: ty, ..Default::default() }.fmt();
+            for t in [1, 3, VT] {
+                s.launch(module.get(&format!("d_mulk_{k}_t{t}")), (groups(ROWS, 4), 1), th, &MulK { w, x: dxf, y: big, rows: 600, n: ROWS as i32, fmt });
+                let y = floats(big, t * 600);
+                told(&format!("decode, type {ty}, {k} columns, {t} tokens"), &(0..t).flat_map(|t| y[t * 600..t * 600 + ROWS].to_vec()).collect::<Vec<_>>(), &(0..t).flat_map(|t| { let x = of(t, k); (0..ROWS).map(|r| dot(&v, r, &x)).collect::<Vec<_>>() }).collect::<Vec<_>>(), 1e-6);
+            }
+            let (g, rows) = hip::tiles(N, ROWS);
+            s.launch(module.get("p_mul_k"), g, 128, &PMulK { w, x: dxh, y: big, t: N as i32, k: k as i32, n: ROWS as i32, stride: 600, fmt, rows: rows as i32 });
+            let y = halves(big, N * 600);
+            told(&format!("prompt, type {ty}, {k} columns"), &(0..N).flat_map(|t| y[t * 600..t * 600 + ROWS].to_vec()).collect::<Vec<_>>(), &(0..N).flat_map(|t| { let x = of(t, k); (0..ROWS).map(|r| dot(&v, r, &x)).collect::<Vec<_>>() }).collect::<Vec<_>>(), 6e-4);
+            hip::free(w);
+        }
+    }
+    println!("words");
+    let ids: [u32; 8] = [0, 1, 77, 4095, 4096, 131071, 200001, VOCAB as u32 - 1];
+    let (all, table) = (VOCAB * H, hip::malloc(VOCAB * H * 2 + 4096));
+    let table = table.next_multiple_of(4096);
+    let (dids, st, past) = (up(ids.as_ptr() as _, 32), hip::malloc(8 * WIDE * 4), hip::malloc(64));
+    for ty in any::LIST.into_iter().chain([IQ4_NL, BF16, F16]) {
+        let mut want = vec![];
+        for &id in &ids {
+            let r = id as usize;
+            if ty == BF16 || ty == F16 {
+                let v = &xh[(r % 50) * H..][..H];
+                s.copy_h2d(table + (r * H * 2) as Ptr, v.as_ptr() as _, H * 2);
+                want.extend(v.iter().map(|&h| if ty == F16 { f16_to_f32(h) } else { bf16_to_f32(h) } as f64));
+            } else {
+                let mut b = vec![0u8; kq::size(ty, H)];
+                want.extend(fill(ty, H, kq::parts(b.as_mut_ptr(), H), &|i| i / 32).into_iter().map(|v| v as f64));
+                for (from, to, n) in [(0, r * H / 2, H / 2), (kq::sc_at(H), kq::sc_at(all) + r * H / 16, H / 16), (kq::sup_at(H), kq::sup_at(all) + r * H / 64, H / 64), (kq::ext_at(H), kq::ext_at(all) + r * kq::upper(ty, H), kq::upper(ty, H))] {
+                    if n > 0 { s.copy_h2d(table + to as Ptr, b[from..].as_ptr(), n); s.sync(); }
+                }
+            }
+            s.sync();
+        }
+        s.launch(module.get("d_embed"), (ids.len() as u32, 1), (H / 32) as u32, &Embed { table: table + ty as Ptr, ids: dids, st, past });
+        let y = floats(st, 8 * WIDE);
+        for stream in [0, 3] { told(&format!("type {ty}, stream {stream}"), &(0..8).flat_map(|t| y[t * WIDE + stream * H..][..H].to_vec()).collect::<Vec<_>>(), &want, 1e-6); }
+    }
+    let _ = drw;
+    if fail { return Err("kq-test: FAIL".into()); }
+    println!("any formats: PASS");
     Ok(())
 }
 fn kq_test_of(sort: super::kq::Sort) -> Result<(), String> {
@@ -1669,6 +1933,11 @@ struct Scratch {
     join: Ptr, dst: Ptr, dkv: Ptr, // draft head: input, its own four streams, keys and values
 }
 
+/// What each chat has of its own besides its state: the draft head's keys and values, and the list of its tokens for the n-grams.
+#[derive(Default)]
+struct Own { dkv: Ptr, past: Ptr }
+impl Own { fn new(v: &mut Vram) -> Own { Own { dkv: v.get((KV_POS + SEEN) * 1024), past: v.get((1 << 20) * 4 + 4096) } } }
+
 impl Scratch {
     /// The buffers whose size is always the same.
     fn fixed(v: &mut Vram) -> Scratch {
@@ -1714,6 +1983,7 @@ impl Engine {
     fn lin(&self, g: &Gdn, n: usize) {
         let sc = &self.sc;
         if g.ba.w == 0 { return self.gemv(&g.proj, sc.xa, sc.proj, n); }
+        if self.m.sort == super::kq::Sort::Any && !(g.proj.half() && g.ba.q8() && g.ba.n == 2 * HV) { return self.one_by_one([&g.proj, &g.ba].into_iter().chain(&g.rest), n, GDIM); }
         // 8 bits, then beta and alpha as f16: files with NVFP4 experts. A K format or IQ4_XS, then f16: files with experts in i-quants
         if g.proj.q8() || g.proj.kq != 0 || !g.ba.q8() { self.gemv_to(&g.proj, sc.xa, sc.proj, n, GDIM); return self.gemv_to(&g.ba, sc.xa, sc.proj + (g.proj.n * 4) as Ptr, n, GDIM); }
         self.main.launch(self.kt.d_lin[n - 1], (groups(GDIM, 4), 1), HG, &Lin { w: g.proj.w, bw: g.ba.w, bs: g.ba.s, x: sc.xa, y: sc.proj, scale: g.proj.scale });
@@ -1722,10 +1992,22 @@ impl Engine {
         let sc = &self.sc;
         self.gemm(&g.proj, sc.xa, sc.proj, n, GDIM);
         if g.ba.w != 0 { self.gemm(&g.ba, sc.xa, sc.proj + (g.proj.n * 2) as Ptr, n, GDIM); }
+        self.more_rows(g.proj.n + g.ba.n, &g.rest, sc.xa, n, GDIM);
+    }
+    /// The rows of a projection whose tensors have different formats: what each matrix gives follows what the one before gave.
+    fn one_by_one<'a>(&self, all: impl Iterator<Item = &'a Mat>, n: usize, stride: usize) {
+        let mut at = 0;
+        for m in all.filter(|m| m.w != 0) { self.gemv_to(m, self.sc.xa, self.sc.proj + (at * 4) as Ptr, n, stride); at += m.n; }
+        debug_assert!(at == stride);
+    }
+    /// The same for a prompt, from row `at` on.
+    fn more_rows(&self, mut at: usize, rest: &[Mat], x: Ptr, n: usize, stride: usize) {
+        for m in rest.iter().filter(|m| m.w != 0) { self.gemm(m, x, self.sc.proj + (at * 2) as Ptr, n, stride); at += m.n; }
     }
     fn heads(&self, a: &Attn, n: usize) {
         let sc = &self.sc;
         if a.idx.w == 0 { return self.gemv(&a.proj, sc.xa, sc.proj, n); }
+        if self.m.sort == super::kq::Sort::Any && !(a.proj.q8() && a.idx.half() && a.proj.n == AH * 512 + 1024) { return self.one_by_one([&a.proj, &a.idx].into_iter().chain(&a.rest), n, ADIM); }
         // the queries alone (a K format or IQ4_XS), then all other rows (f16): files with experts in i-quants
         if a.proj.n == AH * 512 { self.gemv_to(&a.proj, sc.xa, sc.proj, n, ADIM); return self.gemv_to(&a.idx, sc.xa, sc.proj + (a.proj.n * 4) as Ptr, n, ADIM); }
         self.main.launch(self.kt.d_proj[n - 1], (groups(ADIM, 4), 1), HG, &Lin { w: a.idx.w, bw: a.proj.w, bs: a.proj.s, x: sc.xa, y: sc.proj, scale: a.idx.scale });
@@ -1733,6 +2015,7 @@ impl Engine {
     fn heads_many(&self, a: &Attn, x: Ptr, n: usize) {
         self.gemm(&a.proj, x, self.sc.proj, n, ADIM);
         if a.idx.w != 0 { self.gemm(&a.idx, x, self.sc.proj + (a.proj.n * 2) as Ptr, n, ADIM); }
+        self.more_rows(a.proj.n + a.idx.n, &a.rest, x, n, ADIM);
     }
     fn gemv(&self, m: &Mat, x: Ptr, y: Ptr, t: usize) { self.gemv_to(m, x, y, t, if m.n == VOCAB { LOGITS } else { m.n }) }
     /// Rows of the result lie `stride` values apart.
@@ -1740,7 +2023,9 @@ impl Engine {
         if m.kq != 0 {
             assert!(!NEXT);
             let (k, th) = match m.k { 2048 => (self.kt.d_mulk_2048, 64), 4096 => (self.kt.d_mulk_4096, 128), _ => unreachable!() };
-            return self.main.launch(k[t - 1], (groups(m.n, 4), 1), th, &MulK { w: m.w, x, y, rows: stride as i32, n: m.n as i32, fmt: m.fmt() });
+            // the draft head takes the first rows of the output head: where the parts of a matrix are depends on all of its rows
+            let all = if m.k == H && m.n == SHORT { VOCAB } else { m.n };
+            return self.main.launch(k[t - 1], (groups(m.n, 4), 1), th, &MulK { w: m.w, x, y, rows: stride as i32, n: all as i32, fmt: m.fmt() });
         }
         let (k, th) = if m.k6 { (self.kt.d_head6, HG) } else if m.k == H { (if m.q8() { self.kt.d_head } else { self.kt.d_mul_2048 }, HG) } else if m.k == AH * 256 { (if m.q8() { self.kt.d_mulq_4096 } else { self.kt.d_mul_4096 }, G_OUT) } else {
             assert!(m.k == 2 * H && m.q8());
@@ -1881,15 +2166,53 @@ impl Engine {
         }
     }
 
+    fn swap_own(&mut self, o: &mut Own) {
+        std::mem::swap(&mut self.small.dkv, &mut o.dkv);
+        std::mem::swap(&mut self.small.past, &mut o.past);
+        (self.sc.dkv, self.sc.past) = (self.small.dkv, self.small.past);
+    }
+    fn past(&self, o: &Own) -> Ptr { o.past }
     /// Where a pass leaves what the draft head wants to see of the model: the four streams after the last block.
     fn for_draft(&self) -> Ptr { self.sc.st }
-    /// The 40 blocks for `n` tokens; their final hidden states land in sc.xa.
-    fn graph(&self, ids: Ptr, pos: usize, n: usize) {
+    /// Whether one pass can serve several chats, see `Rows` in engine.rs. With a rounded chat memory they take turns.
+    fn shares(&self) -> bool { self.sk.is_none() && self.opt.kv == Kv::F16 }
+    /// Where the rows of every chat begin, and how many there are, with their first position.
+    fn each(r: &Rows) -> impl Iterator<Item = (usize, usize, usize)> + '_ { (0..r.chats()).map(|c| (r.first[c], r.first[c + 1] - r.first[c], r.pos[r.first[c]])) }
+    /// An attention for the rows of several chats, up to its result in sc.o.
+    fn attend(&self, r: &Rows, a: &Attn) {
+        let (k, s, sc, tn, end) = (self.k, self.main, &self.sc, r.n as u32, r.end());
+        let t = AttnA { stride: (end / 4).max(1) as i32, place: 0, placed: 0, shift: 0, ..self.attn_args(a, 0, r.n, 32) };
+        let mut c = AttnChats { a: t, kv: r.kv, pos: std::array::from_fn(|i| r.pos[i] as i32), shift: r.shift, mine: [0; VT] };
+        for (o, n, _) in Self::each(r) { for i in 0..n { c.mine[o + i] = i as i32; } }
+        s.launch(k.c_attn_prep, (N_PREP, tn), 256, &c);
+        let mut keys = end;
+        if end / 4 > BEST {
+            s.launch(k.c_idx_score, (groups(end / 4, SCORED), tn), 32, &c);
+            c.a.list = sc.list;
+            s.launch(k.c_choose, (tn, 1), 256, &c);
+            // very long chats: their choice takes several kernels
+            for (o, n, pos) in Self::each(r).filter(|x| (x.2 + x.1) / 4 > CHOOSE) {
+                let t = AttnA { score: t.score + (o * t.stride as usize * 4) as Ptr, blocks: t.blocks + (o * BEST * 4) as Ptr, list: sc.list + (o * KEYS * 4) as Ptr, pos: pos as i32, t: n as i32, ..t };
+                self.top_blocks(t.score, t.blocks, t.stride as usize, pos + 1, n);
+                s.launch(k.a_list, (n as u32, 1), 256, &t);
+            }
+            keys = BEST * 4 + 3;
+        }
+        s.launch(k.c_dot, (groups(keys, DOTTED as usize), tn), 32, &AttnChats { a: AttnA { chunk: DOTTED, ..c.a }, ..c });
+        s.launch(k.c_soft, (NA, tn), 256, &c);
+        s.launch(k.c_val, (groups(keys, 32), tn), 32, &c);
+        s.launch(k.c_attn_sum, (NA, tn), 256, &c);
+    }
+    /// The 40 blocks for `n` tokens; their final hidden states land in sc.xa. With `rows` they belong to several chats, and `pos` means nothing.
+    fn graph(&self, ids: Ptr, pos: usize, n: usize, rows: Option<&Rows>) {
         let m = self.m.clone();
         let (k, kt, s, sc) = (self.k, self.kt, self.main, &self.sc);
         let (step, eps, i, tn) = (self.step, m.eps, n - 1, n as u32);
         let (d_ple_rows, _) = self.ple_rows();
-        s.launch(k.d_embed, (tn, 1), (H / 32) as u32, &Embed { table: m.embed_dev, ids, st: sc.st, past: sc.past + (pos * 4) as Ptr });
+        // (first row, rows, position, list of tokens) of each chat
+        let own: Vec<(usize, usize, usize, Ptr)> = rows.map_or(vec![(0, n, pos, sc.past)], |r| Self::each(r).map(|(o, n, pos)| (o, n, pos, r.past[o])).collect());
+        let chats = rows.map(|r| ChatsA { first: std::array::from_fn(|i| r.first.get(i).copied().unwrap_or(n) as i32), chats: r.chats() as i32, from: std::array::from_fn(|i| r.from.get(i).copied().unwrap_or(0)), to: r.to });
+        for &(o, n, pos, past) in &own { s.launch(k.d_embed, (n as u32, 1), (H / 32) as u32, &Embed { table: m.embed_dev, ids: ids + (o * 4) as Ptr, st: sc.st + (o * WIDE * 4) as Ptr, past: past + (pos * 4) as Ptr }); }
         self.enter(k.d_enter, 0, n, Some(&m.blocks[0].amix), EnterA::default());
         let mut gi = 0;
         for (b, blk) in m.blocks.iter().enumerate() {
@@ -1898,12 +2221,14 @@ impl Engine {
             match &blk.mixer {
                 Mixer::Gdn(g) => {
                     self.lin(g, n);
-                    s.launch(k.d_gdn, (NV, 1), 256, &GdnA { x: sc.proj, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, out: sc.o, st: self.states_from_here(), c: (gi * CONV) as u64, s: (GDNS * CONV + gi * SSM) as u64, ring: 0, t: n as i32, eps });
+                    let x = GdnA { x: sc.proj, conv: g.conv, a: g.a, dt: g.dt, norm: g.norm, out: sc.o, st: self.states_from_here(), c: (gi * CONV) as u64, s: (GDNS * CONV + gi * SSM) as u64, ring: 0, t: n as i32, eps };
+                    if let Some(c) = chats { s.launch(k.c_gdn, (NV * c.chats as u32, 1), 256, &GdnChats { g: x, c }); } else { s.launch(k.d_gdn, (NV, 1), 256, &x); }
                     self.gemv(&g.out, sc.o, sc.um, n);
                     gi += 1;
                 }
                 Mixer::Attn(a) => {
                     self.heads(a, n);
+                    if let Some(r) = rows { self.attend(r, a); } else {
                     let mut t = self.attn_args(a, pos, n, 32);
                     let lk = self.look();
                     if let Some(sl) = self.sk.map(|sk| sk.look(self.opt.kv)) {
@@ -1912,6 +2237,7 @@ impl Engine {
                     } else {
                         s.launch(lk.d_prep, (N_PREP, tn), 256, &t);
                         self.look_up(&mut t, k.d_attn_sum, SCORED, |t, g| s.launch(lk.d_score[i], (g, 1), 32, t));
+                    }
                     }
                     self.gemv(&a.out, sc.o, sc.um, n);
                 }
@@ -1941,9 +2267,15 @@ impl Engine {
                 self.enter(k.d_enter_moe, 0, n, None, e);
                 // from the SSD: the GPU has begun with the pass, and goes on when the rows are there
                 let table = if self.near.on { self.flush(); self.near_pass(n) } else { m.ple.table };
-                s.launch(d_ple_rows, (16, tn), G_ROW, &PleRow { table, past: sc.past, y: sc.emb, pos: pos as i32, scale: m.ple.scale });
-                self.gemv(&m.ple.kv, sc.emb, sc.proj, n);
-                s.launch(k.d_ple, (4, 1), GH, &PleStep { p: self.ple_args(n), st: self.states_from_here(), off: PAST as u64, ring: 0 });
+                let per = if self.near.on { 16 * m.rows.as_ref().unwrap().row() } else { 0 }; // just the pass's rows, one token after another
+                for &(o, n, pos, past) in &own { s.launch(d_ple_rows, (16, n as u32), G_ROW, &PleRow { table: table + (o * per) as Ptr, past, y: sc.emb + (o * H * 4) as Ptr, pos: pos as i32, scale: m.ple.scale }); }
+                self.gemv_to(&m.ple.kv, sc.emb, sc.proj, n, WIDE + H);
+                if m.ple.rest.w != 0 { self.gemv_to(&m.ple.rest, sc.emb, sc.proj + (m.ple.kv.n * 4) as Ptr, n, WIDE + H); }
+                for (c, &(o, n, ..)) in own.iter().enumerate() {
+                    let st = rows.map_or_else(|| self.states_from_here(), |r| std::array::from_fn(|j| if j == 0 { r.from[c] } else { r.to.get(o + j - 1).copied().unwrap_or(0) }));
+                    let x = self.ple_args(n);
+                    s.launch(k.d_ple, (4, 1), GH, &PleStep { p: PleA { st: x.st + (o * WIDE * 4) as Ptr, kv: x.kv + (o * (WIDE + H) * 4) as Ptr, ..x }, st, off: PAST as u64, ring: 0 });
+                }
                 self.enter(k.d_enter, 0, n, Some(next), EnterA::default());
             } else { self.enter(k.d_enter_moe, 0, n, Some(next), e); }
         }
@@ -1982,14 +2314,14 @@ impl Engine {
         for layer in [3usize, 20] {
             let all: Vec<usize> = (layer * EXPERTS..(layer + 1) * EXPERTS).filter(|&e| m.store.has(e) && m.store.is_locked(e)).collect();
             let at: Vec<Ptr> = all.iter().map(|&e| hip::device_ptr(m.expert(e)).unwrap()).collect();
-            let slot = if NEXT { 4096 } else { m.slot() as Ptr }; // what a slot's number counts
+            let slot = if m.paged() { 4096 } else { m.slot() as Ptr }; // what a slot's number counts
             let base = *at.iter().min().unwrap();
             let straight = at.iter().all(|a| (a - base) % slot == 0);
             println!("  layer {layer}, {} experts, device address = RAM address: {}, one grid: {straight}", all.len(), all.iter().zip(&at).all(|(&e, &a)| m.expert(e) as Ptr == a));
             if !straight { return Err("the page-locked RAM is not one piece for the GPU".into()); }
             let q = &m.blocks[layer].moe;
             // the first VRAM slots that have room for this layer's experts, beyond the staging area
-            let own: Vec<usize> = if NEXT { (0..).filter(|&s| self.sizes.of_class(self.sizes.class(s)) >= m.size(all[0])).take(2 * KX).collect() } else { (0..2 * KX).collect() };
+            let own: Vec<usize> = if m.paged() { (0..).filter(|&s| self.sizes.of_class(self.sizes.class(s)) >= m.size(all[0])).take(2 * KX).collect() } else { (0..2 * KX).collect() };
             let mine: Vec<i32> = own.iter().map(|&s| self.sizes.number(s)).collect();
             let put = |set: usize, n: usize, slots: &[i32]| for t in 0..n { unsafe {
                 let r = to.add(set * 4096 + t * route_bytes);
@@ -2171,7 +2503,7 @@ impl Engine {
         let gid = self.sc.token + 64;
         self.main.launch(self.k.d_token, (1, 1), 1, &TokenA { token: gid, v: input });
         let (mut out, mut all) = (vec![], 1.0);
-        let mut next = (p(self.h_ids), self.last_h, c, self.pairs);
+        let mut next = (self.pair_ids(), self.last_h, c, self.pairs);
         for i in 0..most {
             let host = unsafe { &*(self.guess_at(i) as *const [AtomicU32; 2]) };
             host[0].store(u32::MAX, Release);
@@ -2194,7 +2526,7 @@ impl Engine {
     fn draft_catch_up(&mut self, input: u32) {
         if self.last_n == 0 { return; }
         let (m, c) = (self.m.clone(), self.new_pairs(input));
-        let (ids, hs, at) = (p(self.h_ids), self.last_h, self.pairs);
+        let (ids, hs, at) = (self.pair_ids(), self.last_h, self.pairs);
         self.drafting(|e| e.draft_in(m.draft.as_ref().unwrap(), ids, hs, c, at));
         self.pairs += c;
     }
@@ -2307,6 +2639,7 @@ impl Engine {
                     let table = if self.near.on { table + (o * 16 * m.rows.as_ref().unwrap().row()) as Ptr } else { table };
                     s.launch(p_ple_rows, (16, n as u32), G_ROW, &PleRow { table, past: sc.past, y: sc.emb, pos: (pos + o) as i32, scale: m.ple.scale });
                     self.gemm(&m.ple.kv, sc.emb, sc.proj, n, WIDE + H);
+                    self.more_rows(m.ple.kv.n, &[m.ple.rest], sc.emb, n, WIDE + H);
                     let a = PleA { st: sc.st + (o * WIDE * 4) as Ptr, from: from + PAST as Ptr, to: to + PAST as Ptr, ..self.ple_args(n) };
                     s.launch(k.p_ple, (4, n as u32), GH, &a);
                     s.launch(k.p_ple_conv, (32, n as u32), GH, &a);

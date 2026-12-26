@@ -32,7 +32,7 @@ impl Kv {
 /// `ssd`: whether the rarest experts may stay on the SSD: only if there is no other way (None), rather than a short context, or never.
 /// `cpu_pace`: how much longer than on the PC of the estimates (`COST`) the processor takes to read an expert, and to calculate with it;
 /// None: the engine measures it.
-pub struct Options { pub ssd: Option<bool>, pub kv_spill: usize, pub kv_window: usize, pub kv_budget: Option<usize>, pub dflash: bool, pub verify_drafts: bool, pub parallel: usize, pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub ctx_asked: bool, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
+pub struct Options { pub ssd: Option<bool>, pub kv_spill: usize, pub kv_window: usize, pub kv_budget: Option<usize>, pub dflash: bool, pub verify_drafts: bool, pub parallel: usize, pub slots: usize, pub cpu_pace: Option<(f64, f64)>, pub tail_checkpoint: bool, pub prefill_ahead: bool, pub prefill_flush_events: usize, pub prefill_stage_parts: usize, pub prefill_cpu_cost: f64, pub prefill_cpu_cost_1k: Option<f64>, pub ram: Option<usize>, pub chunk: usize, pub reserve: f64, pub card: usize, pub threads: usize, pub ctx: usize, pub ctx_asked: bool, pub swaps: usize, pub belt: Option<usize>, pub checkpoints: usize, pub park: usize, pub kv: Kv, pub guess: usize, pub copy: usize, pub bar: f32, pub memory: f32, pub profile: Option<std::path::PathBuf> }
 
 /// One full context must fit. When the scheduler enforces a smaller total
 /// than one context per slot, the remaining space can hold more experts.
@@ -165,9 +165,15 @@ pub trait Slots {
     fn settle(&mut self);
 }
 
-/// One model on one GPU. src/engine.rs implements it once per model.
+/// One of several answers that are being written: its slot, its rules, who gets the tokens (false: stop), and whether it is over.
+pub struct Pen<'a> { pub slot: usize, pub rules: Option<&'a mut Rules>, pub f: &'a mut dyn FnMut(u32) -> bool, pub over: bool }
+/// How an answer was written. A pass for several chats counts for each of them, and so do the experts it looked up.
+#[derive(Default, Clone, Copy)]
+pub struct Told { pub passes: u64, pub guesses: u64, pub right: u64, pub lookups: u64, pub cold: u64 }
+
+/// One model on one GPU, with one conversation at a time or, with --slots, several. src/engine.rs implements it once per model.
 pub trait Engine: Send {
-    fn slots(&mut self) -> Option<&mut dyn Slots> { None }
+    fn parallel_slots(&mut self) -> Option<&mut dyn Slots> { None }
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize);
     fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool);
     fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>);
@@ -211,4 +217,21 @@ pub trait Engine: Send {
     fn expert_profile(&mut self, _samples: &[Vec<u32>], _n: usize, _eos: u32) -> Result<Vec<u8>, String> { Err("this model has no routed experts".into()) }
     fn timeline(&mut self);
     fn share_test(&mut self) -> Result<String, String> { Err("this model keeps no experts in RAM".into()) }
+    // ---- several chats at once: only for engines whose `slots` is more than 1. `busy`: the slots that read or write, the oldest first.
+    fn slots(&self) -> usize { 1 }
+    /// While this is set, `write` returns after the next pass.
+    fn set_pause(&mut self, _: Arc<AtomicBool>) {}
+    /// Finds a slot for a prompt and makes it the present one; with whatever is known of the prompt already. None: there is no room now.
+    /// The second value: whether a chat came back from RAM.
+    fn seat(&mut self, _ids: &[u32], _pictures: &[(usize, Arc<Picture>)], _busy: &[usize]) -> Option<(usize, bool)> { None }
+    /// The busy slots that can go on now. If their contexts have outgrown the VRAM, the newest wait in RAM.
+    fn settle(&mut self, _busy: &[usize]) -> Vec<usize> { vec![] }
+    fn select(&mut self, _slot: usize) {}
+    /// `prepare` for the present slot, but at most about `most` tokens: (tokens known already, tokens read, whether that was all).
+    fn read(&mut self, _ids: &[u32], _most: usize) -> (usize, usize, bool) { unreachable!() }
+    fn begin(&mut self, _first: u32, _max: usize, _sp: &Sampling) {}
+    /// Goes on with these answers, until one is over or `pause` is set, or for a while.
+    fn write(&mut self, _pens: &mut [Pen]) {}
+    /// The slot is free again.
+    fn finish(&mut self, _slot: usize) -> Told { Told::default() }
 }

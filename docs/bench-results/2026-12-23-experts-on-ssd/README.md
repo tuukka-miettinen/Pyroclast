@@ -29,8 +29,8 @@ Tokens per second, three rounds each. The longest chat is 65,536 tokens in all o
 
 ## Options
 
-It starts by itself when a model does not fit otherwise. `--ssd on` also uses it to make room for chats of 65,536 tokens, `--ssd off` never uses it. In the live display it is
-"Rarest experts" on the settings page (key S). Muse Glimmer has no experts: every part of it is needed for every token, so this cannot work there.
+It starts by itself when a model does not fit otherwise. `--ssd on` also uses it to make room for chats of 65,536 tokens, `--ssd off` never uses it. On the page it is
+"Rarest experts" under Settings. Muse Glimmer has no experts: every part of it is needed for every token, so this cannot work there.
 
 ## Details
 

@@ -87,8 +87,9 @@ fn api() -> &'static Api { API.get().expect("hip::init was not called") }
 fn ck(r: i32, what: &str) {
     if r != 0 {
         let s = unsafe { CStr::from_ptr((api().hipGetErrorString)(r)) }.to_string_lossy();
+        let several = match GPU.get() { Some(g) if r == 719 && std::env::var_os("HIP_VISIBLE_DEVICES").is_none() && g.siblings > 1 => format!("\nThis PC has {} AMD graphics units. On one such PC this went away once HIP saw only the card: set the environment variable HIP_VISIBLE_DEVICES to {}.", g.siblings, g.index), _ => String::new() };
         let hint = if r == 719 && crate::mem::MUCH.load(std::sync::atomic::Ordering::Relaxed) { "\nIf this happens at every start: some PCs do not cope with so much page-locked RAM. Set the environment variable PYROCLAST_LOCK to the most GiB to\nlock, for example 16, or 0. That is slower, but the answers are as good." } else { "" };
-        panic!("HIP {what} failed: {s} ({r}){hint}");
+        panic!("HIP {what} failed: {s} ({r}){several}{hint}");
     }
 }
 fn try_ck(r: i32, what: &str) -> Result<(), String> {
@@ -97,29 +98,25 @@ fn try_ck(r: i32, what: &str) -> Result<(), String> {
     Err(format!("HIP {what}: {s} ({r})"))
 }
 
-/// Finds the ROCm folder: PYROCLAST_ROCM, a sibling SDK, or /opt/rocm on Linux.
+/// Finds the ROCm folder: PYROCLAST_ROCM, or `rocm-10.2` (Windows) / `rocm` (Linux) beside any parent folder of the program; on Linux then
+/// /opt/rocm and what HIP_PATH or ROCM_PATH name. Not so on Windows: these often name an older ROCm, and the driver brings a library that fits.
 pub fn rocm_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PYROCLAST_ROCM") { return Some(p.into()); }
-    #[cfg(windows)]
-    {
-        let exe = std::env::current_exe().ok()?;
-        exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let local = std::env::current_exe().ok().and_then(|exe| {
-            exe.ancestors().map(|a| a.join("rocm")).find(|dir| hip_libraries(dir).next().is_some())
-        });
-        local.or_else(|| Some(PathBuf::from("/opt/rocm")))
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(windows)] { exe.ancestors().map(|a| a.join("rocm-10.2")).find(|p| p.join("bin").join("amdhip64_7.dll").exists()) }
+    #[cfg(not(windows))] {
+        exe.ancestors().map(|a| a.join("rocm")).find(|p| hip_libraries(p).next().is_some())
+            .or_else(|| std::iter::once(PathBuf::from("/opt/rocm")).chain(["HIP_PATH", "ROCM_PATH"].iter().filter_map(std::env::var_os).map(PathBuf::from)).find(|p| hip_libraries(p).next().is_some()))
     }
 }
 
 /// (chip, NemoChonk's kernels, Qwen4's, probe kernels, Qwen4's for 4-bit files, Muse's, Qwen4's for files with NVFP4 experts, Qwen4's for
 /// 3-bit files, Qwen4's for files with experts in i-quants, Qwen4's for files with mixed experts, DeepSeek's), one entry per chip build.rs compiled for.
-type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
+type Code = (&'static str, &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8], &'static [u8]);
 static CODES: &[Code] = include!(concat!(env!("OUT_DIR"), "/codes.rs"));
 
-pub struct Gpu { index: i32, pub name: String, pub chip: String, pub total: usize, pub integrated: bool, pub luid: u64, pub pci: String }
+/// `siblings`: how many graphics units HIP sees, with this one.
+pub struct Gpu { index: i32, siblings: i32, pub name: String, pub chip: String, pub total: usize, pub integrated: bool, pub luid: u64, pub pci: String }
 static GPU: OnceLock<Gpu> = OnceLock::new();
 /// The graphics card in use.
 pub fn gpu() -> &'static Gpu { GPU.get().expect("hip::init was not called") }
@@ -140,7 +137,7 @@ impl Gpu {
             let b = unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, 4096) };
             let text = |at: usize| b[at..at + 256].iter().take_while(|&&c| c != 0).map(|&c| c as char).collect::<String>();
             let chip = text(1160).split(':').next().unwrap().to_string(); // without ":xnack-" and the like
-            Some(Gpu { index, name: text(0), chip, total: p[36] as usize, integrated: b[396..400] != [0; 4], luid: p[34], pci: pci_of(index) })
+            Some(Gpu { index, siblings: n, name: text(0), chip, total: p[36] as usize, integrated: b[396..400] != [0; 4], luid: p[34], pci: pci_of(index) })
         }).collect()
     }
     fn codes(&self) -> Option<&'static Code> { CODES.iter().find(|c| c.0 == self.chip) }
@@ -159,6 +156,8 @@ impl Gpu {
     pub fn qwen4i(&self) -> &'static [u8] { self.codes().unwrap().8 }
     pub fn deepseek(&self) -> &'static [u8] { self.codes().unwrap().10 }
     pub fn qwen4f(&self) -> &'static [u8] { self.codes().unwrap().11 }
+    pub fn qwen4a(&self) -> &'static [u8] { self.codes().unwrap().12 }
+    pub fn nemochonka(&self) -> &'static [u8] { self.codes().unwrap().13 }
     pub fn probe(&self) -> &'static [u8] { self.codes().unwrap().3 }
 }
 /// The card to use: the wanted one, else the largest supported one, graphics inside a processor last.
@@ -438,7 +437,7 @@ impl Module {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn g(index: i32, chip: &str, gib: usize, integrated: bool) -> Gpu { Gpu { index, name: format!("card {index}"), chip: chip.into(), total: gib << 30, integrated, luid: 0, pci: String::new() } }
+    fn g(index: i32, chip: &str, gib: usize, integrated: bool) -> Gpu { Gpu { index, siblings: 1, name: format!("card {index}"), chip: chip.into(), total: gib << 30, integrated, luid: 0, pci: String::new() } }
     #[test] fn picks_the_right_card() {
         // every chip of a full build, so that a build with PYROCLAST_CHIPS passes too
         let built = |c: &str| ["gfx103", "gfx11", "gfx12"].iter().any(|p| c.starts_with(p)) && c != "gfx1036";

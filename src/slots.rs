@@ -620,10 +620,10 @@ impl Slots for Engine {
         });
         self.save_hidden_rows();
         if same {
-            self.draw(self.sc.vocab, step, n, first, &us);
+            self.draw(self.sc.vocab, step, 0, n, first, &us);
         } else {
             for (r, l) in self.packed.iter().zip(lanes.iter()) {
-                self.draw_at(self.sc.vocab + (r.offset * LOGITS * 4) as Ptr, step, r.offset,
+                self.draw(self.sc.vocab + (r.offset * LOGITS * 4) as Ptr, step, r.offset,
                              r.len, l.sp, &us[r.offset..r.offset+r.len]);
             }
         }

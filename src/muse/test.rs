@@ -95,6 +95,35 @@ pub fn run(file: Option<&str>) -> Result<(), String> {
         if !ok { wrong += 1; }
         println!("format {ty:2} (with {ty2:2} and {ty3:2}): writing {:.0e}, narrow {:.0e}, in 3 parts {:.0e}, feed-forward {:.0e}; prompts {:.0e}, feed-forward {:.0e}; up to 8 tokens {} {}", worst[0], worst[1], worst[2], worst[4], worst[3], worst[5], if narrow == 0 { "the same bits" } else { "DIFFERENT" }, if ok { "ok" } else { "WRONG" });
     }
+    // the table of words, in every format: rows 0, 7 .. of 300
+    #[repr(C)] #[derive(Clone, Copy)] struct Words { table: Ptr, ids: Ptr, h: Ptr, plain: i32, fmt: i32, rows: i32, pad: i32 }
+    for ty in mixed::ALL {
+        const ROWS: usize = 300;
+        let (mut file, mut want) = (vec![], Vec::with_capacity(ROWS * H));
+        for _ in 0..ROWS * H / 256 { let b = mixed::made_up(ty, &mut next); want.extend(mixed::weights(ty, &b)); file.extend(b); }
+        let mut table = vec![0u8; mixed::size(ty, ROWS * H)];
+        let half = file.len() / ROWS * 100; // in two goes, as when several threads load it
+        unsafe { mixed::words(ty, &file[half..], 100, ROWS, H, table.as_mut_ptr()); mixed::words(ty, &file[..half], 0, ROWS, H, table.as_mut_ptr()); }
+        let ids: Vec<u8> = (0..43u32).flat_map(|i| (i * 7).to_le_bytes()).collect();
+        let (gt, gi, gh) = (up(&table), up(&ids), up(&vec![0u8; 43 * H * 4]));
+        let mut worst = [0f64; 2];
+        for plain in [0, 1] {
+            s.launch(m.get("m_embed_mix"), (43, 1), 256, &Words { table: gt, ids: gi, h: gh, plain, fmt: mixed::kernel_format(ty) as i32, rows: ROWS as i32, pad: 0 });
+            let mut got = vec![0f32; 43 * H];
+            s.copy_d2h(got.as_mut_ptr() as _, gh, got.len() * 4);
+            s.sync();
+            for (t, y) in got.chunks_exact(H).enumerate() {
+                let w = &want[t * 7 * H..][..H];
+                let top = w.iter().fold(0f64, |a, x| a.max(x.abs()));
+                let k = if plain == 1 { 1.0 } else { 1.0 / (w.iter().map(|x| x * x).sum::<f64>() / H as f64 + 1e-5).sqrt() };
+                for (y, w) in y.iter().zip(w) { worst[plain as usize] = worst[plain as usize].max((*y as f64 - w * k).abs() / (top * k)); }
+            }
+        }
+        for p in [gt, gi, gh] { hip::free(p); }
+        let ok = worst.iter().all(|&e| e < 1e-6);
+        if !ok { wrong += 1; }
+        println!("words in format {ty:2}: {:.0e}, normed {:.0e} {}", worst[1], worst[0], if ok { "ok" } else { "WRONG" });
+    }
     if wrong > 0 { Err(format!("{wrong} formats are wrong")) } else { println!("all right"); Ok(()) }
 }
 

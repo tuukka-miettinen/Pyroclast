@@ -1,2 +1,4 @@
 # Benchmark evidence must stay byte-identical between machines.
 docs/bench-results/** -text
+# cmd needs these line ends.
+*.bat text eol=crlf

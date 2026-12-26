@@ -2,12 +2,73 @@
 
 [← Start page](../README.md)
 
-[Programs](#programs-that-can-use-it) · [opencode](#opencode) · [Live display](#live-display) · [Start options](#start-options) · [API](#api)
+[Page in the browser](#page-in-the-browser) · [Programs](#programs-that-can-use-it) · [opencode](#opencode) · [Start options](#start-options) · [Several agents](#several-agents-at-once) · [API](#api)
+
+## Page in the browser
+
+<img src="img/page.png" width="820" alt="The Status page of Pyroclast with 4-bit Qwen4 at work: reading 5,879 and writing 433 tokens per second in total, four agents with their speeds, graphs of the last minute, what limits the speed, the load of the PC and what fills the graphics memory">
+
+On this page you get models, start and stop them, change their settings, chat, and see what Pyroclast is doing. It is part of `pyroclast.exe`: nothing else has to be installed.
+
+**To open it,** double-click `open-pyroclast.bat` or `pyroclast.exe`, or run `pyroclast ui`. Its address is `http://127.0.0.1:8090`. It also opens by itself when `pyroclast.ps1` (Windows),
+`pyroclast.sh` (Linux) or opencode, if you set it up to call one of them, starts a model, unless you have it open already. `PYROCLAST_PAGE=0` switches that off.
+
+| | |
+| --- | --- |
+| **Status** | reading and writing speed, graphs of the last minute, every agent, what limits the speed right now, how busy the PC is and what fills the graphics memory. If a model does not start, it says why |
+| **Chat** | a simple chat with the running model |
+| **Models** | the GGUF files in the folder `models` and in one more that you can name. Each says whether Pyroclast can run it, and if not, why |
+| **Get models** | the tested models, whether they fit your PC, and a search for finetunes on Hugging Face |
+| **Settings** | how a model starts: longest chat, graphics memory left for other programs, agents at once and 16 more (fewer for Muse Glimmer), each one explained. [More](#settings) |
+| **Setup** | three steps for a first start (your PC, a model, start it), and a check of the graphics card, driver, HIP library, processor, RAM and room for models. It opens by itself as long as there is no model |
+
+### Chat
+
+<img src="img/page-chat.png" width="820" alt="The Chat page: earlier chats at the side, an answer with Python code, and its speed below">
+
+Earlier chats are at the side. They are kept in the folder `chats` beside `pyroclast.ps1`, on this PC only, until you delete them. You can attach text files (code, notes, CSV, up to 4 MiB)
+and, if the model can see them, pictures. Word, Excel and PDF files cannot be read.
+
+### Get models
+
+<img src="img/page-get.png" width="820" alt="The page Get models: a search for finetunes and the tested models with their size and whether they are on this PC">
+
+- **Finetunes:** before anything large is downloaded, the first megabytes of a file are read, and the same check as at a start says whether it can run. A draft model and a picture reader
+  come along if the file has none and there is none on the PC.
+- **Downloads** can be paused, go on after a crash or a restart, and are compared with the checksum on Hugging Face. They need the program `curl`, which is part of Windows 10 and 11.
+  Files that ask for a login are not supported.
+
+### Settings
+
+The settings are kept in `settings.json` beside `pyroclast.ps1` and `pyroclast.sh`, for each model. They are the [start options](#start-options) below and count for every start from the page, from these scripts and from opencode, but not for
+`pyroclast serve`. Saving them for the running model restarts it, which takes 10 to 30 seconds. If it does not start with the new ones, the ones before come back. Options that open Pyroclast to a network are left out on purpose: they are only for the command line.
+
+### Good to know
+
+- **Closing its window stops the model.** The window that `pyroclast ui` runs in belongs to the page, and the model that was started there ends with it. Closing only the browser stops nothing.
+- **A page that a script opened** has no window. It ends by itself when no model runs and nobody has had it open for ten minutes, and a model that the script started runs on without it.
+  The page can stop and restart that one too, but not a model of another copy of Pyroclast.
+- **Only this PC can open it.** Without a desktop, for example over SSH, open it on your own PC through a tunnel: `ssh -L 8090:127.0.0.1:8090 NAME`.
+- **It has not been tried on Linux yet.** If something looks wrong there, please open an issue.
+
+| Option of `pyroclast ui` | |
+| --- | --- |
+| `--port N` | port of the page, 8090 |
+| `--browser off` | does not open the browser |
+| `--models DIR` | looks for models there too |
+| `--engine-port A,B` | ports of the engine, 8083,8082 |
+
+On Linux a script starts a model in the background and opens the page:
+
+```sh
+./pyroclast.sh start qwen4-4bit     # the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit
+./pyroclast.sh stop                 # also: status, restart
+```
 
 ## Programs that can use it
 
 <table>
-<tr><td nowrap><b>opencode</b></td><td>Tested with NemoChonk, including tools and pictures, and briefly with both Qwen4 files. Not tried with Muse Glimmer yet</td></tr>
+<tr><td nowrap><b>opencode</b></td><td>Tested with NemoChonk, including tools and pictures, with Qwen4 and with Muse Glimmer</td></tr>
 <tr><td nowrap><b>Other OpenAI-compatible apps</b></td><td>Should work with the address <code>http://127.0.0.1:8083/v1</code> and any API key</td></tr>
 <tr><td><b>Apps that need <code>/v1/completions</code> or embeddings</b></td><td>These endpoints are not offered</td></tr>
 </table>
@@ -76,35 +137,9 @@ Add this to `opencode.json` (tested with opencode 2.5.1), then pick the model th
 
 The `context` of Muse Glimmer depends on what else uses the graphics card. Pyroclast prints the real number when it starts; lower the values here if it is smaller.
 
-## Live display
-
-<img src="img/live-display.png" width="720" alt="The live display while Pyroclast writes: speed, the last minute, what limits the speed right now, the PC, the model and graphics memory">
-
-`pyroclast.ps1` (Windows) and `pyroclast.sh` (Linux) open a window that shows what Pyroclast is doing: the speed, what limits it right now, how busy the PC is and what fills the graphics
-memory. It needs Python with `psutil` (`pip install psutil`, or your distribution's `python3-psutil`) and costs no measurable speed. Closing it does not stop Pyroclast. `PYROCLAST_MONITOR=0`
-switches it off.
-
-```sh
-./pyroclast.sh start qwen4-4bit     # Linux; the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit
-./pyroclast.sh stop                 # also: status, restart
-```
-
-On Linux the window is a terminal of 108 x 39 characters with true colour. Without a desktop, for example over SSH, run `python3 tools/monitor.py` in a second terminal. The Linux version has not been tried with a real graphics card yet.
-
-If you start Pyroclast yourself (`pyroclast.exe`, `run.sh`), `python tools/monitor.py` opens it. The last speeds and the share of experts on the card are missing then: they come from the logs that the script writes.
-
-### Settings
-
-<img src="img/live-settings.png" width="720" alt="The settings page of the live display: 16 settings for Qwen4, the chosen one explained below">
-
-Press **S** in the live display to change how a model starts: longest chat, graphics memory left for other programs, old chat parts in RAM and 14 more (7 in all for Muse Glimmer). Every one has a sentence that says
-what it does. **Enter** saves them for this model and restarts it, which takes 10 to 30 seconds; if it does not start, the settings before come back. They also count when opencode starts the model.
-**R** sets everything back to automatic.
-
-They are kept in `settings.json` beside `pyroclast.ps1` and `pyroclast.sh`, which pass them on as the options below. Pyroclast must have been started by one of these scripts. Options that open Pyroclast to a network
-are left out on purpose: they are only for the command line.
-
 ## Start options
+
+For `pyroclast serve`, `chat` and the other commands. Most of them are also on the page, under [Settings](#settings).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -113,6 +148,7 @@ are left out on purpose: they are only for the command line.
 | `--gpu` | the largest supported card | which graphics card to use, by number |
 | `--prefill-cpu-cost` | measured | how expensive the processor's part of reading a prompt is taken to be. Higher: the graphics card fetches more of the missing experts instead. Without this option Pyroclast [times the processor at the start](bench-results/2026-12-22-processor-timing/README.md), which is usually best. A number switches that off: 1 stands for a Ryzen 9 9950X3D. Not for Muse; Qwen4 files with NVFP4 experts always count as 1 |
 | `--prefill-cpu-cost-1k` | off | the same per 1,024 new tokens, at most `--prefill-cpu-cost`: with 64 and 4 it is 4 up to 1K tokens, 16 at 4K and 64 from 16K on |
+| `--slots` | 1 | answers written at the same time, up to 16, for [several agents](#several-agents-at-once). Not for Muse, and not together with `--kv-spill` |
 | `--threads` | the processor's cores, at most 16 | processor threads for the experts |
 | `--simd` | the best there is | `avx2` or `avx512`: instructions for the experts on the processor |
 | `--card` | all there is | use no more graphics memory than a card with this many GiB has |
@@ -149,8 +185,34 @@ Below 1 there is little to gain, and Windows may move parts of the model to RAM,
 
 **`HIP ... failed: unspecified launch failure (719)` at the start?** [One PC](https://github.com/AlienTekOrigin/Pyroclast/issues/48) with an RX 9070 XT and 64 GB of RAM did not cope with so much page-locked
 RAM. Set the environment variable `PYROCLAST_LOCK` to the most GiB to lock, or to 0: `$env:PYROCLAST_LOCK = "0"`.
+On [a PC with graphics inside the processor](https://github.com/AlienTekOrigin/Pyroclast/issues/48) it went away once HIP saw only the card: `$env:HIP_VISIBLE_DEVICES = "1"`. The error message says which number yours has.
 
-`pyroclast.exe` without arguments lists all commands, such as `chat` for a single question without a server.
+`pyroclast help` lists all commands, such as `chat` for a single question without a server.
+
+## Several agents at once
+
+With `--slots 4`, or **Agents at once** in the settings, Pyroclast writes up to four answers at the same time. A program
+like opencode can then run several agents side by side instead of one after another. Requests beyond that wait in line.
+
+All agents share each pass through the model, so together they are faster and each one alone is slower. Tokens per second on an RX 7900 XTX, short
+questions on different topics:
+
+| Agents | NemoChonk | Qwen4, 4-bit | Qwen3.8-Flash-Next |
+| ---: | ---: | ---: | ---: |
+| 1 | 145 | 198 | 64 |
+| 2 | 204 | 299 | 77 |
+| 4 | 262 | 361 | 82 |
+| 6 | 281 | 422 | 79 |
+| 8 | 269 | 390 | |
+
+- **The text does not change.** Every agent gets what it would get alone.
+- **Long prompts** are read in portions, so the others go on writing meanwhile. Instructions that all agents share are read once.
+- **Memory** for chats is shared. If the chats outgrow the graphics card, a new one waits, or one steps aside in the middle of its answer and goes on later.
+- **More than six** take turns, six in each pass.
+- DeepSeek and chat memory with fewer bits (`--kv`) take turns too: that is no faster, but nobody waits for a long answer to end. Muse Glimmer writes one answer
+  at a time.
+
+`/stats` and the page show what each agent does. [Measurements](bench-results/2026-12-26-several-chats/README.md).
 
 ## API
 
@@ -165,7 +227,7 @@ code 503 and `"status":"loading"`; chat requests wait until it is ready.
 | `max_tokens`, `stop` | ending an answer |
 | `priority` | Integer from −100 to 100. Higher values enter first. A main agent can send 50 and let workers use the default of 0. |
 | `reasoning_effort` | `none`, `low`, `high`, `max` |
-| `reasoning_budget_tokens` | ends the model's thoughts after so many tokens, so that `max_tokens` leaves room for the answer. 0 = no thoughts, -1 = no limit. A thought cut short can make the answer worse. `thinking_budget_tokens` means the same. Not for Muse Glimmer |
+| `reasoning_budget_tokens` | ends the model's thoughts after so many tokens, so that `max_tokens` leaves room for the answer. 0 = no thoughts, -1 = no limit. A thought cut short can make the answer worse. `thinking_budget_tokens` means the same. Muse Glimmer cannot stop a thought: there it only chooses the effort (up to 512 `low`, up to 2,048 `medium`, above `high`), unless `reasoning_effort` is given |
 | `tools`, `tool_choice` | function calls |
 | `response_format` | `json_object` or `json_schema`. The model does not see the schema, so describe what you want in the prompt. Refused with error 400: `not`, `patternProperties`, `uniqueItems`, `contains`, `multipleOf`, `if`. `oneOf` counts as `anyOf`. |
 | `frequency_penalty`, `presence_penalty` | over the answer so far |
@@ -174,6 +236,10 @@ code 503 and `"status":"loading"`; chat requests wait until it is ready.
 
 Muse Glimmer also takes `medium` and `xhigh` as `reasoning_effort`; without it, it thinks at `xhigh`, as its own template does. Its makers recommend `temperature` 1.0,
 `top_p` 0.95 and `top_k` 64.
+
+**Thoughts** come as `reasoning_content`. The model remembers them only if the program sends them back with its next request, in `reasoning_content` or `reasoning` of that answer; the chat on the page does.
+
+**Changing `reasoning_effort` within a NemoChonk chat** makes it read the whole chat again, because the effort stands at the start of the prompt. After 40,000 tokens that took [one user 9 seconds](https://github.com/AlienTekOrigin/Pyroclast/issues/75).
 
 **Pictures** go into user messages or tool results as base64 `data:` URLs; links are not fetched. [What a picture costs](MODELS.md#pictures).
 

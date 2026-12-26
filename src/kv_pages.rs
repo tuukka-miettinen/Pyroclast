@@ -116,7 +116,9 @@ impl Pages {
 
 impl Engine {
     fn page_end(&self, page: usize) -> Ptr { self.arena + (self.arena_len - page * self.kvb) as Ptr }
-    fn scratch_end(&self) -> Ptr { self.page_end(self.pages.live.len()) }
+    fn scratch_end(&self) -> Ptr {
+        if self.opt.slots > 1 { self.floor() } else { self.page_end(self.pages.live.len()) }
+    }
     fn page_ptr(&self, slot: usize, logical: usize) -> Ptr {
         self.page_end(self.pages.map[slot][logical]+1)
     }
@@ -171,6 +173,16 @@ impl Engine {
     fn save_pages(&mut self) -> Vec<Arc<Vec<u8>>> {
         let count = self.tokens.len().div_ceil(KV_POS);
         let mut kv = Vec::with_capacity(count);
+        // --slots places each chat in one contiguous range, with no page table.
+        if self.opt.slots > 1 {
+            for i in 0..count {
+                let mut image = vec![0u8; self.kvb];
+                self.main.copy_d2h(image.as_mut_ptr(), self.kv_end - ((i + 1) * self.kvb) as Ptr, self.kvb);
+                kv.push(Arc::new(image));
+            }
+            self.main.sync();
+            return kv;
+        }
         // In both layouts kv[i] is the complete image of logical page i.
         // Streaming keeps index bytes in VRAM even after K/V moved to RAM.
         // Save them together so a branch can share a page without copying it.
@@ -230,6 +242,13 @@ impl Engine {
             self.first = first;
             self.stage = 0;
             self.stage_bufs = [0, 0];
+            return;
+        }
+        if self.opt.slots > 1 {
+            self.room((tokens + 1).min(self.limit()), 0);
+            for (i, image) in kv.iter().enumerate() {
+                self.main.copy_h2d(self.kv_end - ((i + 1) * self.kvb) as Ptr, image.as_ptr(), self.kvb);
+            }
             return;
         }
         let (moves, upload) = self.pages.restore(self.selected, kv, tokens);

@@ -1,0 +1,5 @@
+1 at once: 350 tokens in 1.77 s = 198 tok/s in all; each 214; guesses right 193 of 285
+2 at once: 700 tokens in 2.34 s = 299 tok/s in all; each 181, 155; guesses right 361 of 544
+4 at once: 1400 tokens in 3.88 s = 361 tok/s in all; each 97, 98, 100, 97; guesses right 222 of 326
+6 at once: 2100 tokens in 4.98 s = 422 tok/s in all; each 73, 78, 74, 75, 76, 80; guesses right 11 of 15
+8 at once: 2800 tokens in 7.18 s = 390 tok/s in all; each 67, 67, 69, 68, 53, 53, 54, 56; guesses right 178 of 260

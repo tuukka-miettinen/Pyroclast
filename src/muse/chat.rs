@@ -81,11 +81,14 @@ fn text(m: &J) -> Result<String, String> {
         Some(_) => Err("a message's content must be text or a list of parts".into()),
     }
 }
-/// The model's "reasoning strength"; 0: answer at once.
+/// The model's "reasoning strength"; 0: answer at once. A thought cannot be cut short here, so a budget in tokens (llama.cpp's page sends one:
+/// 512, 2048, 8192) only chooses the strength, and only if the request names no effort.
 fn strength(body: &J) -> Result<usize, String> {
     let kw = |k: &str| body.get("chat_template_kwargs").and_then(|x| x.get(k));
     let set = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).or_else(|| kw("reasoning_effort")).and_then(|e| e.str());
     if kw("enable_thinking").or(body.get("enable_thinking")) == Some(&J::Bool(false)) { return Ok(0); }
+    let budget = body.get("reasoning_budget_tokens").or(body.get("thinking_budget_tokens")).and_then(|n| n.num()).filter(|&n| n >= 0.0);
+    match (budget, set) { (Some(0.0), _) => return Ok(0), (Some(n), None) => return Ok(if n <= 512.0 { 8 } else if n <= 2048.0 { 32 } else { 256 }), _ => {} }
     Ok(match set.unwrap_or("xhigh") { "none" | "off" => 0, "minimal" | "low" => 8, "medium" => 32, "high" => 256, "xhigh" | "max" => 512, e => return Err(format!("reasoning_effort '{e}' is unknown: use off, low, medium, high or xhigh")) })
 }
 fn schema(f: &J) -> String {
@@ -313,6 +316,13 @@ mod tests {
         assert_eq!(c("<atem:function_calls>\n<atem:invoke name=\"f\">\n<atem:parameter name=\"path\">unfin", false), vec![]);
         assert_eq!(c("<atem:function_calls>\n<atem:invoke name=\"f\">\n<atem:parameter name=\"path\">x</atem:parameter>\n", false), vec![]);
         assert_eq!(c("no call", true), vec![]);
+    }
+    #[test] fn budgets_choose_the_strength() {
+        for (b, want) in [("{}", 512), (r#"{"thinking_budget_tokens":-1}"#, 512), (r#"{"thinking_budget_tokens":512}"#, 8), (r#"{"reasoning_budget_tokens":2048}"#, 32),
+            (r#"{"thinking_budget_tokens":8192}"#, 256), (r#"{"thinking_budget_tokens":0}"#, 0), (r#"{"thinking_budget_tokens":0,"reasoning_effort":"high"}"#, 0),
+            (r#"{"thinking_budget_tokens":512,"reasoning_effort":"xhigh"}"#, 512), (r#"{"thinking_budget_tokens":8192,"chat_template_kwargs":{"enable_thinking":false}}"#, 0)] {
+            assert_eq!(strength(&J::parse(b).unwrap()), Ok(want), "{b}");
+        }
     }
     #[test] fn recipients() {
         for (h, r) in [("assistant to=self", Some("self")), ("assistant", Some("user")), ("assistant to=get_weather ", Some("get_weather")), ("user", None), ("tool x", None)] { assert_eq!(recipient(h), r, "{h}"); }

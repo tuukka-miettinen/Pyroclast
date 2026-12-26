@@ -2,13 +2,16 @@
 use crate::hip::{self, Ptr};
 
 /// Bump allocator over 64 MiB VRAM blocks.
-pub struct Vram { cur: Ptr, left: usize, pub total: usize }
+pub struct Vram { cur: Ptr, left: usize, pub total: usize, /// only counts: nothing is taken, and what `get` returns is no address
+    pub dry: bool }
 impl Vram {
-    pub fn new() -> Vram { Vram { cur: 0, left: 0, total: 0 } }
+    pub fn new() -> Vram { Vram { cur: 0, left: 0, total: 0, dry: false } }
+    pub fn counting() -> Vram { Vram { dry: true, ..Vram::new() } }
     pub fn get(&mut self, n: usize) -> Ptr {
         let n = n.next_multiple_of(256);
-        if n >= 8 << 20 { self.total += n; return hip::malloc(n); }
-        if n > self.left { self.cur = hip::malloc(64 << 20); self.left = 64 << 20; self.total += 64 << 20; }
+        let take = |n: usize| if self.dry { 1 << 20 } else { hip::malloc(n) };
+        if n >= 8 << 20 { let p = take(n); self.total += n; return p; }
+        if n > self.left { self.cur = take(64 << 20); self.left = 64 << 20; self.total += 64 << 20; }
         let p = self.cur;
         self.cur += n as Ptr;
         self.left -= n;

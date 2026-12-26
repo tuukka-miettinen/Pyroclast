@@ -2,16 +2,68 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
-## Unreleased
+## 0.6.1 - 2026-12-26
+
+<img src="docs/img/page.png" width="600" alt="The new page in the browser with 4-bit Qwen4 at work">
+
+**New: a page in the browser**
+- [The page](docs/USAGE.md#page-in-the-browser) takes the place of the terminal window. A double-click on `open-pyroclast.bat` or `pyroclast.exe` opens it, and so does a start with `pyroclast.ps1` or `pyroclast.sh`.
+  It shows the speed with graphs of the last minute, every agent, what limits the speed, the PC and the graphics memory. It starts and stops models and changes their settings. Not tried on Linux yet.
+- **Setup:** without a model it opens with three steps: check the PC, get a model that suits it, start it.
+- **Get models:** the ten tested models, whether each fits the PC, and a search for finetunes on Hugging Face. Whether one of those can run is checked before the download, by its first megabytes.
+  Downloads can be paused, go on after a crash, and are compared with their checksum.
+- **Chat:** a simple chat that keeps earlier chats and takes pictures and text files.
+
+**New: several agents at once** ([#69](https://github.com/AlienTekOrigin/Pyroclast/issues/69))
+- With `--slots 4`, or "Agents at once" in the settings, Pyroclast [writes up to four answers at the same time](docs/USAGE.md#several-agents-at-once), at most 16. On an RX 7900 XTX six agents get 422 tokens per
+  second in total from 4-bit Qwen4 (one alone: 198) and 281 from NemoChonk (145); four get 82 from Qwen3.8-Flash-Next (64). [Measurements](docs/bench-results/2026-12-26-several-chats/README.md).
+- Each agent alone is slower than it would be by itself. If the graphics memory gets short, chats take turns. DeepSeek also takes turns instead of sharing passes, and Muse stays at one.
+  Without the option everything runs as before.
+
+**New: finetunes**
+- Any finetune of [NemoChonk Nano 95B](docs/MODELS.md#nemochonk-finetunes-and-other-files), [Qwen4 35B-A3B](docs/MODELS.md#qwen4-finetunes-and-other-files) and [Muse Glimmer 1.5 30B](docs/MODELS.md#muse-finetunes-and-other-files) in the
+  common formats, not only the listed files: `--model` takes the file. For Qwen4 the experts may have any of eleven formats from 2 to 8 bits, another mix in every layer. By their headers 101 of 104 files on
+  Hugging Face fit, about 19 did before. For NemoChonk 39 of 75 files fit; most others have experts of 1 to 3 bits in formats that are still missing.
+- One finetune each of Qwen4 and Muse Glimmer was run; the Qwen4 one is as fast as the 4-bit file of the original. The files that worked before use the same GPU code as before.
+  Measurements: [Qwen4](docs/bench-results/2026-12-26-qwen4-any-format/README.md), [NemoChonk](docs/bench-results/2026-12-26-nemochonk-any-format/README.md).
+- NemoChonk uses the draft head inside a model file if there is no other. Finetunes without a picture reader use that of another model of their family.
+
+**Easier to run**
+- ROCm is not needed to run Pyroclast on Windows, only to build it: the current graphics driver brings the library. On an RX 7900 XTX with AMD Software 26.12.1 4-bit Qwen4 writes the same text at the same speed.
+- When building, [ROCm is found](https://github.com/AlienTekOrigin/Pyroclast/issues/71) by `HIP_PATH` or `ROCM_PATH`, if it is in none of the usual folders.
+- Muse Glimmer takes a thinking budget, as llama.cpp's chat page sends for Low, Medium and High, and chooses the effort by it. By [ppkrol](https://github.com/AlienTekOrigin/Pyroclast/pull/78).
+- New setting "Draft model" (`--draft off`): more room on small cards, but much slower writing.
+- After error 719 at the start on a PC with graphics inside the processor, the message [says how to hide them](https://github.com/AlienTekOrigin/Pyroclast/issues/48).
+
+**Fixed**
+- [Pictures with Muse Glimmer on a full card](https://github.com/AlienTekOrigin/Pyroclast/issues/79): Windows moved the memory they were read in to system RAM, and a picture of 832 x 1472 pixels took 19 to 24 seconds instead of 2 to 3.
+  It is now read where the first weights of the model lie, which come back from RAM afterwards. That works at every context length, and no picture is refused for lack of graphics memory any more. Found and measured by ppkrol.
+- Muse Glimmer writes faster if the card is too full: after a prompt of 40,000 tokens the Unbound file writes 125 tokens per second instead of 85, because the chat's memory is in several pieces and Windows
+  moves less of it. [Measurements of both](docs/bench-results/2026-12-26-muse-full-card/README.md).
+- Load, clock and power are those of the graphics card also in PCs with graphics inside the processor. Found by [CodeXTF2](https://github.com/AlienTekOrigin/Pyroclast/pull/74).
+- Word tables with "ngram" in their name are found, not only those with "engram". Several Qwen4 projects with GSQ-RCO files name them that way.
+
+**Gone**
+- The terminal window (`tools/monitor.py`) and with it the need for Python. `PYROCLAST_MONITOR=0` is now `PYROCLAST_PAGE=0`. Without arguments `pyroclast` opens the page; `pyroclast help` lists the commands.
+
+With one chat the speed is that of 0.5.12: [ten models compared](docs/bench-results/2026-12-26-page-and-downloads/README.md). [More cards were tested](docs/HARDWARE.md#graphics-cards) by their owners: RX 9070 XT, RX 9060 XT, RX 7800 XT and RX 6800 XT.
+
+## 0.5.12 - 2026-12-25
 
 **Faster**
-- NemoChonk writes faster right after the start: the busiest experts are on the card before the first word (about 8% in the first round of chats on a 24 GB card, 4% with 16 GB, simulated). On cards with more than
+- NemoChonk reads very long chats faster: 23% between 284,000 and 452,000 tokens and 28% between 452,000 and 574,000 (RX 7900 XTX). For every new token it looks
+  for the 2,048 most relevant earlier positions, and that search took longer the longer the chat was. From 131,072 tokens on, a sample now gives a limit that the best 2,048 are
+  proven to reach, and everything below it is dropped at once. The choice is the same, to the last bit. RDNA 3 and 4; not measured on a real RDNA 4 card.
+  [Measurements](docs/bench-results/2026-12-25-nemochonk-deep-search/README.md).
+- NemoChonk writes 5% faster in BetterBench, 205 tokens per second, and more right after the start: the busiest experts are on the card before the first word (about 8% in the first round of chats on a 24 GB card, 4% with 16 GB, simulated). On cards with more than
   18 GB its draft head also chooses among four times as many words, which makes it 2 to 3% faster after that. The model still checks every guess, so the text is as exact as before.
   By [CodeXTF2](https://github.com/AlienTekOrigin/Pyroclast/pull/68). [Measurements](docs/bench-results/2026-12-25-nemochonk-first-words/README.md).
 
 **New**
 - DeepSeek V4.1 Flash: the attention for prompts on matrix units, which made RDNA 3 faster in 0.5.11, now also exists for RDNA 4 (RX 9000). Its results are checked, its speed is not measured yet, so it is
   off unless `PYROCLAST_MATRIX_ATTN=1` is set. [How to try it](docs/HARDWARE.md#deepseek-on-an-rx-9000-card-testers-wanted).
+
+The other models run the same code as before on RDNA 3. [Measurements](docs/bench-results/v0.5.12/README.md).
 
 ## 0.5.11 - 2026-12-25
 
@@ -126,7 +178,7 @@ The other models write the same texts and are as fast as before. All of them wer
 
 **New**
 - The live display and its settings page also run on Linux. `./pyroclast.sh start qwen4-4bit` starts a model in the background and opens the window; `stop`, `status` and `restart` do what they
-  say. Tried on Ubuntu 22.04 and 24.04 in seven terminal programs, but not yet with a real graphics card: if a number looks wrong, please open an issue. [More](docs/USAGE.md#live-display).
+  say. Tried on Ubuntu 22.04 and 24.04 in seven terminal programs, but not yet with a real graphics card: if a number looks wrong, please open an issue.
 
 Only scripts have changed: the engine is the same as in 0.5.0.
 
@@ -237,7 +289,7 @@ The answers stay the same: identical test texts with all three models on an RX 7
 - RX 6000 cards (RDNA 2) are supported experimentally, with ordinary instructions in place of the matrix units they lack. The code for RDNA 3 and 4 is the same as before.
 - First report from a real RX 6000 card: an RX 6800 XT with a Ryzen 7 5800X3D runs NemoChonk and 4-bit Qwen4. With the processor timed, it reads NemoChonk prompts at 1,574
   instead of 903 tokens per second. By maxrightgame (#26).
-- A [live display](docs/USAGE.md#live-display) for Windows: a window with the speed, what limits it right now, the PC's load and temperatures, and what fills the graphics memory.
+- A live display for Windows: a window with the speed, what limits it right now, the PC's load and temperatures, and what fills the graphics memory.
 - Qwen4: `--ple FILE` takes the word table for the layers from a file of its own, for model files that come without one, or in place of the model's.
   Besides the model's own format it can be Q8_0 or BF16, and it can stay on the SSD like any other. [More](docs/MODELS.md#a-word-table-from-another-file). By noctrex (#28).
 - Qwen4 files with NVFP4 experts, as they are made for the Ember engine (experts in NVFP4, the word table for the layers in FP8, everything else in

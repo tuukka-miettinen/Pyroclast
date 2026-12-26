@@ -5,7 +5,7 @@ Made on 2026-12-24 with `python tools/version_bench.py --only deepseek`: this ve
 
 PC: Radeon RX 7900 XTX (24 GB), Ryzen 9 9950X3D, 96 GB RAM, WD_BLACK SN850X, Windows 11, ROCm 10.2. [BetterBench](https://github.com/GGZ14/BetterBench) `--quick`:
 5 passes for each of 8 tasks at temperature 0.7, 8 prompts for each of 4 lengths, nothing reused between prompts. One run; expect a few percent of difference between runs.
-The [live display](../../USAGE.md#live-display) was open.
+The status window of that version was open.
 
 | Tokens per second | 0.5.7 | 0.5.9 | Change |
 | --- | ---: | ---: | ---: |

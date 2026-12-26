@@ -18,6 +18,8 @@ unsafe impl Send for Draft {}
 unsafe impl Sync for Draft {}
 
 impl Draft {
+    /// Whether this is a draft model for Muse Glimmer 30B: `load` can still refuse its formats.
+    pub fn fits(g: &Gguf) -> bool { g.int("dflash.embedding_length") == Some(H as i64) && matches!(g.meta.get("dflash.target_layers"), Some(Value::Ints(t)) if t.iter().map(|&x| x as usize).eq(TAPS)) }
     pub fn load(g: &Gguf, threads: usize) -> Result<Draft, String> {
         for (k, want) in [("block_count", 5), ("embedding_length", H), ("feed_forward_length", MIDDLE), ("attention.head_count", HEADS), ("attention.head_count_kv", DKEYS / HD), ("attention.key_length", HD), ("attention.sliding_window", WINDOW), ("block_size", BLOCK), ("conv_kernel_size", 2), ("conv_group_size", 16), ("selector_rank", RANK), ("selector_top_k", 16)] {
             let found = g.int(&format!("dflash.{k}"));

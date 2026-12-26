@@ -36,10 +36,15 @@ Layout:
   `src/fetch.rs` reads experts that stay on the SSD
 - `src/server.rs` OpenAI-compatible HTTP server (`/v1/chat/completions`, `/health`, `/stats`, `/props`);
   `src/prompt.rs` chat layout and tool calls; `src/tok.rs` tokenizer; `src/json.rs` JSON
+- `src/ui/` the page in the browser (`pyroclast ui`): it loads no model and never touches the card. `mod.rs` serves it and refuses everybody but the
+  page itself; `keeper.rs` the engine as a child process; `watch.rs` what `/health`, `/stats` and `/metrics` say; `hub.rs` the list of tested models, the search on Hugging Face and what belongs to a download; `jobs.rs` the queue of downloads; `fetch.rs` loads files through `curl` and checks them; `chats.rs` keeps the chats, one file each; `models.rs` finds GGUF files, and its
+  `check` alone decides from the header whether one can run; `sensors.rs` reads the card and the processor, `insight.rs` says what limits the speed,
+  `settings.rs` has the options. `page/` is built into the program; nothing is loaded from elsewhere. Without a card: set
+  `PYROCLAST_UI_ENGINE` to another program that answers like the engine
 - `src/grammar.rs` answers that must be JSON (schema to byte rules); `src/picture.rs` pictures: opening, cutting up, the picture reader
 - `kernels/nemochonk.cpp`, `kernels/qwen4.cpp` (sharing `gemv.h`, `gemm.h`, `tiles.h`, `sample.h`; compiled five times: 8-bit files, `-DK4`
-  4-bit files, `-DK4 -DK3` 3-bit files, `-DK4 -DKM` files with mixed experts (Qwen4 Unbound), `-DNV4` NVFP4 files, `-DIQ` files with i-quants), `kernels/probe.cpp` HIP kernels, compiled by `build.rs` with the ROCm 10.2 in `..\rocm-10.2`
-  (override with `PYROCLAST_ROCM`) once per chip: RDNA 2 (gfx1030 to 1032), 3 (gfx1100 to 1103), 3.5 (gfx1150 to 1153), 4 (gfx1200, 1201).
+  4-bit files, `-DK4 -DK3` 3-bit files, `-DK4 -DKM` files with mixed experts (Qwen4 Unbound), `-DNV4` NVFP4 files, `-DIQ` files with i-quants, `-DK4 -DANY` finetunes and other files in any common formats, see `kernels/any.h`), `kernels/probe.cpp` HIP kernels, compiled by `build.rs` with the ROCm 10.2 in `..\rocm-10.2`
+  (override with `PYROCLAST_ROCM`; without that folder also what `HIP_PATH` or `ROCM_PATH` name) once per chip: RDNA 2 (gfx1030 to 1032), 3 (gfx1100 to 1103), 3.5 (gfx1150 to 1153), 4 (gfx1200, 1201).
   `src/hip.rs` picks the card and its code. What differs on RDNA 4 is behind `RDNA4` in `kernels/prelude.h`,
   what replaces the matrix units on RDNA 2 behind `RDNA2` (`mmuls`)
 - `tools/server_test.py` checks a running server from outside; `tools/bench.py` the standard benchmark
@@ -58,6 +63,12 @@ Rules of the road:
 - `--kv int8|nvfp4|q4_0` is the one place where precision is given up, for 1.7 times the context (8 bits) or 2.6 times (4 bits): only when
   asked for, never the default, and said at the start. The kernels must write exactly what `kvq.rs` writes (`kv-test`) and read it as it is
   (`attn-test --kv`, also with `PYROCLAST_ATTN_OUTLIERS=1`).
+- Qwen4 files take the kernels made for their few formats first and `-DANY` only if none fit (`Model::way`, which plans the whole load without a card). `PYROCLAST_ANY=1` sends every
+  Qwen4 file through `-DANY`: `same` and `bench` must then give the same quality and speed. In `any.h` a format is chosen once before a loop, never inside it: that cost 5 to 14%.
+- NemoChonk has the same pair: `nemochonk.cpp` for MXFP4 experts with Q8_0 matrices, and with `-DANY` (`anyx.h`, `src/nemochonk/any.rs`) for everything else. `PYROCLAST_ANY=1` sends every file there,
+  `PYROCLAST_ANY=mix` also turns the MXFP4 experts into other formats without changing a number. Never index an array of registers with a number known only at run time: it goes to scratch memory, six
+  times as slow.
+- `Model::fits` (NemoChonk) and `Model::formats` (Qwen4) answer from the header alone whether a file can run. The page in the browser asks them; keep them free of reads and of the card.
 - `COST` in the `experts.rs` files (how long the processor takes for an expert of a prompt) holds for the Ryzen 9 9950X3D. `time_cpu` in `engine.rs` times
   the processor at the start and scales it, by `TIMED`, what the same function finds on that PC. After a change to the CPU kernels measure `TIMED` again:
   `PYROCLAST_PACE=1` prints it.
@@ -128,6 +139,10 @@ Rules of the road:
   first piece, or the GPU waits for answers nobody is working on. Experts that return after a prompt (`rebalance`) arrive while the
   answer is being written: whatever touches slots or the table calls `finish_swap` first.
 - NemoChonk's `p_expert*` and `p_expert*_wide` must give the same bits (compare `logits` files of a prompt over 4,096 tokens).
+- Several chats in a pass (`--slots`, `together` in `src/engine.rs`): the kernels for that begin with `c_` and share their bodies with those for one chat through
+  headers that are included twice (`gdp.h`, `attend.h`, `gdn.h`, `lookup.h`), so that the latter stay what they are. `chats-test` compares both, bit for bit;
+  `same --slots 4` compares whole texts (Flash-Next needs `PYROCLAST_SHARE=0` for that: who calculates an expert depends on how many are missing).
+  `tools/server_test.py --only-slots` with `serve --slots 4 --card 12` covers cancelling, queueing, pictures and chats that outgrow the card
 - Before calling a change done: `cargo test --release`, `python tools/server_test.py` against a
   running server, and `tools\run.ps1 "same --at 5000" 150` with the server stopped.
 

@@ -2,6 +2,7 @@
 // more with the sizes in sizes.rs. `NEXT` marks the few places where more than a size differs.
 #![allow(dead_code)]
 pub mod chat;
+#[path = "../qwen4/any.rs"] pub mod any;
 #[path = "../qwen4/avx2.rs"] mod avx2;
 #[path = "../qwen4/avx512.rs"] mod avx512;
 #[path = "../qwen4/experts.rs"] pub mod experts;

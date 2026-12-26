@@ -35,6 +35,7 @@ pub const F32: u32 = 0;
 pub const F16: u32 = 1;
 pub const Q4_0: u32 = 2;
 pub const Q4_1: u32 = 3;
+pub const Q5_0: u32 = 6; // 32 weights: an f16 scale, the fifth bits, then 4 bits each
 pub const Q5_1: u32 = 7; // 32 weights: an f16 scale, an f16 to add, the fifth bits, then 4 bits each
 pub const Q8_0: u32 = 8;
 pub const Q2_K: u32 = 10;
@@ -61,7 +62,7 @@ impl Tensor {
     pub fn count(&self) -> usize { self.dims.iter().product() }
     /// Bytes of `n` consecutive elements (a multiple of the block size).
     pub fn try_bytes_of(&self, n: usize) -> Option<usize> {
-        Some(match self.ty { F32 => n * 4, F16 | BF16 => n * 2, Q8_0 => n / 32 * 34, Q4_1 => n / 32 * 20, Q5_1 => n / 32 * 24, MXFP4 => n / 32 * 17, NVFP4 => n / 64 * 36, F8 => n, Q4_K => n / 256 * 144, Q5_K => n / 256 * 176, Q6_K => n / 256 * 210, Q4_0 | IQ4_NL => n / 32 * 18,
+        Some(match self.ty { F32 => n * 4, F16 | BF16 => n * 2, Q8_0 => n / 32 * 34, Q4_1 => n / 32 * 20, Q5_0 => n / 32 * 22, Q5_1 => n / 32 * 24, MXFP4 => n / 32 * 17, NVFP4 => n / 64 * 36, F8 => n, Q4_K => n / 256 * 144, Q5_K => n / 256 * 176, Q6_K => n / 256 * 210, Q4_0 | IQ4_NL => n / 32 * 18,
             Q2_K => n / 256 * 84, Q3_K => n / 256 * 110, Q2_0 => n / 64 * 18, IQ1_S => n / 256 * 50,
             IQ1_M => n / 256 * 56, IQ2_XXS => n / 256 * 66, IQ2_XS => n / 256 * 74, IQ2_S => n / 256 * 82, IQ3_XXS => n / 256 * 98, IQ3_S => n / 256 * 110, IQ4_XS => n / 256 * 136, _ => return None })
     }
@@ -129,9 +130,11 @@ impl Rd<'_> {
 }
 
 /// One GGUF v3 file only, without the other parts of a split model: the file, its metadata, its tensors.
-fn open_one(path: &Path) -> Result<(File, HashMap<String, Value>, Vec<Tensor>), String> {
+fn open_one(path: &Path) -> Result<(File, HashMap<String, Value>, Vec<Tensor>), String> { open_part(path, None) }
+/// The same for a file of which only the beginning is there. `whole`: the size it has when it is complete.
+fn open_part(path: &Path, whole: Option<u64>) -> Result<(File, HashMap<String, Value>, Vec<Tensor>), String> {
     let f = open_raw(path, false).map_err(|e| format!("{}: {e}", path.display()))?;
-    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    let size = match whole { Some(n) => n, None => f.metadata().map_err(|e| e.to_string())?.len() };
     let mut r = Rd::new(&f);
     if r.bytes(4)? != b"GGUF" || r.u32()? != 3 { return Err(format!("{}: not a GGUF v3 file", path.display())); }
     let (nt, nk) = (r.u64()?, r.u64()?);
@@ -170,13 +173,17 @@ fn ple_only(path: &Path) -> bool {
 
 /// The formats of n-gram tables that some kind of model can use.
 pub fn is_table(ty: u32) -> bool { matches!(ty, IQ4_NL | Q8_0 | BF16 | F8) }
-/// A separate n-gram table for a model that has none, or one in a format that cannot be used: a file with "engram" in its name (*.gguf or
-/// *.gguf_file) in the model's folder, in a folder engram there, or the same one folder up.
+/// Those that Qwen4 35B-A3B can use besides, see qwen4/any.rs.
+pub fn is_more_table(ty: u32) -> bool { matches!(ty, Q4_0 | Q4_1 | Q5_0 | Q5_1 | F16) }
+/// Whether a file is called an n-gram table: some makers write engram, others ngram, which is in both.
+pub fn is_table_name(name: &str) -> bool { name.to_lowercase().contains("ngram") }
+/// A separate n-gram table for a model that has none, or one in a format that cannot be used: a file with such a name (*.gguf or
+/// *.gguf_file) in the model's folder, in a folder engram or ngram there, or the same one folder up.
 pub fn table_near(dir: &Path) -> Option<PathBuf> {
     let up = dir.parent().unwrap_or(dir);
-    for d in [dir.to_path_buf(), dir.join("engram"), up.to_path_buf(), up.join("engram")] {
+    for d in [dir.to_path_buf(), dir.join("engram"), dir.join("ngram"), up.to_path_buf(), up.join("engram"), up.join("ngram")] {
         let Ok(list) = std::fs::read_dir(d) else { continue };
-        let mut v: Vec<PathBuf> = list.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| { let n = name_of(p).to_lowercase(); n.contains("engram") && (n.ends_with(".gguf") || n.ends_with(".gguf_file")) }).collect();
+        let mut v: Vec<PathBuf> = list.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| { let n = name_of(p).to_lowercase(); is_table_name(&n) && (n.ends_with(".gguf") || n.ends_with(".gguf_file")) }).collect();
         v.sort();
         if let Some(p) = v.into_iter().find(|p| open_one(p).is_ok_and(|(_, _, t)| t.iter().any(|t| t.name == "per_layer_token_embd.weight" && is_table(t.ty)))) { return Some(p); }
     }
@@ -186,6 +193,22 @@ pub fn table_near(dir: &Path) -> Option<PathBuf> {
 /// Files that lie beside a model without being part of it: draft models and picture readers.
 pub fn is_draft(name: &str) -> bool { let n = name.to_lowercase(); n.starts_with("mtp") || n.starts_with("dspark") || n.starts_with("dflash") || n.ends_with("-dflash.gguf") }
 pub fn is_companion(name: &str) -> bool { is_draft(name) || name.to_lowercase().contains("mmproj") }
+/// A draft model (or a picture reader) for the model in `dir`: a file whose name `is` one, in that folder or, if there is none, in the folder of another model
+/// that lies in the same `models` folder and that `fits`. Finetunes rarely come with one, and that of the model they were made from still
+/// guesses well. What it guesses is checked, so it changes how fast the text comes and not the text.
+pub fn draft_near(dir: &Path, is: impl Fn(&str) -> bool, fits: impl Fn(&Gguf) -> bool) -> Option<PathBuf> {
+    let list = |d: &Path| -> Vec<PathBuf> { let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).collect(); v.sort(); v };
+    let drafts = |d: &Path| -> Vec<PathBuf> { list(d).into_iter().filter(|p| { let n = name_of(p); n.ends_with(".gguf") && is(&n) }).collect() };
+    if let Some(p) = drafts(dir).into_iter().next() { return Some(p); }
+    let models = dir.ancestors().skip(1).take(3).find(|d| name_of(d).eq_ignore_ascii_case("models")).or(dir.parent())?;
+    let folders: Vec<PathBuf> = list(models).into_iter().filter(|p| p.is_dir()).flat_map(|d| { let inner: Vec<PathBuf> = list(&d).into_iter().filter(|p| p.is_dir()).collect(); std::iter::once(d).chain(inner) }).collect();
+    // the folder whose name begins most like this one's comes first
+    let mine = dir.strip_prefix(models).map_or(String::new(), |p| p.to_string_lossy().to_lowercase());
+    let alike = |d: &Path| d.strip_prefix(models).map_or(0, |p| p.to_string_lossy().to_lowercase().chars().zip(mine.chars()).take_while(|(a, b)| a == b).count());
+    let mut found: Vec<(usize, PathBuf)> = folders.iter().flat_map(|d| { let n = alike(d); drafts(d).into_iter().map(move |p| (n, p)) }).collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.into_iter().map(|f| f.1).find(|p| Gguf::open(p).is_ok_and(|g| fits(&g)))
+}
 fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
 /// A split GGUF groups files with the same model name and total part count.
@@ -222,11 +245,15 @@ fn shards(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 impl Gguf {
-    pub fn open(path: &Path) -> Result<Gguf, String> {
-        let list = shards(path)?;
-        let mut g = Gguf { meta: HashMap::new(), tensors: HashMap::new(), files: vec![], paths: list.clone(), dir: list[0].parent().unwrap().into() };
-        for (fi, p) in list.iter().enumerate() {
-            let (f, meta, tensors) = open_one(p)?;
+    pub fn open(path: &Path) -> Result<Gguf, String> { Gguf::of(shards(path)?.into_iter().map(|p| (p, None)).collect()) }
+    /// A model of which only the beginnings of its files are here, each with the size of the whole file: enough to say whether it can run,
+    /// not to load it.
+    pub fn beginnings(list: Vec<(PathBuf, u64)>) -> Result<Gguf, String> { Gguf::of(list.into_iter().map(|(p, n)| (p, Some(n))).collect()) }
+    fn of(list: Vec<(PathBuf, Option<u64>)>) -> Result<Gguf, String> {
+        let first = list.first().ok_or("no file")?;
+        let mut g = Gguf { meta: HashMap::new(), tensors: HashMap::new(), files: vec![], paths: list.iter().map(|p| p.0.clone()).collect(), dir: first.0.parent().unwrap().into() };
+        for (fi, (p, whole)) in list.iter().enumerate() {
+            let (f, meta, tensors) = open_part(p, *whole)?;
             for (k, v) in meta { g.meta.entry(k).or_insert(v); }
             for mut t in tensors {
                 t.file = fi;
@@ -256,6 +283,9 @@ impl Gguf {
         self.paths.push(path.into());
         Ok(())
     }
+    /// A file of which only the list of tensors is known, for tests.
+    #[cfg(test)]
+    pub fn listed(list: Vec<Tensor>) -> Gguf { Gguf { meta: HashMap::new(), tensors: list.into_iter().map(|t| (t.name.clone(), t)).collect(), files: vec![], paths: vec![], dir: PathBuf::new() } }
     pub fn int(&self, k: &str) -> Option<i64> { match self.meta.get(k) { Some(Value::Int(i)) => Some(*i), _ => None } }
     pub fn tensor(&self, name: &str) -> Result<&Tensor, String> { self.tensors.get(name).ok_or_else(|| format!("the model has no tensor {name}")) }
 

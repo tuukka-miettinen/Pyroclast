@@ -449,6 +449,34 @@ KERNEL WG(128) void p_mix_ffn(FormatArgs a) {
                 }
     });
 }
+// Tokens from a table in RAM in any of the formats, normed unless `plain`. The table has the four parts of a matrix, but row by row.
+struct EmbedMixArgs { const u8* table; const u32* ids; f32* h; i32 plain, fmt, rows; };
+KERNEL WG(256) void m_embed_mix(EmbedMixArgs a) {
+    LDS f32 r[8];
+    const int t = gid(), l = tid();
+    f32 v[32];
+#pragma unroll
+    for (int i = 0; i < 32; ++i) v[i] = 0;
+    if (l < LANES) with_format(a.fmt, [&](auto f) {
+        constexpr int F = decltype(f)::FMT;
+        const i64 b = (i64)a.ids[t] * LANES + l;
+        MixRaw o;
+        mix_load<F, false>(o, a.table, (i64)a.rows * WIDE, b, b >> 3, 0, 0);
+        const MixScale s = mix_scale<F>(o);
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            f16x2 w[4];
+            mix_eight<F, false>(o, s.signs, e >> 1, e & 1, w, FarBook<F>());
+#pragma unroll
+            for (int i = 0; i < 8; ++i) v[e * 8 + i] = s.a[e >> 1] * (f32)w[i >> 1][i & 1] - s.c[e >> 1];
+        }
+    });
+    f32 k = rsqrt(mean_square(r, [&](int i) { return v[i]; }) + 1e-5f);
+    if (a.plain) k = 1;
+    if (l < LANES)
+#pragma unroll
+        for (int i = 0; i < 32; ++i) a.h[(i64)t * WIDE + l * 32 + i] = v[i] * k;
+}
 // Tokens from a BF16 table in RAM, normed unless `plain`.
 KERNEL WG(256) void m_embed_bf16(EmbedArgs a) {
     LDS f32 r[8];

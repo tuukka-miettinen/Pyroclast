@@ -15,7 +15,7 @@ use crate::grammar::Rules;
 use crate::hip::{self, Event, Ferry, Kernel, Module, Ptr, Relay, Stream};
 use super::eyes::Eyes;
 use crate::picture::{Picture, Reader};
-use crate::run::{Kv, Options, Penalty, Sampling, Stats};
+use crate::run::{Kv, Options, Pen, Penalty, Sampling, Stats};
 use crate::store::Sizes;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
@@ -26,6 +26,7 @@ const KV_POS: usize = 4096;
 const ALL: usize = (MOE + 1) * EXPERTS; // the model's experts, then the draft head's
 const PCIE: f64 = 128.0 / 3342336.0; // microseconds per byte
 const AHEAD: u64 = 2;
+const SURE: f32 = 0.75; // how often a guess of the draft head has to be right to count as sure, see Pays
 const CONV_T: usize = 8; // tokens per group of p_conv
 const SUB: usize = 2048; // prefill tokens per mixer pass
 const TASKS: usize = 16384; // routed (token, expert) pairs per prefill batch
@@ -135,6 +136,36 @@ fn pairs(want: Vec<(f32, usize)>, have: Vec<(f32, usize)>, sizes: &Sizes, class:
     want.into_iter().filter_map(|w| of[class(w.1) as usize].pop_front().map(|h| (w, h))).collect()
 }
 
+/// Which guesses go into a pass that several chats share: none of the draft head's, those it is sure of, or all. A guess takes a row, and in
+/// a shared pass a row costs more than for one chat, because its experts are rarely those of the others. What pays depends on the PC and
+/// on the texts, so it is measured: tokens and milliseconds of the latest rounds for each way.
+#[derive(Clone, Copy)]
+struct Pays { sums: [(f32, f32); 3], round: u32, known: bool }
+impl Pays {
+    /// Before anything is known: all guesses pay for two chats, none for more.
+    fn new(chats: usize) -> Pays { let k = chats.max(1) as f32 * 20.0; Pays { sums: if chats < 3 { [(k * 0.95, k), (k * 0.98, k), (k, k)] } else { [(k, k), (k * 0.98, k), (k * 0.95, k)] }, round: 0, known: false } }
+    fn best(&self) -> usize { (0..3).max_by(|&a, &b| (self.sums[a].0 / self.sums[a].1).total_cmp(&(self.sums[b].0 / self.sums[b].1))).unwrap() }
+    /// The way for the next round: the best one, and now and then one of the others for a few rounds, to see whether that is still so.
+    fn next(&mut self) -> usize {
+        self.round += 1;
+        match self.round % 160 { 20..=25 => (self.best() + 1) % 3, 100..=105 => (self.best() + 2) % 3, _ => self.best() }
+    }
+    fn learn(&mut self, way: usize, tokens: usize, ms: f32) {
+        // the first real numbers replace the assumption, which is in no real unit
+        if !std::mem::replace(&mut self.known, true) { let k = ms / tokens as f32; for x in &mut self.sums { x.1 *= k; } }
+        let x = &mut self.sums[way];
+        *x = (x.0 * 0.98 + tokens as f32, x.1 * 0.98 + ms);
+    }
+}
+/// Whether the kernels can draw for both in one launch.
+fn same_draw(a: &Sampling, b: &Sampling) -> bool { (a.temp, a.top_p, a.min_p, a.top_k, a.penalty.repeat) == (b.temp, b.top_p, b.min_p, b.top_k, b.penalty.repeat) }
+/// One random number per position, so the text does not depend on how it was cut into passes.
+fn uniform(seed: u64, pos: usize) -> f32 {
+    let mut x = (seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_add((pos as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (((x ^ (x >> 31)) >> 40) as f32 + 0.5) / 16777216.0
+}
 /// Shared with the service thread that computes cold experts for decode.
 pub struct Timeline { pub gap: [f64; MOE], pub reply: [f64; MOE], pub cold: [u32; MOE], pub helped: u64, pub n: u32, pub launch: f64, pub launches: u32, pub worst: Vec<(f64, u32, usize, f64)> }
 /// How the GPU helps the CPU with experts that are not in VRAM (d_route_share): where it finds them in RAM, and what one costs, in us.
@@ -148,6 +179,44 @@ enum Swap { Saving, Retired(u64), Copying }
 /// and where their bytes wait if the GPU cannot write there. `ev`: what the copy queue is doing for them is done.
 struct Moves { at: Swap, ev: Event, bounce: *mut u8, moving: Vec<(usize, usize)>, saving: Vec<(usize, u32, *mut u8)> }
 include!("checkpoints.rs");
+/// What belongs to one chat. With several (--slots), the present one's is in the engine's own fields, and `exchange` swaps them; only
+/// what follows `held` is kept here for all of them.
+struct Chat {
+    tokens: Vec<u32>, marks: Vec<Checkpoint>, state: Ptr, own: Own,
+    look: Lookup, last_h: Ptr, last_n: usize, pairs: usize, lead: Option<u32>, passing: usize, splits: Vec<usize>, pictures: Vec<(usize, Arc<Picture>)>, placed: (Ptr, i32, i32), cancel: Arc<AtomicBool>,
+    held: usize, // blocks of 4096 positions it has at the end of the arena; the chats lie there one below the other
+    kv_end: Ptr,
+    shown: Ptr,  // room for what the draft head has yet to see, while other chats have their passes
+    goal: usize, // blocks it needs for the prompt that is being read
+    used: Instant,
+    wrote: u64,  // when it last had a turn, by Engine::clock
+    answer: Option<Writing>,
+    away: Option<Vec<u8>>, // its context, if it had to give way in the middle of its answer
+}
+impl Chat {
+    fn new(state: Ptr, own: Own, kv_end: Ptr, shown: Ptr) -> Chat { Chat { tokens: vec![], marks: vec![], state, own, look: Lookup::default(), last_h: 0, last_n: 0, pairs: 0, lead: None, passing: 0, splits: vec![], pictures: vec![], placed: (0, 0, 0), cancel: Arc::default(), held: 0, kv_end, shown, goal: 0, used: Instant::now(), wrote: 0, answer: None, away: None } }
+}
+/// Positions that an answer has at least before its context has to grow.
+const AMPLE: usize = 64;
+/// Passes per turn if there are more chats than go together.
+const TURN: usize = 12;
+/// Most chats in one pass. More rows need more different experts, and most of those that are not in VRAM cost the processor their full time.
+const CROWD: usize = 6;
+/// Seconds after which an idle chat makes room for experts while others are at work.
+const IDLE: u64 = 60;
+/// An answer that is being written: what is needed to go on with it.
+struct Writing { input: u32, left: usize, sp: Sampling, repeats: Option<Repeats>, begun: bool, over: bool, told: crate::run::Told }
+impl Writing { fn new(first: u32, max: usize, sp: &Sampling) -> Writing { Writing { input: first, left: max, sp: *sp, repeats: None, begun: false, over: false, told: Default::default() } } }
+/// A pass for several chats: chat i has the rows first[i] to first[i + 1] - 1. `from`: its state before them; `to`: where the state after
+/// each row goes; `kv`, `pos`, `past`: each row's cache, position and list of tokens.
+#[allow(dead_code)]
+struct Rows { n: usize, first: Vec<usize>, from: Vec<Ptr>, to: [Ptr; VT], kv: [Ptr; VT], pos: [usize; VT], past: [Ptr; VT], shift: [i32; VT] }
+#[allow(dead_code)]
+impl Rows {
+    fn chats(&self) -> usize { self.first.len() - 1 }
+    /// The position after the last row of the longest chat.
+    fn end(&self) -> usize { self.pos[..self.n].iter().max().unwrap() + 1 }
+}
 /// A conversation set aside in RAM: its context, its recurrent state and the newest checkpoints, bit for bit.
 struct Parked {
     tokens: Vec<u32>, kv: Vec<Arc<Vec<u8>>>, state: Arc<Vec<u8>>,
@@ -206,13 +275,11 @@ impl Repeats {
 include!("slots.rs");
 include!("kv_pages.rs");
 
-fn uniform(seed: u64, pos: usize) -> f32 {
-    let mut x = (seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_add((pos as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (((x ^ (x >> 31)) >> 40) as f32 + 0.5) / 16777216.0
+fn grab(main: Stream, from: Ptr, n: usize) -> Vec<u8> {
+    let mut v = vec![0; n];
+    if n > 0 { main.copy_d2h(v.as_mut_ptr(), from, n); main.sync(); }
+    v
 }
-
 
 pub struct Engine {
     peers: Vec<Option<Peer>>, // the selected slot is in the engine fields
@@ -280,6 +347,11 @@ pub struct Engine {
     spare: Vec<*mut u8>,
     parked: Vec<Parked>,
     passing: usize,      // tokens at the end of the next prompt that the prompt after it will not have (0 or 2)
+    chats: Vec<Chat>,    // one per slot
+    cur: usize,          // the present one, whose entry above waits empty
+    ids_at: usize,       // where `new_pairs` puts its ids: several chats' may be on their way at once
+    pays: [Pays; VT + 1],
+    pause: Option<Arc<AtomicBool>>, // several slots: something else wants a turn
     lead: Option<u32>,   // the first of them, which `prepare` leaves for the first pass of `generate`
     splits: Vec<usize>,  // positions of the next prompt to keep a checkpoint at
     clock: u64,          // counts conversation switches, to find the oldest one
@@ -453,6 +525,9 @@ impl Engine {
         let pages = Pages::new(tables, page_stride);
         let prompt_state = if opt.parallel > 1 { v.get(STATE) } else { 0 };
         let peers = (0..opt.parallel).map(|i| (i != 0).then(|| Peer::new(&mut v, main))).collect();
+        if opt.kv_spill > 0 && opt.slots > 1 { eprintln!("  --slots {}: not together with --kv-spill; one chat at a time", opt.slots); opt.slots = 1; }
+        let more: Vec<(Ptr, Own)> = (1..opt.slots).map(|_| { let s = v.get(STATE); main.zero(s, STATE); (s, Own::new(&mut v)) }).collect();
+        let shown: Vec<Ptr> = (0..opt.slots).map(|_| if opt.slots > 1 { v.get((VT * SHOWN).next_multiple_of(4096)) } else { 0 }).collect();
         let table = v.get(ALL * 4 + FORESEEN);
         main.sync();
 
@@ -557,7 +632,7 @@ impl Engine {
             first.extend(mine.iter().copied().zip(at.iter().copied()));
             if held == m.all() { continue; }
             // never the draft head's
-            let hold = at.len() + m.places().count(class, places) - sizes.spare_of() - if class == 0 { m.all() - MOE * EXPERTS } else { 0 };
+            let hold = at.len() + m.places().count(class, places) - sizes.spare_of() - if m.all() > MOE * EXPERTS && class == m.class(MOE * EXPERTS) { EXPERTS } else { 0 };
             for &e in mine.iter().skip(hold) { skip[e] = true; }
         }
         held = m.all() - skip.iter().filter(|&&s| s).count();
@@ -574,12 +649,13 @@ impl Engine {
             target: AtomicU32::new(0), reset: Mutex::new(None), done: AtomicU32::new(0), memory: AtomicU32::new(opt.memory.to_bits()), on: AtomicBool::new(false),
             cache: Mutex::new((cache, Stats::default())),
         });
+        let kv_top = arena + arena_len as Ptr;
         if opt.prefill_stage_parts == 0 { opt.prefill_stage_parts = MAX_PARTS; }
         let mut e = Engine {
             #[cfg(target_os = "linux")]
             hotspot,
             suspended: None, in_progress: None, prompt_spills: 0, peers, batching: false, during_prompt: false, prompt_state, selected: 0, pages, packed: Vec::with_capacity(MAX_SLOTS), continuation: None,
-            own, sizes, lent: 0, k, kt, sk, states, small: sc, look: Lookup::default(), pace: PACE, rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, kvb, kvkvb, kv_layer, kv_stage, kv_idxb, stage: 0, win_base: if plan.win > 0 { arena + arena_len as Ptr - (plan.win * kvkvb) as Ptr } else { 0 }, win: plan.win, win_mask: plan.win_mask, first: 0, spill_host, spill_dev, spill_blocks: plan.spill_blocks, spill_src: Relay::new(), spill_dst: Relay::new(), spill_copy: Stream::new(), stage_bufs: [0; 2], stage_ready: [Relay::new(), Relay::new()], stage_free: [Relay::new(), Relay::new()], table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], passing: 0, lead: None, splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
+            own, sizes, lent: 0, k, kt, sk, states, small: sc, look: Lookup::default(), pace: PACE, rest: 0, trust: std::array::from_fn(|_| std::array::from_fn(|b| 0.1 + 0.08 * b as f32)), last_h: 0, last_n: 0, last_chunk: false, pairs: 0, main, copy, ferry: Ferry::new(), sc, arena, arena_len, kv_end: arena + arena_len as Ptr, kvb, kvkvb, kv_layer, kv_stage, kv_idxb, stage: 0, win_base: if plan.win > 0 { arena + arena_len as Ptr - (plan.win * kvkvb) as Ptr } else { 0 }, win: plan.win, win_mask: plan.win_mask, first: 0, spill_host, spill_dev, spill_blocks: plan.spill_blocks, spill_src: Relay::new(), spill_dst: Relay::new(), spill_copy: Stream::new(), stage_bufs: [0; 2], stage_ready: [Relay::new(), Relay::new()], stage_free: [Relay::new(), Relay::new()], table, n_slots, state, ring: 0, tokens: vec![], marks: vec![], spare: vec![], parked: vec![], passing: 0, chats: std::iter::once((0, Own::default())).chain(more).zip(shown).map(|((s, o), h)| Chat::new(s, o, kv_top, h)).collect(), cur: 0, ids_at: 0, pays: std::array::from_fn(Pays::new), pause: None, lead: None, splits: vec![], clock: 0, cancel: Arc::new(AtomicBool::new(false)),
             svc, pool: Pool::new(opt.threads), mails: co((MOE + 1) * VT * MAIL) as _, share: None, replies: co(MOE * VT * XO * 4) as _, reply_flags: co(MOE * 64) as _, outs: co(8192) as _,
             step: 0, ev: (0..8 + opt.prefill_flush_events).map(|_| Event::new()).collect(), flush_next: std::cell::Cell::new(0), part_done: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), belt: vec![], lanes: vec![], leaving: VecDeque::new(), refill: VecDeque::new(), refill_ev: vec![], eager: false, part_ready: (0..opt.prefill_stage_parts).map(|_| Relay::new()).collect(), early: vec![], turn: 0, from_ssd: FromSsd { read: vec![0; ALL], ..Default::default() }, coming: vec![], ahead_ready: Relay::new(), ahead_done: Relay::new(), back: Stream::new(), lat_ready: Event::new(), lat_copied: Event::new(),
             h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * XI * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * XO * 4) as _,
@@ -841,7 +917,8 @@ impl Engine {
     /// The same with `extra` bytes between the experts and the KV for the buffers of a prompt.
     fn room(&mut self, pos: usize, extra: usize) {
         let blocks = pos.div_ceil(KV_POS).max(1);
-        if self.win > 0 { self.resize_cache(self.kv_bytes(blocks) + extra); }
+        if self.opt.slots > 1 { self.hold(blocks, extra); }
+        else if self.win > 0 { self.resize_cache(self.kv_bytes(blocks) + extra); }
         else { self.reserve_blocks(blocks, extra); }
     }
     // Called before any other scratch, picture or KV allocation can
@@ -867,6 +944,30 @@ impl Engine {
     fn resize_cache(&mut self, bytes: usize) {
         let n = self.protect_prompt(bytes);
         self.resize_slots(n);
+    }
+    /// Blocks of context that the other chats have.
+    fn others(&self) -> usize { self.chats.iter().enumerate().filter(|c| c.0 != self.cur).map(|c| c.1.held).sum() }
+    /// The present chat gets `blocks` blocks of context, with `extra` bytes free below those of all chats.
+    fn hold(&mut self, blocks: usize, extra: usize) {
+        let all = blocks + self.others();
+        if blocks < self.chats[self.cur].held { self.shift(blocks); }
+        self.resize_cache(self.kv_bytes(all) + extra);
+        if blocks > self.chats[self.cur].held { self.shift(blocks); }
+    }
+    /// Moves the chats below the present one, so that it has `blocks` blocks. What they move to is free, and the queue keeps the order.
+    fn shift(&mut self, blocks: usize) {
+        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+        let had = std::mem::replace(&mut self.chats[self.cur].held, blocks);
+        let below: usize = self.chats[self.cur + 1..].iter().map(|c| c.held).sum();
+        let end = self.kv_end - (had * self.kvb) as Ptr; // of those below, as they are now
+        let new = self.kv_end - (blocks * self.kvb) as Ptr;
+        for i in 0..below {
+            let b = if blocks > had { below - i } else { i + 1 }; // the end that moves away goes first
+            let at = (b * self.kvb) as Ptr;
+            self.main.launch(self.k.d_copy, (groups(self.kvb, 4096), 1), 256, &Cp { dst: new - at, src: end - at });
+        }
+        for c in &mut self.chats[self.cur + 1..] { c.kv_end = c.kv_end.wrapping_add(new).wrapping_sub(end); }
+        if below > 0 { self.main.sync(); }
     }
     fn resize_slots(&mut self, n: usize) {
         if n == self.n_slots { return; }
@@ -942,6 +1043,10 @@ impl Engine {
     fn fewest(&self) -> usize { let n = self.svc.cache.lock().unwrap().0.lone.len(); if n == 0 { FEWEST } else { n + LOOSE } }
     /// Slots whose experts may give way while a prompt is read.
     fn loose(&self) -> usize { self.n_slots - self.svc.cache.lock().unwrap().0.lone.len() }
+    /// Positions the present chat can have beside the others.
+    fn limit(&self) -> usize { let n = self.others() * KV_POS; if n == 0 { self.max_ctx() } else { self.max_ctx().min(self.fits().saturating_sub(n)) } }
+    /// Positions of all chats together that there can be room for.
+    fn fits(&self) -> usize { ((self.arena_len - self.sizes.at(self.fewest()) - self.small.size(self.opt.chunk) - lent(&self.sizes, self.opt.chunk)) / self.kvb) * KV_POS }
     /// Room for experts if the context grew to `pos`; used to refuse contexts that cannot fit.
     fn page_budget(&self) -> usize {
         self.arena_len.saturating_sub(self.sizes.at(self.fewest()) + self.small.size(self.opt.chunk) + lent(&self.sizes, self.opt.chunk)) / self.kvb
@@ -1132,14 +1237,17 @@ impl Engine {
     fn new_pairs(&self, input: u32) -> usize {
         let c = self.last_n;
         unsafe {
-            for i in 1..c { *self.h_ids.add(i - 1) = word(self.tokens[self.tokens.len() - c + i]); }
-            *self.h_ids.add(c - 1) = input;
+            let ids = self.h_ids.add(self.ids_at);
+            for i in 1..c { *ids.add(i - 1) = word(self.tokens[self.tokens.len() - c + i]); }
+            *ids.add(c - 1) = input;
         }
         c
     }
     fn draft_limit(&self) -> usize {
         self.opt.guess.min(if self.opt.dflash { VT - 1 } else { DRAFTS })
     }
+    #[allow(dead_code)]
+    fn pair_ids(&self) -> Ptr { p(self.h_ids) + (self.ids_at * 4) as Ptr }
     fn guess_at(&self, i: usize) -> *mut u32 { unsafe { (self.outs as *mut u32).add(1024 + i * 16) } }
     // ------------------------------------------------------------ decode
     /// Most tokens in one pass: one state is the one before it.
@@ -1149,32 +1257,30 @@ impl Engine {
     fn pass(&mut self, ids: Ptr, pos: usize, n: usize, sample: Option<(&Sampling, &[f32])>, want_logits: bool) {
         let (m, s, sc, step) = (self.m.clone(), self.main, &self.sc, self.step);
         self.svc.target.store(seq_of(self.step + 1, 0), Release); // the GPU may start before all is queued, and then needs answers
-        self.graph(ids, pos, n);
+        self.graph(ids, pos, n, None);
         let lg = if self.packed.is_empty() { self.logits_at(step, n, 0) } else { sc.vocab };
         if want_logits || sample.is_some() { self.gemv(&m.head, sc.xa, lg, n); }
-        if let Some((sp, us)) = sample { self.draw(lg, step, n, sp, us); }
+        if let Some((sp, us)) = sample { self.draw(lg, step, 0, n, sp, us); }
         self.ring = (self.ring + n) % self.states;
         (self.last_h, self.last_n) = (self.for_draft(), n);
         self.step += 1;
         s.record(self.ev[(step % 8) as usize]); // hands the pass to the GPU
         self.near_over();
     }
-    /// Queues the draw of a token from each of the `n` rows of logits at `lg`, one after another in memory.
-    fn draw(&self, lg: Ptr, step: u64, n: usize, sp: &Sampling, us: &[f32]) {
-        self.draw_at(lg, step, 0, n, sp, us);
-    }
-    fn draw_at(&self, lg: Ptr, step: u64, offset: usize, n: usize, sp: &Sampling, us: &[f32]) {
+    /// Queues the draw of a token from each of the `n` rows of logits at `lg`, one after another in memory: rows `r` and on of the pass.
+    fn draw(&self, lg: Ptr, step: u64, r: usize, n: usize, sp: &Sampling, us: &[f32]) {
         let (k, s, sc, tn) = (self.k, self.main, &self.sc, n as u32);
+        let list = sc.list + (r * 2048 * 4) as Ptr;
         let mode = draw_mode(sp);
         let a = SampleA {
-            logits: lg, red: sc.red, list: sc.list, token: sc.token, out: p(self.out_at(step, offset) as *mut Out), seq: step as u32 + 1, mode,
+            logits: lg, red: sc.red + (r * 2048) as Ptr, list, token: sc.token + (r * 4) as Ptr, out: p(self.out_at(step, r) as *mut Out), seq: step as u32 + 1, mode,
             top_k: sp.top_k, inv_temp: if sp.temp > 0.0 { 1.0 / sp.temp } else { 1.0 }, top_p: sp.top_p, min_p: sp.min_p, u: std::array::from_fn(|t| us.get(t).copied().unwrap_or(0.0)),
         };
-        let most = self.adjust[offset..offset+n].iter().copied().max().unwrap_or(0);
-        if most > 0 { s.launch(k.s_adjust, (groups(most, 64), tn), 64, &Adjust { logits: lg, list: p(self.h_adjust) + (offset * PENALIZED * 8) as Ptr, n: std::array::from_fn(|t| self.adjust.get(offset + t).map_or(0, |&x| x as i32)), rep: sp.penalty.repeat }); }
+        let most = self.adjust[r..r + n].iter().copied().max().unwrap_or(0);
+        if most > 0 { s.launch(k.s_adjust, (groups(most, 64), tn), 64, &Adjust { logits: lg, list: p(self.h_adjust) + (r * PENALIZED * 8) as Ptr, n: std::array::from_fn(|t| self.adjust.get(r + t).map_or(0, |&x| x as i32)), rep: sp.penalty.repeat }); }
         s.launch(k.s_max, (64, tn), 256, &a);
         match mode {
-            0 => { s.launch(k.s_sum, (64, tn), 256, &a); self.top(lg, sc.list, LOGITS, LOGITS, 0, n); }
+            0 => { s.launch(k.s_sum, (64, tn), 256, &a); self.top(lg, list, LOGITS, LOGITS, 0, n); }
             2 => s.launch(k.s_gum, (64, tn), 256, &a),
             _ => {}
         }
@@ -1195,15 +1301,15 @@ impl Engine {
             for _ in 0..25 {
                 let us: Vec<f32> = (0..VT).map(|_| rnd()).collect();
                 let read = |e: &Engine, t: usize| { let o = unsafe { &*e.out_at(0, t) }; (o.token, o.overflow, o.max_logit.to_bits()) };
-                self.draw(lg, 0, VT, &sp, &us);
+                self.draw(lg, 0, 0, VT, &sp, &us);
                 self.main.sync();
                 for t in 0..VT { all[0].push(read(self, t)); }
-                for t in 0..VT { self.draw(lg + (t * LOGITS * 4) as Ptr, 0, 1, &sp, &us[t..t + 1]); self.main.sync(); all[1].push(read(self, 0)); }
+                for t in 0..VT { self.draw(lg + (t * LOGITS * 4) as Ptr, 0, 0, 1, &sp, &us[t..t + 1]); self.main.sync(); all[1].push(read(self, 0)); }
             }
             if all[0] != all[1] { return Err(format!("{name}: a row alone draws another token")); }
             let kinds: std::collections::HashSet<u32> = all[0].iter().map(|x| x.0).collect();
             let us = [0.5; VT];
-            let time = |n: usize, times: usize| { let t = Instant::now(); for _ in 0..200 { for i in 0..times { self.draw(lg + (i * LOGITS * 4) as Ptr, 0, n, &sp, &us[..n]); } } self.main.sync(); t.elapsed().as_secs_f64() * 5e3 };
+            let time = |n: usize, times: usize| { let t = Instant::now(); for _ in 0..200 { for i in 0..times { self.draw(lg + (i * LOGITS * 4) as Ptr, 0, 0, n, &sp, &us[..n]); } } self.main.sync(); t.elapsed().as_secs_f64() * 5e3 };
             time(1, 1);
             told.push(format!("{name}: same ({} different tokens), 3 tokens {:.0} us instead of {:.0}", kinds.len(), time(3, 1), time(1, 3)));
         }
@@ -1241,21 +1347,38 @@ impl Engine {
     pub fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) {
         self.generate_until(first, max, sp, rules, f, None);
     }
-    fn generate_until(&mut self, first: u32, max: usize, sp: &Sampling, mut rules: Option<&mut Rules>,
+    fn generate_until(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>,
                       f: &mut dyn FnMut(u32) -> bool, active: Option<&std::sync::atomic::AtomicUsize>) -> bool {
-        // one random number per position, so the text does not depend on how it was cut into passes
+        let mut w = Writing::new(first, max, sp);
+        if let Some(repeats) = self.continuation.take() {
+            w.repeats = repeats;
+            w.begun = true;
+        }
+        let yielded = self.go_on(&mut w, usize::MAX, rules, f, active);
+        // A verified pass is complete before another slot can take its turn.
+        if self.opt.parallel > 1 { self.continuation = Some(w.repeats); }
+        yielded
+    }
+    /// Goes on with an answer for up to `most` tokens, or until `pause` is set. It can be continued afterwards unless it is over: the last
+    /// token is drawn, but not processed.
+    fn go_on(&mut self, w: &mut Writing, most: usize, mut rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool,
+             active: Option<&std::sync::atomic::AtomicUsize>) -> bool {
+        let sp = &w.sp.clone();
         let (again, uniform) = (|pos: usize| uniform(sp.seed ^ 0xA5A5_5A5A_C3C3_3C3C, pos), |pos: usize| uniform(sp.seed, pos));
-        let max = max.min(self.max_ctx().saturating_sub(self.tokens.len() + VT));
-        if max == 0 { return false; }
+        let first = w.input;
+        let full = w.left.min(self.limit().saturating_sub(self.tokens.len() + VT));
+        let mut max = full.min(most);
+        let end = |e: &Engine| e.tokens.len() + VT >= e.max_ctx();
+        if max == 0 { w.over = w.left == 0 || end(self); return false; }
+        let mut stopped = false;
+        let f = &mut |t: u32| { let go = f(t); stopped = !go; go };
         let (stamped, host0) = (self.svc.cache.lock().unwrap().1.passes, Instant::now());
         let lead = self.lead.take();
         self.adjust = [0; VT];
-        let resume = self.continuation.take();
-        let fresh = resume.is_none();
-        let mut repeats = resume.unwrap_or_else(|| self.new_repeats(sp, lead, first));
+        let mut repeats = if w.begun { w.repeats.take() } else { self.new_repeats(sp, lead, first) };
         if repeats.is_some() && self.h_adjust.is_null() { self.h_adjust = hip::host_alloc(VT * PENALIZED * 8, true) as _; }
         let most = if self.opt.guess == 0 { 0 } else { self.opt.copy.clamp(self.draft_limit(), self.widest() - 1) };
-        if fresh && most > 0 { self.look.start(&self.tokens, lead.unwrap_or(first)); if lead.is_some() { self.look.push(first); } }
+        if most > 0 && !w.begun { self.look.start(&self.tokens, lead.unwrap_or(first)); if lead.is_some() { self.look.push(first); } }
         self.service(true);
         let m_draft = (self.m.draft.is_some() || self.opt.dflash) && most > 0;
         let mut input = first;
@@ -1308,6 +1431,7 @@ impl Engine {
             }
             #[cfg(target_os = "linux")]
             if let Some(pacer) = &mut self.hotspot { pacer.tick(self.main); }
+            if self.pause.as_ref().is_some_and(|p| p.load(Relaxed)) { max = max.min(got + ahead.max(1)); } // whoever waits gets a turn after this pass
             if ahead == 0 && most > 0 {
                 let room = most.min(max - got - 1);
                 let t0 = Instant::now();
@@ -1433,9 +1557,9 @@ impl Engine {
         if stamps().is_some() { println!("{} passes", self.svc.cache.lock().unwrap().1.passes - stamped); self.report_stamps(got, host0.elapsed().as_secs_f64()); }
         self.finish_swap();
         self.service(false);
-        // At the requested limit no run-ahead or speculative input is outstanding.
-        // The last emitted token is the input of the next slice.
-        if self.opt.parallel > 1 { self.continuation = Some(repeats); }
+        (w.input, w.repeats, w.begun) = (input, repeats, true);
+        w.left = w.left.saturating_sub(got);
+        w.over = stopped || w.left == 0 || end(self);
         yielded
     }
     /// Writes the penalty lists of the next pass: for each position as if the guesses before it were right. If one is not,
@@ -1730,16 +1854,342 @@ impl Engine {
         }).unwrap();
     }
 
+    // ------------------------------------------------------------ several chats at once (--slots)
+    /// The present chat's things go from the engine's fields to its entry, or back.
+    fn exchange(&mut self) {
+        use std::mem::swap;
+        let c = &mut self.chats[self.cur];
+        swap(&mut self.tokens, &mut c.tokens);
+        swap(&mut self.marks, &mut c.marks);
+        swap(&mut self.state[self.ring], &mut c.state);
+        if ONE_STATE { self.state = [self.state[self.ring]; RING]; }
+        swap(&mut self.look, &mut c.look);
+        (swap(&mut self.last_h, &mut c.last_h), swap(&mut self.last_n, &mut c.last_n), swap(&mut self.pairs, &mut c.pairs));
+        (swap(&mut self.lead, &mut c.lead), swap(&mut self.passing, &mut c.passing), swap(&mut self.splits, &mut c.splits));
+        (swap(&mut self.pictures, &mut c.pictures), swap(&mut self.placed, &mut c.placed), swap(&mut self.cancel, &mut c.cancel));
+        self.kv_end = c.kv_end;
+        let mut own = std::mem::take(&mut c.own);
+        self.swap_own(&mut own);
+        self.chats[self.cur].own = own;
+    }
+    /// Puts what the draft head has yet to see of a chat where no other chat's pass overwrites it. The chat is in its entry.
+    fn keep_shown(&mut self, i: usize) {
+        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+        let c = &mut self.chats[i];
+        if SHOWN == 0 { c.last_n = 0; }
+        if c.last_n == 0 || c.last_h == c.shown { return; }
+        self.main.launch(self.k.d_copy, (groups(c.last_n * SHOWN, 4096), 1), 256, &Cp { dst: c.shown, src: c.last_h });
+        c.last_h = c.shown;
+    }
+    /// Makes a chat the present one. No pass may be on its way.
+    fn select_chat(&mut self, i: usize) {
+        if i == self.cur { return; }
+        self.exchange();
+        self.keep_shown(self.cur);
+        self.cur = i;
+        self.exchange();
+    }
+    fn chat(&self, i: usize) -> (&[u32], &[Checkpoint]) { if i == self.cur { (&self.tokens, &self.marks) } else { (&self.chats[i].tokens, &self.chats[i].marks) } }
+    fn blocks_for(tokens: usize) -> usize { (tokens + AMPLE).div_ceil(KV_POS) }
+    /// Blocks of context that a busy chat needs for its next steps, or has.
+    fn wants(&self, i: usize, cap: usize) -> usize { let c = &self.chats[i]; Self::blocks_for(self.chat(i).0.len()).max(c.goal).max(c.held).min(cap) }
+
+    /// See run.rs.
+    fn seat(&mut self, ids: &[u32], pictures: &[(usize, Arc<Picture>)], busy: &[usize]) -> Option<(usize, bool)> {
+        let cap = self.fits() / KV_POS;
+        // a chat that comes back from RAM may be a third longer than the part of it that is used
+        let longer = self.parked.iter().any(|p| p.tokens.len() > ids.len());
+        let need = Self::blocks_for(if longer { ids.len() / 3 * 4 } else { ids.len() }) + pictures.iter().map(|x| Eyes::room(&x.1)).max().unwrap_or(0).div_ceil(self.kvb);
+        if !busy.is_empty() && busy.iter().map(|&i| self.wants(i, cap)).sum::<usize>() + need > cap { return None; }
+        let free: Vec<usize> = (0..self.chats.len()).filter(|i| !busy.contains(i)).collect();
+        let kept = |e: &Engine, i: usize| { let (t, m) = e.chat(i); if t.is_empty() { 0 } else { Self::keeps(t, m.iter().map(|m| m.pos), ids) } };
+        // the slot whose chat goes on here, or an empty one, or the one that has been idle longest
+        let on = free.iter().copied().filter(|&i| { let k = kept(self, i); k > 0 && k >= self.chat(i).0.len() / 4 * 3 }).max_by_key(|&i| kept(self, i));
+        let i = on.or_else(|| free.iter().copied().find(|&i| self.chat(i).0.is_empty())).or_else(|| free.iter().copied().min_by_key(|&i| self.chats[i].used))?;
+        self.select_chat(i);
+        if on.is_none() && !self.tokens.is_empty() { self.empty(i); }
+        self.chats[i].goal = need.min(cap);
+        self.settle_chats(&[busy, &[i]].concat());
+        self.select_chat(i);
+        let back = self.switch_to(ids);
+        // another chat may begin the same way: agents often share their first thousands of tokens
+        let here = kept(self, i);
+        let other = (0..self.chats.len()).filter(|&j| j != i && self.chats[j].away.is_none()).filter_map(|j| {
+            let (t, m) = self.chat(j);
+            let same = t.iter().zip(ids).take_while(|(a, b)| a == b).count().min(ids.len() - 1);
+            m.iter().rposition(|m| m.pos <= same).map(|k| (m[k].pos, j, k))
+        }).max();
+        if let Some((pos, j, k)) = other { if pos > here + 1024 { self.branch_off(pos, j, k); } }
+        Some((i, back))
+    }
+    /// The present chat becomes a copy of chat `j` up to its checkpoint `k`, at `pos`.
+    fn branch_off(&mut self, pos: usize, j: usize, k: usize) {
+        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+        self.reset();
+        self.room(pos + 1, 0);
+        for b in 1..=pos.div_ceil(KV_POS) {
+            let at = (b * self.kvb) as Ptr;
+            self.main.launch(self.k.d_copy, (groups(self.kvb, 4096), 1), 256, &Cp { dst: self.kv_end - at, src: self.chats[j].kv_end - at });
+        }
+        self.main.copy_h2d(self.state[self.ring], self.chats[j].marks[k].buf(), STATE);
+        self.main.sync();
+        self.tokens = self.chats[j].tokens[..pos].to_vec();
+        self.restored();
+        self.mark(true);
+    }
+    /// The chat in slot `i` goes to RAM if there is room for it, and its slot is empty.
+    fn empty(&mut self, i: usize) {
+        self.select_chat(i);
+        if self.tokens.len() >= 2048 { self.set_aside(); }
+        self.reset();
+        self.hold(0, 0);
+    }
+    /// See run.rs.
+    fn settle_chats(&mut self, busy: &[usize]) -> Vec<usize> {
+        let cap = self.fits() / KV_POS;
+        let (mut stay, mut sum) = (vec![], 0);
+        for &i in busy {
+            let b = self.wants(i, cap).max(self.chats[i].away.as_ref().map_or(0, |v| v.len() / self.kvb));
+            if !stay.is_empty() && sum + b > cap { break; }
+            sum += b;
+            stay.push(i);
+        }
+        for &i in busy { if !stay.contains(&i) && self.chats[i].held > 0 { self.shelve(i); } }
+        let mut idle: Vec<usize> = (0..self.chats.len()).filter(|i| !busy.contains(i) && self.chats[*i].held > 0).collect();
+        idle.sort_by_key(|&i| self.chats[i].used);
+        for i in idle.clone() {
+            let all: usize = idle.iter().map(|&i| self.chats[i].held).sum();
+            let long = self.chats[i].used.elapsed().as_secs() >= IDLE && self.chats[i].held > 1 && self.chats[i].held * self.kvb + 4 * STATE <= self.opt.park;
+            if sum + all > cap || long && !busy.is_empty() { self.empty(i); }
+        }
+        for &i in &stay { if self.chats[i].away.is_some() { self.unshelve(i); } }
+        stay
+    }
+    /// Takes the context of a chat out of VRAM, in the middle of its answer. Everything else it has stays where it is.
+    fn shelve(&mut self, i: usize) {
+        self.select_chat(i);
+        self.main.sync();
+        let n = self.chats[i].held * self.kvb;
+        while !self.parked.is_empty() && self.parked.iter().map(|p| p.bytes()).sum::<usize>() + n > self.opt.park {
+            let old = (0..self.parked.len()).min_by_key(|&i| self.parked[i].used).unwrap();
+            self.parked.remove(old);
+        }
+        self.chats[i].away = Some(grab(self.main, self.kv_end - n as Ptr, n));
+        self.hold(0, 0);
+    }
+    fn unshelve(&mut self, i: usize) {
+        self.select_chat(i);
+        let v = self.chats[i].away.take().unwrap();
+        self.hold(v.len() / self.kvb, 0);
+        self.main.copy_h2d(self.kv_end - v.len() as Ptr, v.as_ptr(), v.len());
+        self.main.sync();
+    }
+    /// Goes on with one answer for up to `most` tokens.
+    fn alone(&mut self, pen: &mut Pen, most: usize) {
+        self.select_chat(pen.slot);
+        let mut w = self.chats[pen.slot].answer.take().expect("begin comes first");
+        let before = self.stats();
+        self.go_on(&mut w, most, pen.rules.as_deref_mut(), pen.f, None);
+        let (s, t) = (self.stats(), &mut w.told);
+        (t.passes, t.guesses, t.right) = (t.passes + s.passes - before.passes, t.guesses + s.guesses - before.guesses, t.right + s.right - before.right);
+        (t.lookups, t.cold) = (t.lookups + s.lookups - before.lookups, t.cold + s.cold - before.cold);
+        pen.over = w.over;
+        self.chats[pen.slot].answer = Some(w);
+    }
+    /// See run.rs.
+    fn write(&mut self, pens: &mut [Pen]) {
+        if let [one] = pens { return self.alone(one, usize::MAX); }
+        for p in pens.iter_mut() { if self.chats[p.slot].answer.as_ref().is_some_and(|w| !w.begun) { self.alone(p, 1); } }
+        if pens.iter().any(|p| p.over) { return; }
+        if !self.shares() { for p in pens { self.alone(p, TURN); } return; }
+        let most = self.widest().min(CROWD);
+        if pens.len() <= most { return self.together(pens, usize::MAX); }
+        // a full pass is the best use of the time: those who wrote longest ago go next
+        pens.sort_by_key(|p| self.chats[p.slot].wrote);
+        self.clock += 1;
+        for p in &pens[..most] { self.chats[p.slot].wrote = self.clock; }
+        self.together(&mut pens[..most], TURN);
+    }
+    /// What the present chat probably goes on with: tokens, the draft head's confidence if they are its, and the guess from the text.
+    /// `way`: see Pays.
+    fn guesses(&mut self, input: u32, room: usize, sp: &Sampling, way: usize) -> (Vec<u32>, Vec<f32>, Vec<u32>) {
+        if self.opt.guess == 0 { return Default::default(); }
+        let m_draft = self.m.draft.is_some();
+        let text = self.look.guess(room);
+        if !text.is_empty() && room > 0 && self.look.rate[self.look.class] > if m_draft { 0.8 } else { 0.4 } {
+            if m_draft { self.draft_catch_up(input); }
+            return (text.clone(), vec![], text);
+        }
+        if !m_draft || self.last_n == 0 || room == 0 || way == 0 { return (vec![], vec![], text); }
+        let (luck, at) = (if draw_mode(sp) == 2 { 1.0 / sp.temp } else { 0.0 }, self.tokens.len());
+        let (_, mut g) = self.draft(input, room.min(self.opt.guess).min(DRAFTS), (luck, std::array::from_fn(|i| uniform(sp.seed, at + i))));
+        if way == 1 { let sure = (0..g.len()).take_while(|&i| self.trust[i][bin(g[i].1)] >= SURE).count(); g.truncate(sure); }
+        if self.m.all() > MOE * EXPERTS {
+            let mut c = self.svc.cache.lock().unwrap();
+            for i in 0..g.len() { for e in unsafe { std::ptr::read_volatile(&(*(self.mails as *const u8).add((MOE * VT + i) * MAIL).cast::<Mail>()).ids) } { c.0.heat[MOE * EXPERTS + e as usize % EXPERTS] += DRAFT_WORTH / self.opt.memory; } }
+        }
+        (g.iter().map(|x| x.0).collect(), g.iter().map(|x| x.1).collect(), text)
+    }
+    /// Passes that serve all these chats at once, up to `most` of them. Each chat has its token and guesses in rows of its own; the
+    /// weights are read once for all. What a chat gets is what it would get alone.
+    fn together(&mut self, pens: &mut [Pen], most: usize) {
+        let who: Vec<usize> = pens.iter().map(|p| p.slot).collect();
+        for (p, &i) in pens.iter_mut().zip(&who) {
+            self.select_chat(i);
+            let len = self.tokens.len();
+            if len + VT >= self.max_ctx() { p.over = true; return; }
+            if len + VT >= self.limit() { return; } // `settle` decides who gives way
+            let next = (len + AMPLE).min(self.limit());
+            self.fit_kv(next);
+        }
+        self.exchange(); // from here on every chat is in its entry
+        self.main.sync();
+        for &i in &who { self.keep_shown(i); }
+        let mut work: Vec<Writing> = who.iter().map(|&i| self.chats[i].answer.take().unwrap()).collect();
+        if work.iter().any(|w| w.repeats.is_some()) && self.h_adjust.is_null() { self.h_adjust = hip::host_alloc(VT * PENALIZED * 8, true) as _; }
+        let free: Vec<usize> = (0..self.states).filter(|&i| i != self.ring).collect();
+        let (m, n_chats) = (self.m.clone(), who.len());
+        self.service(true);
+        let (mut sent, mut seen) = (0u64, 0u64);
+        let mut over = false;
+        for turn in 0..most {
+            if over || who.iter().any(|&i| self.chats[i].tokens.len() + VT > self.chats[i].held * KV_POS) || turn > 0 && self.pause.as_ref().is_some_and(|p| p.load(Relaxed)) { break; }
+            #[cfg(target_os = "linux")]
+            if let Some(pacer) = &mut self.hotspot { pacer.tick(self.main); }
+            // the rows: each chat's token and its guesses
+            let (began, way) = (Instant::now(), self.pays[n_chats].next());
+            let mut news = 0;
+            let spare = self.widest() - n_chats;
+            let mut rows = Rows { n: 0, first: vec![0], from: vec![], to: std::array::from_fn(|r| free.get(r).map_or(0, |&f| self.state[f])), kv: [0; VT], pos: [0; VT], past: [0; VT], shift: [0; VT] };
+            let mut said = vec![];
+            self.now(&[]);
+            for j in 0..n_chats {
+                let (i, w) = (who[j], &work[j]);
+                let room = (spare / n_chats + ((j + turn) % n_chats < spare % n_chats) as usize).min(w.left - 1);
+                (self.cur, self.ids_at) = (i, 16 + j * VT);
+                self.exchange();
+                let g = self.guesses(w.input, room, &w.sp, way);
+                self.now_too(&[&[w.input], &g.0[..]].concat());
+                self.exchange();
+                let (c, r0) = (&self.chats[i], rows.n);
+                for (t, &id) in std::iter::once(&w.input).chain(&g.0).enumerate() {
+                    unsafe { *self.h_ids.add(8 + r0 + t) = id; }
+                    (rows.kv[r0 + t], rows.pos[r0 + t], rows.past[r0 + t], rows.shift[r0 + t]) = (c.kv_end, c.tokens.len() + t, self.past(&c.own), c.placed.2);
+                }
+                rows.n += 1 + g.0.len();
+                rows.first.push(rows.n);
+                rows.from.push(c.state);
+                said.push(g);
+            }
+            self.ids_at = 0;
+            self.adjust = [0; VT];
+            for (j, w) in work.iter_mut().enumerate() { if let Some(r) = &mut w.repeats {
+                for t in 0..=said[j].0.len() {
+                    if t > 0 { r.push(said[j].0[t - 1]); }
+                    let row = rows.first[j] + t;
+                    self.adjust[row] = r.list(unsafe { std::slice::from_raw_parts_mut(self.h_adjust.add(row * PENALIZED), PENALIZED) });
+                }
+                for _ in &said[j].0 { r.pop(); }
+            } }
+            // the pass
+            let step = self.step;
+            self.svc.target.store(seq_of(step + 1, 0), Release);
+            self.eager = true;
+            self.graph(p(self.h_ids) + 32, 0, rows.n, Some(&rows));
+            self.eager = false;
+            let lg = self.logits_at(step, rows.n, 0);
+            self.gemv(&m.head, self.sc.xa, lg, rows.n);
+            let mut j = 0;
+            while j < n_chats {
+                // chats with the same settings share the launches
+                let (sp, j0) = (work[j].sp, j);
+                while j < n_chats && same_draw(&work[j].sp, &sp) { j += 1; }
+                let (r0, r1) = (rows.first[j0], rows.first[j]);
+                let us: Vec<f32> = (j0..j).flat_map(|j| (rows.first[j]..rows.first[j + 1]).map(|r| uniform(work[j].sp.seed, rows.pos[r])).collect::<Vec<_>>()).collect();
+                self.draw(lg + (r0 * LOGITS * 4) as Ptr, step, r0, r1 - r0, &sp, &us);
+            }
+            self.step += 1;
+            self.main.record(self.ev[(step % 8) as usize]);
+            sent += 1;
+            let before = self.stats();
+            self.swap_in(sent, seen, true);
+            // what came of it. All rows are looked at before the draft head writes over the logits.
+            for (j, pen) in pens.iter_mut().enumerate() {
+                let (i, w, (guess, sure, text)) = (who[j], &mut work[j], &said[j]);
+                let at = self.chats[i].tokens.len() + 1;
+                let (mut used, r0, n) = (0, rows.first[j], 1 + guess.len());
+                for t in 0..n {
+                    let (row, pos) = (r0 + t, rows.pos[r0 + t]);
+                    let drawn = self.drawn(step, row);
+                    let tok = match drawn { Some(x) if pen.rules.as_mut().is_none_or(|r| r.allows(x)) => x, _ => self.redraw(self.logits_at(step, rows.n, row), &w.sp, pen.rules.as_deref_mut(), uniform(if drawn.is_some() { w.sp.seed ^ 0xA5A5_5A5A_C3C3_3C3C } else { w.sp.seed }, pos)) };
+                    if let Some(r) = &mut pen.rules { r.take(tok); }
+                    if let Some(r) = &mut w.repeats { r.push(tok); }
+                    let c = &mut self.chats[i];
+                    c.tokens.push(w.input);
+                    c.look.push(tok);
+                    used += 1;
+                    w.input = tok;
+                    w.left -= 1;
+                    let right = t + 1 < n && guess[t] == tok;
+                    let stop = !(pen.f)(tok) || w.left == 0;
+                    if stop { w.over = true; }
+                    if stop && right { c.tokens.push(tok); used += 1; } // already processed: keep that state
+                    if stop || !right { break; }
+                }
+                news += used;
+                let at_draft = self.for_draft();
+                let c = &mut self.chats[i];
+                std::mem::swap(&mut self.state[free[r0 + used - 1]], &mut c.state);
+                (c.last_h, c.last_n) = (at_draft + (r0 * SHOWN) as Ptr, used);
+                for i in 0..sure.len().min(used) { let r = &mut self.trust[i][bin(sure[i])]; *r += 0.03 * ((i + 1 < used) as u32 as f32 - *r); }
+                let news: Vec<u32> = c.tokens[at.min(c.tokens.len())..].iter().copied().chain(std::iter::once(w.input)).collect();
+                c.look.learn(text, &news);
+                w.over |= c.tokens.len() + VT >= self.max_ctx();
+                (w.told.passes, w.told.guesses, w.told.right) = (w.told.passes + 1, w.told.guesses + guess.len() as u64, w.told.right + used as u64 - 1);
+                { let mut g = self.svc.cache.lock().unwrap(); g.1.guesses += guess.len() as u64; g.1.right += used as u64 - 1; }
+                pen.over = w.over;
+                over |= w.over;
+            }
+            self.drawn(step, rows.n - 1); // the whole pass must be over before its states are dropped
+            self.svc.cache.lock().unwrap().1.passes += 1;
+            self.near_over();
+            if self.step_by_step() { for (j, w) in work.iter().enumerate() { self.cur = who[j]; self.exchange(); self.soon(&[w.input]); self.exchange(); } }
+            seen = sent;
+            if turn > 0 { self.pays[n_chats].learn(way, news, (began.elapsed().as_secs_f32() * 1000.0).min(SLOW * 4.0)); }
+            if self.opt.belt != Some(1) { self.swap_in(sent, seen, false); }
+            let s = self.stats();
+            for w in &mut work { (w.told.lookups, w.told.cold) = (w.told.lookups + s.lookups - before.lookups, w.told.cold + s.cold - before.cold); }
+        }
+        self.wait_service();
+        self.main.sync();
+        self.finish_swap();
+        self.service(false);
+        for (&i, w) in who.iter().zip(work) { self.keep_shown(i); self.chats[i].answer = Some(w); }
+        self.cur = who[0];
+        self.exchange();
+    }
+
     // ------------------------------------------------------------ sessions
     /// Brings the state to just before the last token of `ids`, reusing as much of the current sequence as possible.
     /// Returns (tokens reused, tokens processed).
-    pub fn prepare(&mut self, ids: &[u32]) -> (usize, usize) {
+    pub fn prepare(&mut self, ids: &[u32]) -> (usize, usize) { let (reused, read, _) = self.prepare_part(ids, usize::MAX); (reused, read) }
+    /// The same for about `most` tokens at a time. The last value: whether that was all.
+    fn prepare_part(&mut self, ids: &[u32], most: usize) -> (usize, usize, bool) {
+        let passing = self.passing;
         let plan = self.begin_prompt(ids);
         let stays = &ids[plan.cached..plan.end];
-        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(ids.len().min(self.max_ctx())); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill_from(stays, None, plan.same); }
+        if self.pictures.is_empty() && stays.len() > most.saturating_add(most / 4) {
+            // The optional empty thought belongs to the final portion only.
+            self.passing = passing;
+            self.lead = None;
+            self.prefill_from(&stays[..most], None, plan.same);
+            if self.splits.contains(&self.tokens.len()) { self.mark(true); }
+            return (plan.cached, self.tokens.len() - plan.cached, false);
+        }
+        if stays.len() <= 4 && stays.iter().all(|&t| word(t) == t) { self.fit_kv(ids.len().min(self.limit())); if !stays.is_empty() { self.feed(stays, 1, None); } } else { self.prefill_from(stays, None, plan.same); }
         self.splits.clear();
         self.mark(false);
-        (plan.cached, ids.len() - 1 - plan.cached)
+        (plan.cached, ids.len() - 1 - plan.cached, true)
     }
     fn begin_prompt(&mut self, ids: &[u32]) -> crate::run::Reading {
         self.continuation = None;
@@ -1789,7 +2239,7 @@ impl Engine {
     pub fn open_eyes(&mut self, file: Option<&std::path::Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String> {
         for (at, p) in pictures {
             let blocks = at.div_ceil(KV_POS).max(1);
-            let kv = if self.win > 0 { self.win * self.kvkvb + blocks * self.kv_idxb + 2 * blocks.saturating_sub(self.win) * self.kv_stage } else { (blocks + self.pages.map.iter().enumerate().filter(|(s,_)| *s != self.selected).map(|(_,m)| m.len()).sum::<usize>()) * self.kvb };
+            let kv = if self.win > 0 { self.win * self.kvkvb + blocks * self.kv_idxb + 2 * blocks.saturating_sub(self.win) * self.kv_stage } else { (blocks + self.others() + self.pages.map.iter().enumerate().filter(|(s,_)| *s != self.selected).map(|(_,m)| m.len()).sum::<usize>()) * self.kvb };
             if Eyes::room(p) + kv + self.sizes.at(self.fewest()) > self.arena_len { return Err("this picture needs more VRAM than this graphics card can spare: send a smaller one".into()); }
         }
         if self.eyes.is_none() { self.eyes = Some(Eyes::load(file.ok_or("there is no picture reader")?)?); }
@@ -1818,7 +2268,7 @@ impl Engine {
         let here = Self::keeps(&self.tokens, self.marks.iter().map(|m| m.pos), ids);
         // Where this prompt leaves a conversation we know, the next one may well leave too: a checkpoint there will serve it.
         let common = |t: &[u32]| crate::source::common(t, ids);
-        let fork = self.parked.iter().map(|p| common(&p.tokens)).chain(std::iter::once(common(&self.tokens))).max().unwrap();
+        let fork = self.parked.iter().map(|p| common(&p.tokens)).chain(self.chats.iter().map(|c| common(&c.tokens))).chain(std::iter::once(common(&self.tokens))).max().unwrap();
         if fork + 1024 < ids.len() && self.splits.iter().all(|s| s.abs_diff(fork) > 512) { self.splits.push(fork); }
         let best = self.parked.iter().enumerate().map(|(i, p)| (Self::keeps(&p.tokens, p.marks.iter().map(|m| m.0), ids), i)).max(); // (kept, which)
         let back = best.filter(|b| b.0 > here + 1024);
@@ -1827,7 +2277,7 @@ impl Engine {
             let n = self.parked[i].tokens.len();
             // The reservation covers this request, not the longer suffix
             // of a previous conversation. Restore only its matching branch.
-            if keep > n / 4 * 3 && (self.opt.parallel == 1 || n < ids.len()) {
+            if keep > n / 4 * 3 && ((self.opt.parallel == 1 && self.opt.slots == 1) || n < ids.len()) {
                 self.parked.remove(i)
             } else {
                 self.clock += 1;
@@ -1839,7 +2289,8 @@ impl Engine {
         if let Some(p) = next.take() { self.bring_back(p); return true; }
         false
     }
-    fn set_aside(&mut self) {
+    /// Copies the present chat to RAM. Whether there was room for it.
+    fn set_aside(&mut self) -> bool {
         self.main.sync();
         if self.win > 0 { self.copy.sync(); }
         let blocks = self.tokens.len().div_ceil(KV_POS);
@@ -1848,7 +2299,7 @@ impl Engine {
         let keep: Vec<&Checkpoint> = self.marks.iter().enumerate().filter(|(i, m)| m.base || *i >= newest).map(|x| x.1).collect();
         let need = n + (1 + keep.len()) * STATE;
         let budget = self.parking_left();
-        if need > budget { return; }
+        if need > budget { return false; }
         // an earlier copy of the same conversation is of no more use
         let tokens = &self.tokens;
         self.parked.retain(|p| !tokens.starts_with(&p.tokens));
@@ -1857,6 +2308,7 @@ impl Engine {
         self.clock += 1;
         let kv = self.save_pages();
         self.parked.push(Parked { tokens: self.tokens.clone(), kv, state: self.save_state(), marks, used: self.clock });
+        true
     }
     fn save_state(&self) -> Arc<Vec<u8>> {
         let mut state = vec![0; STATE];
@@ -1925,13 +2377,18 @@ impl Engine {
             self.evict_mark();
             if self.spare.is_empty() { return; }
         } else if self.spare.is_empty() {
-            if self.marks.len() < 2 { return; }
+            // of the chat that has most of them
+            let marks = self.chats.iter_mut().map(|c| &mut c.marks).fold(&mut self.marks, |a, b| if b.len() > a.len() { b } else { a });
+            if marks.len() < 2 { return; }
             // drop the one whose loss leaves the smallest gap
-            let bases = self.marks.iter().filter(|m| m.base).count();
-            if bases > 4 { self.marks.iter_mut().find(|m| m.base).unwrap().base = false; }
-            let i = (0..self.marks.len() - 1).filter(|&i| !self.marks[i].base).min_by_key(|&i| self.marks[i + 1].pos - if i == 0 { 0 } else { self.marks[i - 1].pos }).unwrap_or(0);
-            let m = self.marks.remove(i);
+            let bases = marks.iter().filter(|m| m.base).count();
+            if bases > 4 { marks.iter_mut().find(|m| m.base).unwrap().base = false; }
+            let least = |marks: &[Checkpoint]| (0..marks.len() - 1).filter(|&i| !marks[i].base).min_by_key(|&i| marks[i + 1].pos - if i == 0 { 0 } else { marks[i - 1].pos });
+            // a chat with few of them may have nothing but the kind that is kept
+            let i = least(marks).unwrap_or(0);
+            let m = marks.remove(i);
             m.release(&mut self.spare);
+            if self.spare.is_empty() { return; }
         }
         let buf = self.spare.pop().unwrap();
         self.main.copy_d2h(buf, self.state[ring], STATE);
@@ -2040,7 +2497,7 @@ impl Engine {
     }
     fn end_chunks(&mut self, n: usize) {
         self.release_prompt();
-        self.fit_kv((self.tokens.len() + 1).min(self.max_ctx()));
+        self.fit_kv((self.tokens.len() + 1).min(self.limit()));
         self.rebalance((n / 16).min(1200));
     }
     // More prompt-only work is pending. Skip refilling the scratch range
@@ -2072,6 +2529,9 @@ impl Engine {
         if self.opt.parallel > 1 { t.max(256).next_multiple_of(128).min(self.opt.chunk) }
         else { t.next_multiple_of(SUB).min(self.opt.chunk) }
     }
+
+    /// Where the context of all chats begins; below it is what `room` was asked for besides.
+    fn floor(&self) -> Ptr { self.arena + (self.arena_len - (self.others() + self.chats[self.cur].held) * self.kvb) as Ptr }
     /// Makes room for `t` more positions and for the buffers to read them with.
     fn prompt_room(&mut self, t: usize) {
         let c = self.scratch_rows(t);
@@ -2103,7 +2563,7 @@ impl Engine {
         };
         self.lent = at - lent as Ptr;
         self.sc = self.small.sized(&mut |n| { let p = at; at += n.next_multiple_of(4096) as Ptr; p }, c, 0);
-        let ahead = if self.opt.prefill_ahead { crate::run::nemo_prefetch(t, self.opt.parallel) } else { t / AHEAD_TOKENS };
+        let ahead = if self.sizes.classes() != 1 { 0 } else if self.opt.prefill_ahead { crate::run::nemo_prefetch(t, self.opt.parallel) } else { t / AHEAD_TOKENS };
         self.set_ahead(ahead.min(self.missing() * 4 / 3).min(self.loose() / 8));
     }
     /// How many experts of a layer are not in VRAM, on average.
@@ -2479,7 +2939,7 @@ impl Engine {
 }
 
 impl crate::run::Engine for Engine {
-    fn slots(&mut self) -> Option<&mut dyn crate::run::Slots> { if self.opt.parallel > 1 { Some(self) } else { None } }
+    fn parallel_slots(&mut self) -> Option<&mut dyn crate::run::Slots> { if self.opt.parallel > 1 { Some(self) } else { None } }
     fn prepare(&mut self, ids: &[u32]) -> (usize, usize) { Engine::prepare(self, ids) }
     fn generate(&mut self, first: u32, max: usize, sp: &Sampling, rules: Option<&mut Rules>, f: &mut dyn FnMut(u32) -> bool) { Engine::generate(self, first, max, sp, rules, f) }
     fn feed(&mut self, ids: &[u32], n: usize, logits: Option<&mut dyn FnMut(&[f32])>) { Engine::feed(self, ids, n, logits) }
@@ -2543,6 +3003,25 @@ impl crate::run::Engine for Engine {
     fn profile(&mut self) { if self.win > 0 { eprintln!("profile: kernel timings need --kv-spill 0"); return; } self.all_hot(); self.profile_decode(); self.profile_prefill(); }
     fn timeline(&mut self) { Engine::timeline(self) }
     fn share_test(&mut self) -> Result<String, String> { Engine::share_test(self) }
+    fn slots(&self) -> usize { self.chats.len() }
+    fn set_pause(&mut self, p: Arc<AtomicBool>) { self.pause = Some(p); }
+    fn seat(&mut self, ids: &[u32], pictures: &[(usize, Arc<Picture>)], busy: &[usize]) -> Option<(usize, bool)> { Engine::seat(self, ids, pictures, busy) }
+    fn settle(&mut self, busy: &[usize]) -> Vec<usize> { Engine::settle_chats(self, busy) }
+    fn select(&mut self, slot: usize) { Engine::select_chat(self, slot) }
+    fn read(&mut self, ids: &[u32], most: usize) -> (usize, usize, bool) {
+        let r = self.prepare_part(ids, most);
+        if r.2 { self.chats[self.cur].goal = 0; }
+        r
+    }
+    fn begin(&mut self, first: u32, max: usize, sp: &Sampling) { self.chats[self.cur].answer = Some(Writing::new(first, max, sp)); }
+    fn write(&mut self, pens: &mut [Pen]) { Engine::write(self, pens) }
+    fn finish(&mut self, slot: usize) -> crate::run::Told {
+        // stopped while its context was in RAM
+        if self.chats[slot].away.take().is_some() { Engine::select_chat(self, slot); Engine::reset(self); }
+        let c = &mut self.chats[slot];
+        (c.goal, c.used) = (0, Instant::now());
+        c.answer.take().map(|w| w.told).unwrap_or_default()
+    }
 }
 
 /// The `n` experts of a class whose places in RAM are missed least, the first one least of all: those that VRAM has as well, then by use. None of `busy`.

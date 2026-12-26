@@ -2,6 +2,9 @@
 // at a time instead of sixteen, so the results are the same to the last bit: change both together.
 use super::experts::{I, L, ROWS, W_NIB, W_SCL};
 use crate::cpu::{add2, sum16};
+use super::any::{by16, four, half as half_of, less, zero, N};
+use crate::gguf::{IQ4_XS, Q2_K, Q3_K, Q5_0, Q5_K, Q6_K, Q8_0};
+use crate::qwen4::kq;
 use std::arch::x86_64::*;
 
 /// (16 tanh(x / 16))^2 for x > 0, else 0.
@@ -254,5 +257,138 @@ fn mx4_matches_both_nibbles() {
             let expected = if code == 8 { 0.0 } else { 2.0 * super::experts::LUT[code as usize] };
             assert_eq!(v.to_bits(), expected.to_bits());
         }
+    }
+}
+
+/// Rows 16 j .. + 16 and 16 j + 64 .. + 16 of a column of a second matrix as bytes: see `column` in avx512.rs.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn column<const TY: u32>(low: *const u8, ext: *const u8, j: usize) -> [__m128i; 2] {
+    let f = _mm_set1_epi8(15);
+    let v = _mm_loadu_si128(low.add(j * 16) as _);
+    let mut q = [_mm_and_si128(v, f), _mm_and_si128(_mm_srli_epi16::<4>(v), f)];
+    let bits = |t: __m128i, by: i64, q: &mut [__m128i; 2], add: i8| for (h, q) in q.iter_mut().enumerate() {
+        let b = _mm_set1_epi64x(by << (2 * h));
+        *q = _mm_or_si128(*q, _mm_and_si128(_mm_cmpeq_epi8(_mm_and_si128(t, b), b), _mm_set1_epi8(add)));
+    };
+    match TY {
+        Q8_0 => {
+            let u = _mm_loadu_si128(ext.add(j * 16) as _);
+            q = [_mm_or_si128(q[0], _mm_slli_epi16::<4>(_mm_and_si128(u, f))), _mm_or_si128(q[1], _mm_andnot_si128(f, u))];
+        }
+        Q5_K | Q5_0 => {
+            let t = _mm_shuffle_epi8(_mm_cvtsi32_si128((ext.add(j * 4) as *const i32).read_unaligned()), _mm_setr_epi8(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3));
+            bits(t, 0x2010_0201_2010_0201, &mut q, 16);
+        }
+        Q6_K => {
+            let t = _mm_shuffle_epi8(_mm_loadl_epi64(ext.add(j * 8) as _), _mm_setr_epi8(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7));
+            bits(t, 0x0201_0201_0201_0201, &mut q, 16);
+            bits(t, 0x2010_2010_2010_2010, &mut q, 32);
+        }
+        _ => { let t = _mm_loadu_si128(const { &four(TY) }.as_ptr() as _); return [_mm_shuffle_epi8(t, q[0]), _mm_shuffle_epi8(t, q[1])]; }
+    }
+    let z = _mm_set1_epi8(zero(TY));
+    if zero(TY) == 0 { q } else { q.map(|q| _mm_sub_epi8(q, z)) }
+}
+/// 128 f16 in the order of the lanes, by rows: [16 rows][8 of them].
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn halves(p: *const u8) -> [[__m256; 2]; 8] {
+    let mut r = [[_mm256_setzero_ps(); 2]; 8];
+    for h in 0..8 {
+        // two rows and the two 64 further on, twice
+        let (a, b) = (_mm_loadu_si128(p.add(h * 32) as _), _mm_loadu_si128(p.add(h * 32 + 16) as _));
+        let (a, b) = (_mm_shuffle_epi32::<0xD8>(a), _mm_shuffle_epi32::<0xD8>(b));
+        r[h / 2][h % 2] = _mm256_cvtph_ps(_mm_unpacklo_epi64(a, b));
+        r[4 + h / 2][h % 2] = _mm256_cvtph_ps(_mm_unpackhi_epi64(a, b));
+    }
+    r
+}
+/// 128 bytes in the order of the lanes, by rows.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn bytes(p: *const u8) -> [__m128i; 8] {
+    let sort = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15));
+    let mut r = [_mm_setzero_si128(); 8];
+    for j in 0..4 {
+        let v = _mm256_permute4x64_epi64::<0xD8>(_mm256_shuffle_epi8(_mm256_loadu_si256(p.add(j * 32) as _), sort));
+        (r[j], r[4 + j]) = (_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+    }
+    r
+}
+/// As `layer2`, for a second matrix `m` in one of the common formats: the sums of avx512.rs.
+#[target_feature(enable = "avx2,fma,f16c")]
+pub unsafe fn second<const TY: u32>(m: *const u8, inter: *const f32, q: usize, out: *mut f32) {
+    let extra = kq::upper(TY, ROWS);
+    let w = m.add(q * I * 64);
+    let sc = m.add(kq::sc_at(N) + q * (I / 32) * 256);
+    let sup = m.add(kq::sup_at(N) + q * (I / 256) * 512);
+    let ext = m.add(kq::ext_at(N) + q * I * extra);
+    let mut list = [0i32; I + 16];
+    let mut n = 0;
+    for i in (0..I).step_by(8) {
+        let k = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_NEQ_UQ>(_mm256_loadu_ps(inter.add(i)), _mm256_setzero_ps())) as usize;
+        let at = _mm256_cvtepu8_epi32(_mm_loadl_epi64(PICK[k].as_ptr() as _));
+        _mm256_storeu_si256(list.as_mut_ptr().add(n) as _, _mm256_add_epi32(at, _mm256_set1_epi32(i as i32)));
+        n += k.count_ones() as usize;
+    }
+    const AHEAD: usize = 40; // columns
+    let ahead = |c: i32| { _mm_prefetch::<_MM_HINT_T0>(w.add(c as usize * 64) as _); if extra > 0 { _mm_prefetch::<_MM_HINT_T0>(ext.add(c as usize * extra) as _); } };
+    for &c in &list[..n.min(AHEAD)] { ahead(c); }
+    let none = _mm256_setzero_ps();
+    let mut acc = [[[none; 2]; 8]; 4];
+    let (mut d, mut l, mut have) = ([[none; 2]; 8], [[none; 2]; 8], usize::MAX);
+    let unit = if by16(TY) { 16 } else { 32 };
+    let up = |q: __m128i, signed: bool| [_mm256_cvtepi32_ps(if signed { _mm256_cvtepi8_epi32(q) } else { _mm256_cvtepu8_epi32(q) }), { let q = _mm_unpackhi_epi64(q, q); _mm256_cvtepi32_ps(if signed { _mm256_cvtepi8_epi32(q) } else { _mm256_cvtepu8_epi32(q) }) }];
+    let mut i = 0;
+    while i < n {
+        let b = list[i] as usize / unit;
+        let (first, mut sum) = (i, 0f32);
+        while i < n && list[i] as usize / unit == b {
+            if i + AHEAD < n { ahead(list[i + AHEAD]); }
+            sum += *inter.add(list[i] as usize);
+            i += 1;
+        }
+        let mut a = [[none; 2]; 8];
+        for j in 0..4 { // 32 of the 128 rows at a time: their sums stay in registers
+            let mut t = [none; 4];
+            for &c in list.get_unchecked(first..i) {
+                let c = c as usize;
+                let x = _mm256_broadcast_ss(&*inter.add(c));
+                let [lo, hi] = column::<TY>(w.add(c * 64), ext.add(c * extra), j);
+                let (lo, hi) = (up(lo, true), up(hi, true));
+                t = [_mm256_fmadd_ps(lo[0], x, t[0]), _mm256_fmadd_ps(lo[1], x, t[1]), _mm256_fmadd_ps(hi[0], x, t[2]), _mm256_fmadd_ps(hi[1], x, t[3])];
+            }
+            (a[j], a[4 + j]) = ([t[0], t[1]], [t[2], t[3]]);
+        }
+        let c = b * unit;
+        let to = &mut acc[c / 32 & 3];
+        let s = sc.add(c / 32 * 256);
+        if half_of(TY) {
+            let s = halves(s);
+            for j in 0..8 { for h in 0..2 { to[j][h] = _mm256_fmadd_ps(a[j][h], s[j][h], to[j][h]); } }
+            continue;
+        }
+        if have != c / 256 { have = c / 256; d = halves(sup.add(have * 512)); if less(TY) { l = halves(sup.add(have * 512 + 256)); } }
+        let s = bytes(s.add(if by16(TY) { c / 16 % 2 * 128 } else { 0 }));
+        let o = if less(TY) && !by16(TY) { bytes(sc.add(c / 32 * 256 + 128)) } else { s };
+        let f = _mm_set1_epi8(15);
+        for j in 0..8 {
+            let (s, o) = match TY {
+                Q2_K => (up(_mm_and_si128(s[j], f), false), up(_mm_and_si128(_mm_srli_epi16::<4>(s[j]), f), false)),
+                Q6_K | Q3_K | IQ4_XS => (up(s[j], true), [none; 2]),
+                _ => (up(s[j], false), if less(TY) { up(o[j], false) } else { [none; 2] }),
+            };
+            for h in 0..2 {
+                let (a, t) = (a[j][h], &mut to[j][h]);
+                *t = _mm256_fmadd_ps(_mm256_mul_ps(a, s[h]), d[j][h], *t);
+                if less(TY) { *t = _mm256_fnmadd_ps(_mm256_mul_ps(o[h], _mm256_set1_ps(sum)), l[j][h], *t); }
+            }
+        }
+    }
+    for j in 0..8 {
+        let v = add2(add2(acc[0][j], acc[1][j]), add2(acc[2][j], acc[3][j]));
+        _mm256_storeu_ps(out.add(q * ROWS + j * 16), v[0]);
+        _mm256_storeu_ps(out.add(q * ROWS + j * 16 + 8), v[1]);
     }
 }

@@ -44,6 +44,8 @@ const fn bytes(p: Part) -> usize { p.1 * p.2 * 2 + p.2 * 4 }
 /// Matrices and what they add, one after another, then the two norms.
 const LAYER: usize = bytes(PARTS[0]) + bytes(PARTS[1]) + bytes(PARTS[2]) + bytes(PARTS[3]) + 4 * D * 4;
 const TAIL: usize = bytes(ENDS[0]) + bytes(ENDS[1]) + bytes(ENDS[2]) + 2 * D * 4;
+/// Working memory that is enough for every picture, also for the widest: a strip of 4096 x 1 tokens takes 1250.4 MiB.
+pub const MOST: usize = 1251 << 20;
 fn whole_picture(layer: usize) -> bool { layer % 4 == 3 || layer + 1 == LAYERS }
 
 /// Patches that look at each other: where their numbers begin, how many they are, the same filled up to whole 32, and where they stand
@@ -355,6 +357,11 @@ mod tests {
         assert_eq!(order[1024 + 33], 70 + 33);
         let (_, order, all) = squares(70, 40, 70);
         assert!(all.len() == 1 && order.iter().enumerate().all(|(i, &t)| i == t as usize));
+    }
+    #[test] fn every_picture_fits() {
+        // the longest pictures for every width, in tokens; shorter ones take less
+        let most = (1..=4096).map(|w| Eyes::lay(0, 2 * w, 4096 / w * 2).1 as usize).max().unwrap();
+        assert!(most <= MOST && MOST - most < 1 << 20, "{most}");
     }
     #[test] fn learned_places() {
         let table: Vec<f32> = (0..SIDE * SIDE * D).map(|i| (i / D) as f32 + 1.0).collect(); // each place holds its own number

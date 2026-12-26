@@ -146,6 +146,14 @@ pub unsafe fn store(ty: u32, x: &Cell, to: [*mut u8; 4], sup: usize, at: impl Fn
     }
     std::ptr::copy_nonoverlapping(x.s.as_ptr(), to[3].add(sup * s), s);
 }
+/// Rows of a table of `rows` rows of `k` weights, as the file has them, from row `from` on: into the four parts at `to`, row by row.
+/// # Safety
+/// `to` has room for `size(ty, rows * k)` bytes.
+pub unsafe fn words(ty: u32, d: &[u8], from: usize, rows: usize, k: usize, to: *mut u8) {
+    let p = places(ty, rows * k);
+    let to = std::array::from_fn(|i| to.add(p[i]));
+    for (q, x) in d.chunks_exact(bytes(ty)).enumerate() { let q = from * (k / 256) + q; store(ty, &read(ty, x), to, q, |c| q * 8 + c); }
+}
 
 /// The weights of a block of the file, straight from what the formats are said to be (ggml's dequantize_row_*): what the kernels are
 /// checked against.

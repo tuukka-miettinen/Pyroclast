@@ -34,9 +34,9 @@ impl Mat {
 #[derive(Clone, Copy)]
 pub struct Block { pub norm: Ptr, pub q_norm: Ptr, pub k_norm: Ptr, pub post: Ptr, pub ffn_norm: Ptr, pub ffn_post: Ptr, pub mats: Mats }
 /// The matrices of a block. `Same`: queries, gates, keys and values as one matrix, gate and up of the feed-forward as another. `Mixed`:
-/// every one in its own format: queries, gates, keys with values; then gate, up.
+/// every one in its own format: queries, gates, keys with values; then gate, up. `v`: the values, if their format is not that of the keys.
 #[derive(Clone, Copy)]
-pub enum Mats { Same { qkgv: Mat, out: Mat, pair: Mat, down: Mat }, Mixed { qkgv: [Mat; 3], out: Mat, pair: [Mat; 2], down: Mat } }
+pub enum Mats { Same { qkgv: Mat, out: Mat, pair: Mat, down: Mat }, Mixed { qkgv: [Mat; 3], v: Option<Mat>, out: Mat, pair: [Mat; 2], down: Mat } }
 impl Mats {
     /// Do the kernels for the queries want the sums of their input?
     pub fn sums(&self) -> bool { matches!(self, Mats::Same { qkgv, .. } if qkgv.ty == Q4_K) }
@@ -49,13 +49,16 @@ pub struct Bf16Mat { pub w: Ptr, pub k: usize, pub rows: usize }
 #[derive(Clone, Copy)]
 pub enum Weight { Mat(Mat), Bf16(Bf16Mat) }
 pub struct Model { pub blocks: Vec<Block>, pub norm: Ptr, pub head: Mat, /// where the GPU sees the token table
-    pub table: Ptr, pub table_bytes: usize, pub table_ty: u32, pub scale: f32, pub ctx: usize, pub vram: usize }
+    pub table: Ptr, pub table_bytes: usize, pub table_ty: u32, /// the table has the parts of mixed.rs, row by row
+    pub table_mix: bool, pub scale: f32, pub ctx: usize, pub vram: usize, /// eyes::MOST bytes in one piece, with the first weights: a picture is read there
+    pub desk: Ptr }
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
 /// Tiles t0 .. t1 of a matrix made of `parts`, tensors one under the other, or, for `pair`, 32 rows of each in turn.
 pub struct Job { parts: Vec<(String, usize)>, pair: bool, to: Mat, t0: usize, t1: usize }
-pub struct Loader<'a> { g: &'a Gguf, pub jobs: Vec<Job>, pub vram: usize, s: Stream }
+/// `desk`: one piece of VRAM that is filled with weights first, its size and how much of it is taken.
+pub struct Loader<'a> { g: &'a Gguf, pub jobs: Vec<Job>, pub vram: usize, s: Stream, desk: (Ptr, usize, usize) }
 const STAGE: usize = 20 << 20;
 
 /// Row `r` of a matrix: (which part, its row there).
@@ -69,8 +72,13 @@ fn source(parts: &[(String, usize)], pair: bool, r: usize) -> Option<(usize, usi
 fn block_at(k: usize, r: usize, c: usize) -> usize { (r / 128) * (k / 32) * 128 + c * 128 + r % 128 }
 
 impl<'a> Loader<'a> {
-    pub fn new(g: &'a Gguf) -> Loader<'a> { Loader { g, jobs: vec![], vram: 0, s: Stream::new() } }
-    fn get(&mut self, n: usize) -> Result<Ptr, String> { self.vram += n; hip::try_malloc(n).map_err(|e| format!("not enough VRAM for the model: {e}")) }
+    pub fn new(g: &'a Gguf) -> Loader<'a> { Loader { g, jobs: vec![], vram: 0, s: Stream::new(), desk: (0, 0, 0) } }
+    fn get(&mut self, n: usize) -> Result<Ptr, String> {
+        let (at, size, taken) = self.desk;
+        if n <= size - taken { self.desk.2 = (taken + n).next_multiple_of(4096).min(size); return Ok(at + taken as Ptr); }
+        self.vram += n;
+        hip::try_malloc(n).map_err(|e| format!("not enough VRAM for the model: {e}"))
+    }
     pub fn floats(&mut self, name: &str, n: usize) -> Result<Ptr, String> {
         let v = self.g.floats(name)?;
         if v.len() != n { return Err(format!("{name}: expected {n} values, found {}", v.len())); }
@@ -201,6 +209,7 @@ impl Model {
         let number = |k: &str| match g.meta.get(&format!("muse-glimmer.{k}")) { Some(Value::Float(x)) => *x, _ => 0.0 };
         if number("rope.freq_base") != 500000.0 || number("final_logit_softcapping") != 20.0 { return Err("this model turns its positions or bends its scores in an unknown way".into()); }
         let mut l = Loader::new(g);
+        l.desk = (l.get(super::eyes::MOST)?, super::eyes::MOST, 0);
         // the files with kernels of their own; everything else is `mixed`
         let is = |i: usize, x: &str, kinds: &[u32]| g.tensor(&format!("blk.{i}.{x}.weight")).map(|t| t.ty).is_ok_and(|ty| kinds.contains(&ty));
         let same = |i: usize| [Q8_0, Q4_K].iter().any(|&ty| ["attn_q", "attn_gate", "attn_k", "attn_v"].iter().all(|x| is(i, x, &[ty]))) && is(i, "attn_output", &[Q8_0, Q4_K]) && is(i, "ffn_gate", &[Q4_K]) && is(i, "ffn_up", &[Q4_K]) && is(i, "ffn_down", &[Q4_K, Q6_K]);
@@ -214,8 +223,11 @@ impl Model {
                     pair: l.mat(&[(n("ffn_gate"), MIDDLE), (n("ffn_up"), MIDDLE)], true, H, &[Q4_K])?, down: l.mat(&[(n("ffn_down"), H)], false, MIDDLE, &[Q4_K, Q6_K])?,
                 }
             } else {
+                let (keys, values) = ((n("attn_k"), KEYS), (n("attn_v"), KEYS));
+                let apart = g.tensor(&keys.0)?.ty != g.tensor(&values.0)?.ty;
+                let (kv, v) = if apart { (vec![keys], Some(l.mix(&[values], H)?)) } else { (vec![keys, values], None) };
                 Mats::Mixed {
-                    qkgv: [l.mix(&[(n("attn_q"), ATT)], H)?, l.mix(&[(n("attn_gate"), ATT)], H)?, l.mix(&[(n("attn_k"), KEYS), (n("attn_v"), KEYS)], H)?], out: l.mix(&[(n("attn_output"), H)], ATT)?,
+                    qkgv: [l.mix(&[(n("attn_q"), ATT)], H)?, l.mix(&[(n("attn_gate"), ATT)], H)?, l.mix(&kv, H)?], v, out: l.mix(&[(n("attn_output"), H)], ATT)?,
                     pair: [l.mix(&[(n("ffn_gate"), MIDDLE)], H)?, l.mix(&[(n("ffn_up"), MIDDLE)], H)?], down: l.mix(&[(n("ffn_down"), H)], MIDDLE)?,
                 }
             };
@@ -228,8 +240,9 @@ impl Model {
         let head = [("output.weight".to_string(), VOCAB)];
         let head = if plain { l.mat(&head, false, H, &[Q8_0, Q4_K])? } else { l.mix(&head, H)? };
         let t = g.tensor("token_embd.weight")?;
-        if !matches!(t.ty, Q8_0 | Q4_K | BF16) || t.count() != VOCAB * H { return Err(format!("token_embd.weight: numbers of type {} are not supported here: Q8_0, Q4_K and BF16 are", t.ty)); }
-        let table_bytes = t.bytes_of(VOCAB * H).next_multiple_of(4096);
+        let table_mix = !matches!(t.ty, Q8_0 | Q4_K | BF16);
+        if table_mix && !mixed::ALL.contains(&t.ty) || t.count() != VOCAB * H { return Err(format!("token_embd.weight: numbers of type {} are not supported here", t.ty)); }
+        let table_bytes = if table_mix { mixed::size(t.ty, VOCAB * H) } else { t.bytes_of(VOCAB * H) }.next_multiple_of(4096);
         let (host, table) = mem::gpu_host(table_bytes)?;
 
         let mut jobs = std::mem::take(&mut l.jobs);
@@ -249,7 +262,7 @@ impl Model {
                     let r = if let Some(j) = jobs.get(i) { run(g, j, &mut bufs, stage, &s) } else {
                         let from = (i - jobs.len()) * ROWS;
                         if from >= VOCAB || err.lock().unwrap().is_some() { break; }
-                        g.read(t, from * H, ROWS.min(VOCAB - from) * H, &mut bufs[0]).map(|d| unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), (to as *mut u8).add(t.bytes_of(from * H)), d.len()) })
+                        g.read(t, from * H, ROWS.min(VOCAB - from) * H, &mut bufs[0]).map(|d| unsafe { if table_mix { mixed::words(t.ty, d, from, VOCAB, H, to as *mut u8) } else { std::ptr::copy_nonoverlapping(d.as_ptr(), (to as *mut u8).add(t.bytes_of(from * H)), d.len()) } })
                     };
                     if let Err(e) = r { *err.lock().unwrap() = Some(e); break; }
                 }
@@ -257,7 +270,7 @@ impl Model {
             });
         });
         if let Some(e) = err.into_inner().unwrap() { return Err(e); }
-        Ok(Model { blocks, norm, head, table, table_bytes, table_ty: t.ty, scale: number("logit_scale") as f32, ctx: g.int("muse-glimmer.context_length").unwrap_or(1 << 20) as usize, vram: l.vram })
+        Ok(Model { blocks, norm, head, table, table_bytes, table_ty: t.ty, table_mix, scale: number("logit_scale") as f32, ctx: g.int("muse-glimmer.context_length").unwrap_or(1 << 20) as usize, vram: l.vram, desk: l.desk.0 })
     }
 }
 
