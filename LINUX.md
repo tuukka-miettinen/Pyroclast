@@ -1,10 +1,10 @@
 # Linux / AVX2 port
 
-This fork includes AlienTekOrigin/Pyroclast 0.5.11 and the subsequent [NemoChonk changes through `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e).
+This fork includes [AlienTekOrigin/Pyroclast 0.6.1 through `ffb1d4a`](https://github.com/AlienTekOrigin/Pyroclast/commit/ffb1d4a937e7e0537803e3d708c643973bdd7668).
 Test platform: Ubuntu 26.04.1, Linux 7.0.0-48,
 Ryzen 7 5700X (8 cores / 16 threads, AVX2), RX 7900 XTX (gfx1100, 24 GiB), 96 GiB RAM installed (about 92 GiB visible to Linux).
 
-For the 96 GiB installed on Mainframe, see [testing DDR4 speed and evaluating a CPU upgrade](docs/bench-results/mainframe-ddr4-20261225/README.md). The guide includes an idle check and a repeatable comparison on the existing server.
+For the 96 GiB installed on Mainframe, see [testing DDR4 speed and evaluating a CPU upgrade](docs/bench-results/mainframe-ddr4-20261225/README.md). The guide includes an idle check and a repeatable comparison on the existing server. The [December 26 results](docs/bench-results/mainframe-ddr4-3200-20261226/README.md) show how memory speed and the 0.6.1 merge affected NemoChonk separately.
 
 ## Build and run on Linux
 
@@ -292,6 +292,21 @@ for the end of the prompt. Check `/stats` for the actual capacity and
 reservations.
 
 ## Concurrent agents on one Radeon
+
+Mainframe runs the fork's `--parallel 8` scheduler, which supports
+priority, shared KV pages, prompt batching and preemption for NemoChonk
+and DeepSeek. In the [0.6.1 scheduler comparison](docs/bench-results/mainframe-ddr4-3200-20261226/README.md#which-scheduler-suits-mainframe),
+eight clients generated 211 tok/s combined with `--parallel 8` and 153
+with `--slots 8`. A single short prompt started sooner with `--slots 8`.
+
+The [upstream scheduler](docs/USAGE.md#several-agents-at-once)
+uses `--slots` for up to 16 chats and has its own memory management.
+For example, to try it from a shell that inherits `PYROCLAST_PARALLEL`,
+use `tools/run-linux.sh serve --parallel 1 --slots 4` after stopping
+the other server. The two schedulers cannot be enabled together.
+Use `--parallel` for DFlash2, priorities and `--kv-budget`.
+Both schedulers report their capacity in `/props` and per-chat progress in
+`/stats`. Muse Glimmer serves one request at a time.
 
 The settings below are for one NemoChonk process. For DeepSeek use the
 [separate profile](#deepseek-v41-flash). Every agent sends its normal chat requests to

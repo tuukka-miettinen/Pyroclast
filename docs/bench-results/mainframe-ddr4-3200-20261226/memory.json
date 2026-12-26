@@ -1,0 +1,122 @@
+{
+  "ram-2133": {
+    "start": {
+      "available_kib": 41696876,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 4260,
+      "vram_used_bytes": 24186236928
+    },
+    "stop": {
+      "available_kib": 41172204,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 4260,
+      "vram_used_bytes": 24197050368
+    },
+    "system_ssd_sectors_read": 0
+  },
+  "ram-1": {
+    "start": {
+      "available_kib": 42071516,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24328536064
+    },
+    "stop": {
+      "available_kib": 41519236,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24339087360
+    },
+    "system_ssd_sectors_read": 1416
+  },
+  "ram-2": {
+    "start": {
+      "available_kib": 42098192,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24329449472
+    },
+    "stop": {
+      "available_kib": 41559168,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24339779584
+    },
+    "system_ssd_sectors_read": 360
+  },
+  "ram-3": {
+    "start": {
+      "available_kib": 42074704,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24329179136
+    },
+    "stop": {
+      "available_kib": 41532076,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24339759104
+    },
+    "system_ssd_sectors_read": 43272
+  },
+  "before-1": {
+    "start": {
+      "available_kib": 42095508,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24327938048
+    },
+    "stop": {
+      "available_kib": 41551880,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24338333696
+    },
+    "system_ssd_sectors_read": 2032
+  },
+  "before-2": {
+    "start": {
+      "available_kib": 42072216,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24330530816
+    },
+    "stop": {
+      "available_kib": 41532256,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24341340160
+    },
+    "system_ssd_sectors_read": 448
+  },
+  "after-1": {
+    "start": {
+      "available_kib": 42072832,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24330817536
+    },
+    "stop": {
+      "available_kib": 41548992,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24341626880
+    },
+    "system_ssd_sectors_read": 0
+  },
+  "after-2": {
+    "start": {
+      "available_kib": 42054000,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24330797056
+    },
+    "stop": {
+      "available_kib": 41515344,
+      "anonymous_hugepages_kib": 48463872,
+      "swap_used_kib": 0,
+      "vram_used_bytes": 24341610496
+    },
+    "system_ssd_sectors_read": 2496
+  }
+}

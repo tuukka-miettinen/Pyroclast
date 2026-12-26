@@ -1,6 +1,11 @@
 # Testing faster DDR4 on Mainframe
 
-**Keep the 5700X for now.** Test the existing 96 GiB at **2400**, then
+**December 26 update.** All four DIMMs now report 3200 MT/s.
+The [new measurements](../mainframe-ddr4-3200-20261226/README.md)
+compare memory speeds on the same binary and then compare builds at 3200.
+Benchmark success alone cannot establish memory stability.
+
+**Original test plan.** Test the existing 96 GiB at **2400**, then
 **2666 MT/s**. Keep a change only if NemoChonk improves consistently
 and the memory tests are clean. The [CPU comparison](#would-a-5950x-help)
 explains where more cores could help. Allow time for reboots and several
@@ -213,7 +218,7 @@ ran the full [code prefill sweep](reference/prefill.json), followed
 by the [standard benchmark](reference/standard/2026-12-25-pyroclast-xtx-164034/results.json)
 and [eight clients](reference/agents.json), all without cooling pauses.
 It passed all 12 sanity checks and peaked at 88 °C on the GPU junction.
-**No higher memory rate was tested.** Treat these numbers as a reference.
+This first trial covered only 2133 MT/s. Treat these numbers as a reference.
 Use the final, paced test on both sides of any speed comparison.
 
 | Metric | Median of three rounds |

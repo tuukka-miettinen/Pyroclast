@@ -44,9 +44,28 @@ speed of each stream on the December 23 Mainframe build.
 
 The [Mainframe RAM and CPU guide](docs/bench-results/mainframe-ddr4-20261225/README.md) shows how to test the mixed 96 GiB DDR4 setup, repeat the NemoChonk benchmark and decide whether a Ryzen 9 5950X would help.
 
-## NemoChonk after 0.5.11
+## Mainframe on 0.6.1
 
-The fork includes [upstream through `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e),
+In the [December 26 comparison](docs/bench-results/mainframe-ddr4-3200-20261226/README.md),
+moving from DDR4-2133 to DDR4-3200 cut the median wait for NemoChonk's
+first token on a short prompt from **308 to 255 ms**. Prefill rose 5.3%
+at 4K and 2.9% at 16K. Generation rose 2.2% on short prompts and fell
+9.4% after 16K. Most responses differed across the two boots, which
+limits what the generation comparison can establish.
+
+With RAM held at 3200, the 0.6.1 merge lifted median prefill by 2.2% at
+4K and 1.0% at 16K in the same test. Eight clients together generated
+about 211 tok/s on both builds with `--parallel 8` and a 77 °C target.
+
+[Upstream through `ffb1d4a`](https://github.com/AlienTekOrigin/Pyroclast/commit/ffb1d4a937e7e0537803e3d708c643973bdd7668) adds a browser interface, more GGUF
+formats, a search optimization beyond 131,072 tokens and a separate
+[`--slots` scheduler](docs/USAGE.md#several-agents-at-once).
+Mainframe still uses [`--parallel 8`](LINUX.md#concurrent-agents-on-one-radeon)
+for NemoChonk and DeepSeek. Choose one scheduler per process.
+
+### NemoChonk after 0.5.11
+
+The previous merge included [upstream through `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e),
 including [PR #68](https://github.com/AlienTekOrigin/Pyroclast/pull/68).
 NemoChonk now starts with a built-in ranking of frequently used experts.
 A [custom expert profile](LINUX.md#expert-placement-and-repeatability) still takes precedence.
@@ -54,7 +73,7 @@ With more than 18 GiB of VRAM, MTP can search 131,072 tokens per single
 guess. The target model verifies each guess. See the [Mainframe comparison](docs/bench-results/mainframe-nemochonk-68-20261225/README.md)
 for results on the 7900 XTX.
 
-## Upstream 0.5.11
+### Previous merge at 0.5.11
 
 On RDNA 3, DeepSeek uses matrix instructions for prompt attention.
 The [experimental RDNA 4 path](docs/HARDWARE.md#deepseek-on-an-rx-9000-card-testers-wanted)
@@ -77,7 +96,8 @@ The [Responses API](docs/USAGE.md#api) uses the same scheduler as chat
 completions. Each request can set its own reasoning budget and priority.
 This update also added [DeepSeek V4.1 Flash](LINUX.md#deepseek-v41-flash)
 and [Qwen3.8-Flash-Next](docs/MODELS.md#qwen38-flash-next), both with image support.
-Use a single slot for Qwen3.8. If you omit `--ctx`, Pyroclast now aims
+Qwen3.8 gained concurrent requests with `--slots` in a later release.
+If you omit `--ctx`, Pyroclast aims
 for the model's longest context that fits. The Mainframe service sets its
 NemoChonk limit explicitly.
 

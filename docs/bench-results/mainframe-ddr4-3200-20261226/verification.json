@@ -1,0 +1,117 @@
+{
+  "sha256": "f8c5ad399f2852b9afbdf6edcb6b93f6da3005b588c1e3b7061c9b800b4b2611",
+  "cli_peaks_c": {
+    "tiles": {
+      "edge": 53.0,
+      "junction": 70.0,
+      "mem": 66.0
+    },
+    "chats": {
+      "edge": 51.0,
+      "junction": 59.0,
+      "mem": 66.0
+    },
+    "flashchats": {
+      "edge": 48.0,
+      "junction": 57.0,
+      "mem": 64.0
+    },
+    "any": {
+      "edge": 56.0,
+      "junction": 77.0,
+      "mem": 68.0
+    },
+    "beside": {
+      "edge": 54.0,
+      "junction": 64.0,
+      "mem": 66.0
+    },
+    "spill": {
+      "edge": 49.0,
+      "junction": 54.0,
+      "mem": 62.0
+    },
+    "check": {
+      "edge": 56.0,
+      "junction": 75.0,
+      "mem": 68.0
+    },
+    "same": {
+      "edge": 58.0,
+      "junction": 80.0,
+      "mem": 76.0
+    },
+    "packed": {
+      "edge": 59.0,
+      "junction": 84.0,
+      "mem": 78.0
+    },
+    "slots": {
+      "edge": 57.0,
+      "junction": 78.0,
+      "mem": 72.0
+    }
+  },
+  "servers": {
+    "parallel": {
+      "flags": "server_arguments",
+      "effective_context": 524288,
+      "peak_c": {
+        "edge": 59.0,
+        "junction": 86.0,
+        "mem": 82.0
+      },
+      "passed": 59,
+      "clients": {
+        "concurrency": 9,
+        "tools": 1,
+        "responses": 2,
+        "hermes": 1
+      }
+    },
+    "slots": {
+      "flags": "--card 12 --slots 4 --threads 8 --checkpoints 64 --swaps 32",
+      "effective_context": 442368,
+      "peak_c": {
+        "edge": 60.0,
+        "junction": 86.0,
+        "mem": 78.0
+      },
+      "passed": 9,
+      "outgrow_case": false
+    },
+    "slots-pressure": {
+      "flags": "--card 12 --slots 4 --threads 8 --checkpoints 64 --swaps 32 --reserve 4.875",
+      "effective_context": 151552,
+      "peak_c": {
+        "edge": 61.0,
+        "junction": 81.0,
+        "mem": 80.0
+      },
+      "passed": 10,
+      "outgrow_case": true
+    }
+  },
+  "kernel_metadata": {
+    "gfx1100_sha256": "a10ecb1beacb7947550c09830a5b8a9e45df4802df465b04641afbc5bf48da39",
+    "kernels": 252,
+    "register_spills": {
+      "p_sift_few": {
+        "vgpr": 6,
+        "sgpr": 0
+      },
+      "p_sift": {
+        "vgpr": 35,
+        "sgpr": 0
+      },
+      "c_val": {
+        "vgpr": 0,
+        "sgpr": 44
+      },
+      "v_dot": {
+        "vgpr": 16,
+        "sgpr": 0
+      }
+    }
+  }
+}

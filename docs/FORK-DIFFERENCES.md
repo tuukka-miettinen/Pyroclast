@@ -6,7 +6,7 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 
 | Area | How the fork differs from upstream | Implementation |
 | --- | --- | --- |
-| Concurrent requests | One NemoChonk or DeepSeek process accepts up to eight slots with `--parallel`. A request can join while others are generating. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
+| Concurrent requests | The fork keeps its eight-way `--parallel` scheduler for NemoChonk and DeepSeek alongside upstream’s `--slots` mode. Both expose queue depth and per-chat progress. | [Scheduler](../src/server.rs) and [slots](../src/slots.rs) |
 | Streaming | Chat Completions and Responses send an SSE comment every 15 seconds while the stream is quiet. This keeps clients connected while they wait for a slot, a long prompt or a complete tool call. | [HTTP server](../src/server.rs) and [client handling](../LINUX.md#streaming) |
 | DeepSeek | Each request keeps its own attention windows, Engram histories and DSpark inputs. The matrix attention kernel follows the selected slot’s page table on RDNA 3 and on the optional RDNA 4 path. Batched DSpark proposals use each request’s sampling parameters and position. The AVX2 path batches two to six inputs per expert. The foreground launcher switches models only when NemoChonk is idle and restores its service on exit. | [DeepSeek graph](../src/deepseek/graph.rs), [GPU kernels](../kernels/deepseek.cpp), [launcher](../tools/mainframe-deepseek.sh), [temperature guard](../tools/deepseek_guard.py) and [measurements](bench-results/mainframe-deepseek-20261225/README.md) |
 | Glimmer Unbound | The foreground launcher switches models while NemoChonk is idle. Both Glimmer ports share one slot. Linux thermal feedback covers Muse text and images. A separate guard watches all three GPU temperatures. | [Launcher](../tools/mainframe-glimmer.sh), [guard](../tools/glimmer_guard.py) and [validation](bench-results/mainframe-glimmer-20261225/README.md) |
@@ -36,9 +36,11 @@ This fork targets one Radeon RX 7900 XTX, a Ryzen 7 5700X and 96 GiB of RAM in m
 
 ## What comes from upstream
 
-Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. Upstream 0.5.11 adds [3-bit Muse](MODELS.md#the-3-bit-file), adaptive draft widths for Muse, RDNA 3 matrix attention for DeepSeek prompts and sampling support in DSpark. The multi-slot scheduler supports NemoChonk and DeepSeek. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
+Upstream already provides Linux support, AVX2 and AVX-512, the OpenAI-compatible API, image input, JSON constraints, MTP and proposals from numbered files. It also provides Qwen4, Muse, Qwen3.8-Flash-Next and [DeepSeek V4.1 Flash](../LINUX.md#deepseek-v41-flash) support, SSD expert loading, single-context KV streaming and the Linux monitor. Upstream 0.5.11 adds [3-bit Muse](MODELS.md#the-3-bit-file), adaptive draft widths for Muse, RDNA 3 matrix attention for DeepSeek prompts and sampling support in DSpark. The fork’s `--parallel` scheduler supports NemoChonk and DeepSeek. The [Linux guide](../LINUX.md#memory-and-diagnostics) explains the single-slot requirements for KV streaming.
 
 After 0.5.11, [PR #68](https://github.com/AlienTekOrigin/Pyroclast/pull/68) and its follow-up added a built-in expert ranking, changes to attention and expert reduction, and a wider MXFP4 draft search on cards with more than 18 GiB. See [the upstream measurements](bench-results/2026-12-25-nemochonk-first-words/README.md) and [the Mainframe comparison](bench-results/mainframe-nemochonk-68-20261225/README.md).
+
+Version 0.6.1 adds the [browser interface](USAGE.md#page-in-the-browser), broader GGUF support and [upstream scheduling](USAGE.md#several-agents-at-once). On Mainframe the `--slots` path uses the 7900 XTX index kernel’s tile size for each chat. NemoChonk’s new long-context search runs when its buffers fit. A short continuation with limited scratch space uses the full search instead. Both paths select the same 2,048 positions.
 
 ## Mainframe settings
 
@@ -50,7 +52,7 @@ The [Glimmer launcher](../tools/mainframe-glimmer.sh) uses a separate foreground
 
 Both launchers use the same release binary and reserve the GPU with the same lock. The engine uses one GPU. Tensor parallelism and multi-GPU expert placement remain outside this fork.
 
-The [RAM test guide](bench-results/mainframe-ddr4-20261225/README.md) records the DDR4-2133 baseline and explains how to distinguish CPU wait time from memory throughput when considering an upgrade.
+The [DDR4-3200 and 0.6.1 results](bench-results/mainframe-ddr4-3200-20261226/README.md) separate the effects of memory speed and software on this machine. The [RAM test guide](bench-results/mainframe-ddr4-20261225/README.md) records the DDR4-2133 baseline and explains how to distinguish CPU wait time from memory throughput when considering an upgrade.
 
 ## Keeping this page current
 
@@ -72,8 +74,8 @@ git diff -- docs/FORK-DIFFERENCES.md
 
 ## File inventory
 
-<!-- fork-inventory 8984cd66852922b986c9b7e92bc5549cfc101f8e -->
-Compared with [AlienTekOrigin at `8984cd6`](https://github.com/AlienTekOrigin/Pyroclast/commit/8984cd66852922b986c9b7e92bc5549cfc101f8e). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/8984cd66852922b986c9b7e92bc5549cfc101f8e...linux-avx2).
+<!-- fork-inventory ffb1d4a937e7e0537803e3d708c643973bdd7668 -->
+Compared with [AlienTekOrigin at `ffb1d4a`](https://github.com/AlienTekOrigin/Pyroclast/commit/ffb1d4a937e7e0537803e3d708c643973bdd7668). [View the complete fork diff](https://github.com/tuukka-miettinen/Pyroclast/compare/ffb1d4a937e7e0537803e3d708c643973bdd7668...linux-avx2).
 
 | Directory | Change | Files |
 | --- | --- | --- |
@@ -81,9 +83,9 @@ Compared with [AlienTekOrigin at `8984cd6`](https://github.com/AlienTekOrigin/Py
 | `.` | changed | `.gitignore`, `AGENTS.md`, `Cargo.toml`, `README.md`, `build.rs`, `rust-toolchain.toml` |
 | `docs` | new | `FORK-DIFFERENCES.md` |
 | `docs` | changed | `DEVELOPMENT.md`, `HOW-IT-WORKS.md`, `LINUX-PORT.md`, `USAGE.md` |
-| `docs/bench-results` | new | 457 benchmark and report files |
+| `docs/bench-results` | new | 525 benchmark and report files |
 | `kernels` | new | `nemo_dflash.h` |
-| `kernels` | changed | `deepseek.cpp`, `eyes.h`, `gemm.h`, `mix.h`, `muse.cpp`, `nemochonk.cpp`, `raw.h`, `sample.h` |
+| `kernels` | changed | `deepseek.cpp`, `eyes.h`, `gdp.h`, `gemm.h`, `mix.h`, `muse.cpp`, `nemochonk.cpp`, `raw.h`, `sample.h` |
 | `packaging` | new | `5700x-7900xtx.conf`, `concurrent.conf`, `hotspot.conf`, `pyroclast.service` |
 | `src` | new | `checkpoints.rs`, `kv_budget.rs`, `kv_pages.rs`, `picture_linux.rs`, `picture_pillow.rs`, `picture_windows.rs`, `platform.rs`, `slots.rs`, `thermal.rs` |
 | `src` | changed | `cpu.rs`, `engine.rs`, `gguf.rs`, `grammar.rs`, `hip.rs`, `json.rs`, `main.rs`, `mem.rs`, `picture.rs`, `probe.rs`, `prompt.rs`, `responses.rs`, `rows.rs`, `run.rs`, `server.rs`, `source.rs`, `store.rs`, `tok.rs`, `win.rs` |
